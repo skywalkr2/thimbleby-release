@@ -34,9 +34,11 @@ from engine.connectors import CORE, declared_reads, reads
 from engine.contacts import known_addresses
 from engine.mail_addresses import name_and_address
 from engine.mail_kinds import kind_of
+from engine.names import People
 from engine.route_words import said
 from engine.storage import StoreError, WriteContext
 from engine.storage.store import id_number
+from engine.titles import went_to
 from engine.watch import VERSION_RULE
 
 Tab = Literal["set_aside", "closed", "read"]
@@ -314,6 +316,8 @@ def _row(
         "title": data["title"],
         "sender": message.get("sender"),
         "sender_known": address.casefold() in (known or {}),
+        "sent_to": None,
+        "sent_to_others": 0,
         "source": labels.get(data["source"], data["source"]),
         "source_id": data["source"],
         "received": message.get("received"),
@@ -330,6 +334,13 @@ def _row(
         "side": sides.watch_source_side(view, cfg, data["source"]) if view is not None else None,
         **extra,
     }
+
+
+def _sent_to(message: dict[str, Any], people: Any) -> dict[str, Any]:
+    """Who mail the person sent went to, for its row: the first by name, and how many more."""
+    person, shown, address, others = went_to(message.get("participants") or [], people)
+    who = (people.name(person) if person else None) or shown or address
+    return {"sent_to": who or "", "sent_to_others": others}
 
 
 def _with_preview(ws: Any, cfg: Any, row: dict[str, Any]) -> dict[str, Any]:
@@ -476,7 +487,11 @@ def rows(
                 )
             )
     else:
-        for snap, made in _read_snapshots(view, cutoff):
+        read = list(_read_snapshots(view, cutoff))
+        saved = view.get_many("source", {made.data["source"] for _, made in read if made.data.get("source")})
+        own = {sid for sid, source in saved.items() if (source.data.get("watched") or {}).get("by_you")}
+        people = People(store, cfg) if own else None
+        for snap, made in read:
             data = snap.data
             # The kind the assistant's sorting gave the mail groups it; the words only stand in when none was given.
             tracked = made.data.get("mail_kind") or kind_of(
@@ -500,6 +515,7 @@ def rows(
                         "saved": made.data.get("source"),
                         "request": made.id,
                         "handled_at": made.data.get("created_at"),
+                        **(_sent_to(data["message"], people) if made.data.get("source") in own else {}),
                     },
                     view,
                     known,

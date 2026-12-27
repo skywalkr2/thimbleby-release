@@ -101,11 +101,35 @@ class Rates:
     input: float | None
     output: float | None
     cached_input: float | None = None
+    cache_write: float | None = None
 
     @property
     def known(self) -> bool:
         """Whether the model is priced: both what it reads and what it writes have a price."""
         return self.input is not None and self.output is not None
+
+    def cost(self, read: float, written: float, *, cached: float = 0, cache_write: float = 0) -> float | None:
+        """What `read` input tokens and `written` answer tokens cost in US dollars; None when the price isn't known. Of
+        the input, `cached` were served from the service's cache and `cache_write` were written to it: each is charged
+        at its own rate, or as ordinary input where nobody gives one."""
+        if self.input is None or self.output is None:
+            return None
+        cached = min(max(0, cached), read)
+        cache_write = min(max(0, cache_write), read - cached)
+        fresh = read - cached - cache_write
+        reading = self.input if self.cached_input is None else self.cached_input
+        writing = self.input if self.cache_write is None else self.cache_write
+        return (fresh * self.input + cached * reading + cache_write * writing + written * self.output) / 1e6
+
+
+def of_info(info: Any) -> Rates:
+    """The rates a model's listing entry (`ModelInfo`) carries."""
+    return Rates(
+        info.input_per_million,
+        info.output_per_million,
+        getattr(info, "cached_input_per_million", None),
+        getattr(info, "cache_write_per_million", None),
+    )
 
 
 def rates_of(cfg: Any, account: str, short: str, model_id: str, listed: Any | None) -> Rates:
@@ -115,22 +139,18 @@ def rates_of(cfg: Any, account: str, short: str, model_id: str, listed: Any | No
     unknown."""
     own = own_price(cfg, account, short)
     if own is not None:
-        return Rates(own.input_per_million, own.output_per_million, own.cached_input_per_million)
-    said = (
-        Rates(
-            listed.input_per_million,
-            listed.output_per_million,
-            getattr(listed, "cached_input_per_million", None),
+        return Rates(
+            own.input_per_million, own.output_per_million, own.cached_input_per_million, own.cache_write_per_million
         )
-        if listed is not None
-        else Rates(None, None)
-    )
+    said = of_info(listed) if listed is not None else Rates(None, None)
     if said.known:
         return said
     from engine.ai.shipped_prices import price_for
 
     shipped = price_for(getattr(cfg.ai.providers.get(account), "kind", None), model_id)
-    return Rates(shipped["input"], shipped["output"], shipped["cached_input"]) if shipped is not None else said
+    if shipped is None:
+        return said
+    return Rates(shipped["input"], shipped["output"], shipped["cached_input"], shipped["cache_write"])
 
 
 def account_price(cfg: Any, name: str, catalogs: Any) -> dict[str, Any]:

@@ -75,8 +75,26 @@ test("a paste is left alone while the listener is off", () => {
 });
 
 test("a leading Name line is the speaker; other text has none", () => {
-  expect(speakerOf("Alex Rivers: on it")).toBe("Alex Rivers");
-  expect(speakerOf("\nPriya:\nlater")).toBe("Priya");
+  expect(speakerOf("Alex Rivers: on it")).toEqual({ name: "Alex Rivers", from: false });
+  expect(speakerOf("\nPriya:\nlater")).toEqual({ name: "Priya", from: false });
   expect(speakerOf("just some words: here")).toBeNull();
   expect(speakerOf("")).toBeNull();
+});
+
+test("a pasted mail is from the name on its From line, wherever that line stands among its headers", () => {
+  const dana = { name: "Dana Lark", from: true };
+  expect(speakerOf("From: Dana Lark\nSubject: Proofs\nHi, when do they go out?")).toEqual(dana);
+  expect(speakerOf('From: "Dana Lark" <dana@example.com>\n\nHi')).toEqual(dana);
+  expect(speakerOf("Subject: Proofs\nSent: Monday\nTo: me@example.com\nFrom: Dana Lark <dana@example.com>\n\nHi")).toEqual(dana);
+  expect(speakerOf("Von: Dana Lark\nBetreff: Abzüge")).toEqual(dana);
+  expect(speakerOf("From: <dana@example.com>\nHi")).toEqual({ name: "dana@example.com", from: true });
+});
+
+test("a header line's own name is never a speaker", () => {
+  for (const word of ["From", "To", "Subject", "Date", "Sent", "Cc", "CC", "Bcc", "Reply-To", "SUBJECT", "Re", "Fwd", "Betreff"]) {
+    expect(speakerOf(`${word}:`)).toBeNull();
+    if (word !== "From") expect(speakerOf(`${word}: Proofs\nHi there`)).toBeNull();
+  }
+  // A From line further down belongs to something quoted, not to this text.
+  expect(speakerOf("Subject: Proofs\nHi there\nFrom: Dana Lark")).toBeNull();
 });

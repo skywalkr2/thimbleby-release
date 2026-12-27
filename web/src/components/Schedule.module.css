@@ -58,6 +58,9 @@
 .chip:hover { background: color-mix(in srgb, var(--cal) 22%, var(--surface)); }
 .chip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .own { border-left-style: dashed; }
+/* How far a delivery has got, as a mark before its name: it keeps its own small width, and the name has the rest. */
+.statusMark { flex: none; align-self: center; display: inline-flex; color: var(--ok); }
+.statusMark[data-status-mark="out_for_delivery"] { color: var(--text-muted); }
 /* An entry from a calendar that needs signing in again has a dotted edge as well as its words. */
 .chip[data-stale] { border-left-style: dashed; outline: 1px dashed var(--border-strong); outline-offset: -1px; }
 .staleNote { display: block; flex-basis: 100%; font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); color: var(--text-muted); }

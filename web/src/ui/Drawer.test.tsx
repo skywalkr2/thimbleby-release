@@ -151,3 +151,34 @@ test("browser Back with unsaved text asks first and keeps the drawer open, with 
   await waitFor(() => expect(dialog).not.toBeInTheDocument());
   expect(onClosed).toHaveBeenCalledTimes(1);
 });
+
+const CLOSINGS: Array<[string, (user: ReturnType<typeof userEvent.setup>) => Promise<void> | void]> = [
+  ["the X", (user) => user.click(screen.getByRole("button", { name: "Close" }))],
+  ["Esc", (user) => user.keyboard("{Escape}")],
+  ["a click outside", (user) => user.click(document.querySelector<HTMLElement>("[data-modal-open]")!.parentElement!)],
+  ["the browser's Back", () => window.history.back()],
+];
+for (const [way, press] of CLOSINGS) {
+  test(`with unsaved text, ${way} asks first and says what once more does; once more closes it (S-2842)`, async () => {
+    const user = userEvent.setup();
+    const onClosed = vi.fn();
+    render(<Demo dirty onClosed={onClosed} />);
+    await user.click(screen.getByRole("button", { name: "Open drawer" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add a person" });
+    await press(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Discard what you typed? Closing once more discards it.");
+    // The second half of a double click is the same press: it never answers the question it just raised.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(now);
+    await press(user);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(dialog).toBeInTheDocument();
+    expect(onClosed).not.toHaveBeenCalled();
+    clock.mockReturnValue(now + 1000);
+    await press(user);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    clock.mockRestore();
+  });
+}

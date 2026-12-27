@@ -69,7 +69,8 @@ export function useAct() {
   return useCallback(
     async function act<T>(
       run: () => Promise<T>,
-      after?: (result: T) => Omit<ToastInput, "undo"> & { undo?: () => Promise<Undone> },
+      /** What to say once it is done; nothing is said when it returns nothing (the act only asked something back). */
+      after?: (result: T) => (Omit<ToastInput, "undo"> & { undo?: () => Promise<Undone> }) | undefined,
       /** A screen that shows a failed save itself (a "Not saved" row beside what was changed) takes the failure here, and no toast is made. */
       onError?: (err: unknown) => void,
       given: ActWrites = {},
@@ -88,6 +89,7 @@ export function useAct() {
           answered: (result) => {
             if (!after) return;
             const toast = after(result);
+            if (!toast) return;
             const undo = toast.undo;
             push({
               ...toast,

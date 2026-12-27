@@ -2,6 +2,7 @@
 // came from, what it reaches and how much it was used. No text is built here that the wording sheet could say.
 import { daysSince } from "./ago";
 import type { S } from "./api";
+import { fromSomebodyElse } from "./outside-mark";
 import type { useWords } from "./wording";
 
 type T = ReturnType<typeof useWords>;
@@ -42,6 +43,18 @@ export interface Item {
   messages: number;
   /** Why the assistant doesn't use it, for one that was set aside; empty when nothing says. */
   asideFor?: string;
+  /** It was in use at some time, so it can be used again; one set aside as it was learned never was. */
+  wasUsed: boolean;
+  /** A lesson that says what to do with things (which mail is work), not only what is so. */
+  handling?: boolean;
+  /** Whose mail it is only for (a name or an address), or that it is only for the conversation it was learned in. */
+  mail?: Mail;
+}
+
+/** The mail an entry is limited to; neither set for any mail. */
+export interface Mail {
+  only_mail_from?: string | null;
+  only_conversation?: boolean | null;
 }
 
 /** Every entry and rule as items, newest first. */
@@ -54,7 +67,7 @@ export function itemsOf(entries: S["KnowledgeView"][], rules: S["RuleView"][]): 
       text: e.text,
       status: e.status,
       learnedFrom: e.learned_from,
-      untrusted: e.trust === "untrusted",
+      untrusted: fromSomebodyElse(e),
       scope: e.applies_to,
       used: e.used ?? 0,
       given: e.given ?? 0,
@@ -68,6 +81,9 @@ export function itemsOf(entries: S["KnowledgeView"][], rules: S["RuleView"][]): 
       activated: e.activated ?? null,
       messages: e.messages ?? 0,
       asideFor: e.discard_reason ?? "",
+      wasUsed: e.status === "active" || e.status === "retired" || !!e.activated || !!e.kept_at || (e.used ?? 0) > 0,
+      handling: e.handling === true,
+      mail: e,
     })),
     ...rules.map((r) => ({
       id: r.id,
@@ -90,6 +106,7 @@ export function itemsOf(entries: S["KnowledgeView"][], rules: S["RuleView"][]): 
       activated: null,
       messages: 0,
       asideFor: r.discard_reason ?? "",
+      wasUsed: r.status === "active" || r.status === "retired" || !!r.kept_at || (r.used ?? 0) > 0,
     })),
   ];
   // Nothing waits here: what the person has to answer is a question on Today, never an entry of this list.
@@ -121,19 +138,19 @@ const GROUP_OF_TASK: Record<string, Group> = {
  * - who does what: a routing entry; or anything about particular people, or a rule that constrains an owner;
  * - how to write for you: a style note; or anything limited to the work of writing (a reply, the Monday message, an
  *   answer, meeting preparation, work on a to-do); or a rule that constrains wording;
- * - how things are filed: anything limited to filing notes, turning a voice note into text or checking what a move
- *   changes; or any other standing rule;
+ * - how things are handled: anything limited to filing notes, turning a voice note into text or checking what a move
+ *   changes; a lesson that says what to do with things; or any other standing rule;
  * - facts it knows: a lesson that says something about the work and is limited to nothing else;
  * - other: only when nothing above applies.
  */
-export function groupOf(item: Pick<Item, "kind" | "scope" | "constrains">): Group {
+export function groupOf(item: Pick<Item, "kind" | "scope" | "constrains" | "handling">): Group {
   if (item.kind === "routing_entry") return "who";
   if (item.kind === "style_note") return "write";
   for (const task of item.scope.task_kinds ?? []) if (task in GROUP_OF_TASK) return GROUP_OF_TASK[task];
   if (item.constrains.some((c) => /owner|assign|\bto\b|person|team/i.test(c))) return "who";
   if (item.constrains.some((c) => /title|text|message|wording|summary|question|reply/i.test(c))) return "write";
   if ((item.scope.people ?? []).length) return "who";
-  if (item.kind === "rule") return "filed";
+  if (item.kind === "rule" || item.handling) return "filed";
   return item.kind === "lesson" ? "facts" : "other";
 }
 
@@ -190,19 +207,27 @@ export function usedWords(item: Pick<Item, "used" | "lastUsed">, now: Date, word
 
 const list = (names: string[]) => names.join(", ");
 
+/** Whose mail an entry is only for, in words; empty for any mail. */
+export function mailWords(mail: Mail | undefined, { t }: T): string {
+  if (mail?.only_mail_from) return t("knowledge.reach.mail_from", { name: mail.only_mail_from });
+  return mail?.only_conversation ? t("knowledge.reach.conversation") : "";
+}
+
 /** What an item reaches, in words: "All projects except Apollo, Borealis", "Only Apollo", plus the kinds of work and the
  * people it is limited to. */
 export function reachWords(
   scope: S["Scope"],
   names: { projects: Map<string, string>; people: Map<string, string> },
   words: T,
+  mail?: Mail,
 ): string {
   const { t, has } = words;
   const project = (id: string) => names.projects.get(id) ?? t("knowledge.reach.removed_project");
-  const parts: string[] = [];
+  const kept = mailWords(mail, words);
+  const parts: string[] = kept ? [kept] : [];
   if (scope.scope === "projects") parts.push(t("knowledge.reach.only", { names: list((scope.projects ?? []).map(project)) }));
   else if ((scope.except ?? []).length) parts.push(t("knowledge.reach.except", { names: list((scope.except ?? []).map(project)) }));
-  else parts.push(t("knowledge.reach.all"));
+  else if (!kept) parts.push(t("knowledge.reach.all"));
   if ((scope.task_kinds ?? []).length) {
     const work = (scope.task_kinds ?? []).map((k) =>
       has(`reach.kind.${k}`) ? t(`reach.kind.${k}`) : has(`task.${k}`) ? t(`task.${k}`) : t("task.other"),

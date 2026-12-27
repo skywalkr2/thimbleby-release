@@ -33,6 +33,12 @@ ASKED = "I already ask you this from another message"
 SETTLED = "This was settled since, so I stopped asking"
 #: Why someone a message names isn't added to the people on file: nobody is asked about people they never wrote to.
 NOT_WRITTEN = "You haven't written to them, so I didn't add them to People"
+#: Why a new person whose name is a business's is not one of the person's people.
+A_BUSINESS = "This is a business, so I didn't add it to People"
+#: Why somebody the person took out of the people the assistant added is not added again.
+TAKEN_OUT = "You took them out of People, so I didn't add them again"
+#: The reasons a new person an input names is left out for, with nobody asked.
+NOT_ADDED = frozenset({NOT_WRITTEN, A_BUSINESS, TAKEN_OUT})
 _ENGINE = WriteContext(actor="engine", trust="trusted", op="changeset.asked_now")
 _SETTLES = WriteContext(actor="engine", trust="trusted", op="changeset.settle")
 _PM = WriteContext(actor="pm", trust="trusted", op="changeset.unlapse")
@@ -306,12 +312,13 @@ def close(tx: Any, change: Any, over: dict[int, int | None], now: datetime, w: W
 
 def how_closed(outcome: dict[str, Any]) -> str | None:
     """How a step with no answer of its own is over: `said_no` when the person said no to the same words before,
-    `not_added` for someone the person never wrote to, `asked` when the same words already ask it in another message,
+    `not_added` for someone who isn't one of the person's people (`NOT_ADDED`), `asked` when the same words already ask
+    it in another message,
     `settled` when something newer settled it,
     `no_answer` for one an earlier version closed because nobody answered it. None for any other step."""
     if not outcome.get("lapsed"):
         return None
-    return {SAID_NO: "said_no", NOT_WRITTEN: "not_added", ASKED: "asked", SETTLED: "settled"}.get(
+    return {SAID_NO: "said_no", **dict.fromkeys(NOT_ADDED, "not_added"), ASKED: "asked", SETTLED: "settled"}.get(
         str(outcome.get("reason")), "no_answer"
     )
 

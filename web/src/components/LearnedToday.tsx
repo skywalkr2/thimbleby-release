@@ -5,6 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { day } from "../lib/dates";
+import { useNotNow } from "../lib/not-now";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Drawer } from "../ui/Drawer";
@@ -27,6 +29,7 @@ export function isPeopleOffer(line: S["QueueLineView"]): boolean {
 export function PeopleOffersLine(props: { line: S["QueueLineView"] }) {
   const { t, tn } = useWords();
   const { line } = props;
+  const notNow = useNotNow();
   const [open, setOpen] = useState(false);
   return (
     <Row
@@ -39,6 +42,12 @@ export function PeopleOffersLine(props: { line: S["QueueLineView"] }) {
         <Button size="sm" variant="primary" data-key="primary" onClick={() => setOpen(true)}>
           {t("learned.today.people.open")}
         </Button>
+      }
+      menu={
+        <RowMenu
+          label={t("learned.today.people.label")}
+          actions={[{ id: "not-now", label: t("queue.notnow"), run: () => notNow(line.key, (put) => (put.until ? t("queue.backup.not_now_back", { day: day(put.until) }) : t("queue.notnow.done"))) }]}
+        />
       }
     >
       {open && <PeopleDrawer onClose={() => setOpen(false)} />}

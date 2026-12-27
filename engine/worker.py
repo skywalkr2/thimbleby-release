@@ -173,10 +173,11 @@ def changes_who_takes_work(key: str) -> bool:
 
 
 def changes_spending_limits(key: str) -> bool:
-    """Whether a changed settings key is one of the app's own spending limits. A change to them lets work held by a
+    """Whether a changed settings key is one of the app's own spending limits, or the time zone their day and month
+    begin in. A change to them lets work held by a
     limit try again (the limit is checked again as it starts), and leaves an account's pause alone: a raised limit
     here gives an account no more credit or plan allowance at its service."""
-    return key.startswith("ai.budgets")
+    return key.startswith("ai.budgets") or key == "workspace.user.timezone"
 
 
 def release_budget_waits(store: Store) -> int:
@@ -670,6 +671,7 @@ class Worker:
         self._arrivals_read_at: datetime | None = None
         self._model_watch: threading.Thread | None = None
         self._catalog_read: threading.Thread | None = None
+        self._catalogs_asked_at: datetime | None = None
         self._first_backup: threading.Thread | None = None
         self._update_look: threading.Thread | None = None
         self._switching: threading.Thread | None = None
@@ -1066,6 +1068,8 @@ class Worker:
         from engine import source_intake
 
         if source_intake.pause_long_reads(self.store, self.cfg, self.now()):
+            self.events.changed()
+        if source_intake.start_held_calendars(self.ws, self.store, self.cfg, self.now()):
             self.events.changed()
         self.settle_acts()
         self.act_run.carry_on()  # what a stop left of several acts goes on
@@ -2082,7 +2086,7 @@ class Worker:
         """Once a day, give what still waits for an OK its end (`engine.settle_learned`): records loaded from a file
         an earlier version wrote can hold some. Returns the change made, if any."""
         from engine import secrets_sweep
-        from engine.settle_learned import settle, settle_words
+        from engine.settle_learned import settle, settle_set_aside, settle_words
 
         now = self.now()
         if self._swept_on == now.date():
@@ -2093,6 +2097,7 @@ class Worker:
             self.events.wrote()
         settled = settle(self.store, self.cfg, now)
         settled = settle_words(self.store, self.cfg, now) or settled
+        settled = settle_set_aside(self.store, self.cfg, now) or settled
         # Questions an earlier version left open about to-dos that had ended.
         ended = ended_questions.settle_standing(self.store, self.cfg)
         # Passwords and codes an earlier version learned from outside: looked for once in a run of the app.
@@ -2407,7 +2412,7 @@ class Worker:
                 trust=packs.trust_for(fresh, facts),
                 refused_retry_minutes=fresh.workspace.plugins.catalog.refused_retry_minutes,
             ):
-                self.events.changed("packs")
+                self.events.changed("packs", "today")  # Today offers an add-on's newer version
 
         def run() -> None:
             waits = itertools.chain(packs.UNREACHED_FIRST_WAITS, itertools.repeat(packs.UNREACHED_RETRY_SECONDS))
@@ -2418,9 +2423,19 @@ class Worker:
             except Exception:  # a catalog read that fails must never stop the app
                 log.exception("reading the add-on catalogs failed")
 
+        self._catalogs_asked_at = self.now()
         self._catalog_read = threading.Thread(target=run, name="cockpit-catalog-read", daemon=True)
         self._catalog_read.start()
         return self._catalog_read
+
+    def read_catalogs_if_due(self) -> threading.Thread | None:
+        """Read the add-on catalogs again once `plugins.catalog.refresh_hours` have passed since they were last asked
+        for, so an app left running for days still finds an add-on's newer version."""
+        hours = self.cfg.workspace.plugins.catalog.refresh_hours
+        asked = self._catalogs_asked_at
+        if asked is None or self.now() - asked < timedelta(hours=hours):
+            return None
+        return self.read_catalogs_soon()
 
     def look_for_update_if_due(self) -> threading.Thread | None:
         """Every `updates.check_every_hours`, read the release feed on a thread of its own and keep the newest release
@@ -2786,6 +2801,11 @@ class Worker:
         self._screens_first()
         self._step(
             "reading what the providers charged failed", self.read_costs_if_due
+        )  # asked again the next time round; nothing here may stop the thread
+        self._beat_of("jobs")
+        self._screens_first()
+        self._step(
+            "reading the add-on catalogs failed", self.read_catalogs_if_due
         )  # asked again the next time round; nothing here may stop the thread
         self._beat_of("jobs")
         self._screens_first()

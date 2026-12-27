@@ -27,6 +27,7 @@ export type StatusKind =
   | "reading_choice"
   | "reading_behind"
   | "reading_older"
+  | "reading_gap"
   | "backup"
   | "spend"
   | "live";
@@ -48,9 +49,10 @@ export function connectionState(found: Coverage | null): "ok" | "retrying" | "fa
 
 /** How far the reading of the person's sources stands, apart from whether a connection works: waiting (a read is held, with why
  * and until when in the popover), choice (older mail waits for the person's answer to how far back: their choice, never a fault),
- * behind (a source not read yet, or older mail still being read), older (a source serving an older copy), or ok when nothing meaningful is behind. A read that is only
+ * behind (a source not read yet, or older mail still being read), older (a source serving an older copy), gap (a source the Morning
+ * brief calls not up to date, for a reason none of these say), or ok when nothing meaningful is behind. A read that is only
  * partly in because of the reach the person set is not behind. */
-export function readingState(found: Coverage | null, standing: { phase: string; held?: { why: string }[] } | null | undefined): "ok" | "waiting" | "choice" | "behind" | "older" {
+export function readingState(found: Coverage | null, standing: { phase: string; held?: { why: string }[]; behind?: string[] } | null | undefined): "ok" | "waiting" | "choice" | "behind" | "older" | "gap" {
   if ((standing?.held ?? []).some((hold) => hold.why !== "choice")) return "waiting";
   // A service that asked to slow down holds the read until its next try, read before or not: never fine.
   if ((found?.throttled.length ?? 0) > 0) return "waiting";
@@ -59,6 +61,8 @@ export function readingState(found: Coverage | null, standing: { phase: string; 
   if (standing?.phase === "reading" || (found?.pending.length ?? 0) > 0) return "behind";
   // A source whose latest read served a copy older than one it served before was not compared: it is never counted as read.
   if ((found?.older.length ?? 0) > 0) return "older";
+  // The one judgment the brief names its gaps with: the header is never "All good" beside "Not up to date".
+  if ((standing?.behind ?? []).length > 0) return "gap";
   return "ok";
 }
 
@@ -72,7 +76,7 @@ export function worstState(input: {
   /** A problem the assistant's own state names that no other state here already says (a failing account, a failed or stuck run, a paused account): "bad" when it can't do its work, "warn" when work is held. */
   assistant?: "warn" | "bad";
   /** How far the reading stands (`readingState`); unknown counts as fine. */
-  reading?: "ok" | "waiting" | "choice" | "behind" | "older";
+  reading?: "ok" | "waiting" | "choice" | "behind" | "older" | "gap";
   /** The screen's own reads: its first ones are out ("opening"), or a refresh of them has run long ("refreshing"). Neither waits for the status read. */
   page?: "opening" | "refreshing" | null;
   /** The person's own Refresh is out. */
@@ -101,6 +105,7 @@ export function worstState(input: {
   if (input.reading === "choice") return "reading_choice";
   if (input.reading === "behind") return "reading_behind";
   if (input.reading === "older") return "reading_older";
+  if (input.reading === "gap") return "reading_gap";
   if (input.status?.spend.warn) return "spend";
   // Problems are all said above. The page's own opening and refreshing come next, and neither waits for the status read.
   if (input.page === "opening") return "opening";

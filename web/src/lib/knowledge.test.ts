@@ -1,5 +1,5 @@
 import type { S } from "./api";
-import { groupOf, itemsOf, notUsedInAWhile, sectionsOf, type Item } from "./knowledge";
+import { groupOf, itemsOf, notUsedInAWhile, reachWords, sectionsOf, type Item } from "./knowledge";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-10-28T09:00:00Z");
@@ -27,6 +27,7 @@ function item(over: Partial<Item> = {}): Item {
     meaning: "",
     activated: null,
     messages: 0,
+    wasUsed: true,
     ...over,
   };
 }
@@ -48,6 +49,8 @@ test("a rule is placed by what it constrains, and a lesson about particular peop
   expect(groupOf(item({ kind: "rule" }))).toBe("filed");
   expect(groupOf(item({ scope: { ...WORKSPACE, people: ["PER-1"] } }))).toBe("who");
   expect(groupOf(item())).toBe("facts");
+  // What says what to do with things is not a fact.
+  expect(groupOf(item({ handling: true }))).toBe("filed");
   expect(groupOf(item({ kind: "glossary_entry" }))).toBe("other");
 });
 
@@ -78,6 +81,7 @@ test("every item in use, retired or set aside is in exactly one section, newest 
     given: 1,
     last_used: ago(1),
     messages: 0,
+    handling: false,
     ...over,
   });
   const all = itemsOf(
@@ -101,4 +105,15 @@ test("every item in use, retired or set aside is in exactly one section, newest 
   expect(sections.retired.map((i) => i.id)).toEqual(["LES-3"]);
   // Never used, or said to be wrong: both are set aside, where they can be used again.
   expect(sections.setAside.map((i) => i.id).sort()).toEqual(["LES-5", "LES-6"]);
+});
+
+test("an entry kept for one sender's mail, or one conversation, says so in place of every project, and beside the project it is about (S-2801)", () => {
+  const said: Record<string, string> = { "knowledge.reach.all": "All projects", "knowledge.reach.only": "Only {names}", "knowledge.reach.mail_from": "Only mail from {name}", "knowledge.reach.conversation": "Only the conversation it came from" };
+  const words = { t: (key: string, vars: Record<string, string> = {}) => said[key].replace(/\{(\w+)\}/g, (_, k: string) => vars[k]), has: () => false } as unknown as Parameters<typeof reachWords>[2];
+  const names = { projects: new Map([["PRJ-1", "The cookbook"]]), people: new Map<string, string>() };
+  const book: S["Scope"] = { ...WORKSPACE, scope: "projects", projects: ["PRJ-1"] };
+  expect(reachWords(WORKSPACE, names, words)).toBe("All projects");
+  expect(reachWords(WORKSPACE, names, words, { only_mail_from: "Annis Vey" })).toBe("Only mail from Annis Vey");
+  expect(reachWords(book, names, words, { only_mail_from: "Annis Vey" })).toBe("Only mail from Annis Vey \u00b7 Only The cookbook");
+  expect(reachWords(WORKSPACE, names, words, { only_conversation: true })).toBe("Only the conversation it came from");
 });

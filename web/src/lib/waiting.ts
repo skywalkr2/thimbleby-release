@@ -16,7 +16,7 @@ export function useWaiting(): S["WaitingCounts"] | null {
 
 /** How many wait on a screen under a side choice: all of them under All, else that side's and those on no side; under a
  * view, those in it, those on no project in its side and those on no side. */
-export function waitingUnder(count: S["WaitingCount"] | undefined, choice: SideChoice): number {
+export function waitingUnder(count: S["WaitingCount"] | null | undefined, choice: SideChoice): number {
   if (!count) return 0;
   if (choice === "all") return count.total;
   const view = viewOf(choice);
@@ -26,7 +26,7 @@ export function waitingUnder(count: S["WaitingCount"] | undefined, choice: SideC
 
 /** Where Handled for you opens when followed from its count: the list holding the first of what is counted under a side choice
  * (Set aside, then Read), or none when nothing is counted, and the screen opens on Work taken care of. */
-export function waitingTabUnder(count: S["WaitingCount"] | undefined, choice: SideChoice): "set_aside" | "read" | null {
+export function waitingTabUnder(count: S["WaitingCount"] | null | undefined, choice: SideChoice): "set_aside" | "read" | null {
   if (!count || waitingUnder(count, choice) === 0) return null;
   const view = viewOf(choice);
   const found = choice === "all" ? count.tab : view !== null ? (count.views ?? []).find((v) => v.view === view)?.tab : (count.sides ?? []).find((s) => s.side === choice)?.tab;
@@ -35,7 +35,7 @@ export function waitingTabUnder(count: S["WaitingCount"] | undefined, choice: Si
 
 /** How many of the counted rows each Handled list holds under a side choice (the numbers add up to the count); a list with
  * none is left out. */
-export function waitingTabsUnder(count: S["WaitingCount"] | undefined, choice: SideChoice): Partial<Record<"set_aside" | "read", number>> {
+export function waitingTabsUnder(count: S["WaitingCount"] | null | undefined, choice: SideChoice): Partial<Record<"set_aside" | "read", number>> {
   if (!count || waitingUnder(count, choice) === 0) return {};
   const view = viewOf(choice);
   const found = choice === "all" ? count.tabs : view !== null ? (count.views ?? []).find((v) => v.view === view)?.tabs : (count.sides ?? []).find((s) => s.side === choice)?.tabs;

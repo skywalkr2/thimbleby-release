@@ -33,7 +33,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from engine import audience, entry_rules, provenance, version_choices, versions
+from engine import audience, entry_rules, message_copies, provenance, version_choices, versions
 from engine.app_log import log_place
 from engine.connectors import (
     CAPTURE,
@@ -313,8 +313,21 @@ def interval_minutes(store: Any, cfg: Any, source: Any) -> int:
     interval the settings give, whatever add-on made the source. A source that reads neither uses the mail one."""
     if source.every_minutes:
         return int(source.every_minutes)
-    kinds = reads(source.connector, declared_reads(connectors(store)))
-    return int(cfg.watch.calendar_read_minutes if kinds == ["calendar"] else cfg.watch.mail_read_minutes)
+    return int(cfg.watch.calendar_read_minutes if is_calendar(store, source) else cfg.watch.mail_read_minutes)
+
+
+def is_calendar(store: Any, source: Any) -> bool:
+    """Whether a source reads a calendar, and no mail."""
+    return reads(source.connector, declared_reads(connectors(store))) == ["calendar"]
+
+
+def lately(store: Any, cfg: Any, source: Any, at: str | None, now: datetime) -> bool:
+    """Whether a time is so recent that one failed read after it is not yet a gap: within `watch.unread_gap_factor`
+    times the source's own read interval, the time `unread` gives a run of failures too."""
+    if not at:
+        return False
+    allowed = timedelta(minutes=interval_minutes(store, cfg, source) * cfg.watch.unread_gap_factor)
+    return now - datetime.fromisoformat(at) <= allowed
 
 
 #: A latest run or latest read the caller has not looked up (None means it looked and there is none).
@@ -1217,14 +1230,32 @@ SENT_HERE = (
 )
 
 
+#: What the assistant is told first about a message from one of the person's own mailboxes to another.
+TO_THEMSELVES = (
+    "The user wrote this message to themselves, from one of their own mailboxes to another. Nobody else waits for an "
+    "answer. What it asks for, a question in it too, is a to-do of the user's own, to do or to find out: add it with "
+    "`action.add`, in those words and with the user as its owner, never as a question, a reply or a message to anyone."
+)
+
+
 def _sent_here(store: Any, cfg: Any, source: Any, item: SourceItem) -> str | None:
-    """What is said before a message of the person's sent mail that the app sent on their yes, so nothing in it is
-    recorded twice; None for any other."""
-    if item.message is None or not is_own_work(cfg, source, item):
+    """`_told_first` for a read that holds no transaction."""
+    return _told_first(store.read(), cfg, source, item) if item.message is not None else None
+
+
+def _told_first(view: Any, cfg: Any, source: Any, item: SourceItem) -> str | None:
+    """What is said before a message of the person's own: one the app sent on their yes, so nothing in it is recorded
+    twice, and one they sent to themselves, so nobody is asked to answer it; None for any other."""
+    if item.message is None:
         return None
-    ids = {item.key, item.message.message_id} - {None, ""}
-    view = store.read()
-    return SENT_HERE if any(view.find("act", {"service_id": i, "status": "sent"}) for i in ids) else None
+    told = []
+    if is_own_work(cfg, source, item, view):
+        ids = {item.key, item.message.message_id} - {None, ""}
+        if any(view.find("act", {"service_id": i, "status": "sent"}) for i in ids):
+            told.append(SENT_HERE)
+    if message_copies.to_themselves(view, cfg, source, item):
+        told.append(TO_THEMSELVES)
+    return "\n".join(told) or None
 
 
 def _own_mail_ids(store: Any) -> set[str]:
@@ -1251,41 +1282,106 @@ def _held_by_twins(store: Any, cfg: Any, source: Any) -> set[str]:
     return {snap.data["key"] for sid in twins for snap in store.read().find("snapshot", {"source": sid})}
 
 
+def _headers_alone(ws: Any, copy: Any) -> bool:
+    """Whether a saved copy of a message is header lines alone; one saved before that was marked is told by its saved
+    text."""
+    marked = copy.data.get("headers_only")
+    if marked is None:
+        return message_copies.headers_alone(_read_text(ws, copy.data["content_hash"]) or "")
+    return bool(marked)
+
+
+def _copy_stands(ws: Any, cfg: Any, copy: Any, *, of: str, by: str, words: str | None) -> bool:
+    """Whether a saved copy of a message may be read in the place of the one that `of` holds, from the sender `by`, with
+    these words (none when it is header lines alone)."""
+
+    def same_words() -> bool:
+        return message_copies.holds_words_of(_read_text(ws, copy.data["content_hash"]) or "", words or "")
+
+    return message_copies.stands_for(
+        cfg,
+        copy.data["source"],
+        message_copies.saved_sender(copy),
+        (copy.data.get("message") or {}).get("sender_verified"),
+        of=of,
+        by=by,
+        same_words=same_words if words is not None else None,
+    )
+
+
 class _HeldMessageIds:
     """Whether another source already holds a message, by its Message-ID, whatever its account: a message sent to
     several mailboxes of one person (or sent by them to themselves) is held by each under that mailbox's own key but
     with one Message-ID, and is one message, taken in once by whichever source read it first. Each Message-ID asked
     about is looked up through its index, so a read of a few new messages never goes over every saved one. A plain
-    mailbox keys its messages by their Message-ID, so one it saved before Message-IDs were kept is found by its key."""
+    mailbox keys its messages by their Message-ID, so one it saved before Message-IDs were kept is found by its key. A
+    copy that is header lines alone never stands for one that has the text."""
 
-    def __init__(self, store: Any, cfg: Any, source: Any) -> None:
-        self.view, self.source = store.read(), source.id
+    def __init__(self, ws: Any, store: Any, cfg: Any, source: Any) -> None:
+        self.ws, self.cfg, self.view, self.source = ws, cfg, store.read(), source.id
         self.mailboxes = [s.id for s in cfg.watch.sources if s.connector == MAILBOX and s.id != source.id]
-        self.known: dict[str, bool] = {}
+        self.known: dict[tuple[str, bool], bool] = {}
 
-    def __contains__(self, message_id: object) -> bool:
-        if not message_id:
+    def holds(self, item: SourceItem) -> bool:
+        if item.message is None or not item.message.message_id:
             return False
-        key = str(message_id)
-        if key not in self.known:
-            self.known[key] = self.view.message_held_apart_from(key, self.source) or bool(
-                self.view.snapshots_by_key((other, key) for other in self.mailboxes)
+        key, alone = str(item.message.message_id), message_copies.headers_alone(item.text)
+        if (key, alone) not in self.known:
+            by_key = self.view.snapshots_by_key((other, key) for other in self.mailboxes)
+            copies = [
+                *message_copies.other_copies(self.view, self.source, key),
+                *(copy for held in by_key.values() for copy in held),
+            ]
+            self.known[(key, alone)] = any(
+                (alone or not _headers_alone(self.ws, copy)) and self._stands(copy, item, None if alone else item.text)
+                for copy in copies
             )
-        return self.known[key]
+        return self.known[(key, alone)]
+
+    def _stands(self, copy: Any, item: SourceItem, words: str | None) -> bool:
+        sender = message_copies.sender_of_item(item)
+        return _copy_stands(self.ws, self.cfg, copy, of=self.source, by=sender, words=words)
+
+    def _read(self, copy: Any) -> bool:
+        """Whether a saved copy was given to the assistant to read: handed in, and not closed or set aside unread."""
+        pair = (copy.data["source"], copy.data["key"])
+        if not self.view.watched_handed_in(*pair):
+            return False
+        made = self.view.requests_of_watched([pair]).get(pair) or []
+        return not made or any(not (r.data.get("auto_closed") or r.data.get("set_aside")) for r in made)
+
+    def taken_in(self, item: SourceItem) -> bool:
+        """Whether another source handed in this message, from the same sender, with its text. A copy that was only
+        saved, or that a rule of its own mailbox closed, doesn't count: this one's text would then be read by nobody."""
+        if item.message is None or not item.message.message_id:
+            return False
+        return any(
+            message_copies.same_message(copy, item)
+            and not _headers_alone(self.ws, copy)
+            and self._read(copy)
+            and self._stands(copy, item, item.text)
+            for copy in message_copies.other_copies(self.view, self.source, item.message.message_id)
+        )
 
 
 class MessageIndex:
     """Which snapshots hold a Message-ID and whether an item was handed in, each looked up through its own index as a
     message is asked about, so a pass over a source's items never goes over every snapshot or saved input."""
 
-    def __init__(self, view: Any) -> None:
-        self.view = view
+    def __init__(self, ws: Any, cfg: Any, view: Any) -> None:
+        self.ws, self.cfg, self.view = ws, cfg, view
+
+    def _stands(self, other: Any, snap: Any, alone: bool) -> bool:
+        words = None if alone else _read_text(self.ws, snap.data["content_hash"]) or ""
+        by = message_copies.saved_sender(snap)
+        return _copy_stands(self.ws, self.cfg, other, of=snap.data["source"], by=by, words=words)
 
     def taken_elsewhere(self, snap: Any) -> bool:
         """Whether the message a snapshot holds is already another source's to take in: a message sent to several
         mailboxes of one person (or by them to themselves) is held by each under that mailbox's own key with one
         Message-ID, and is one message, handed in once by the source that already handed it in, or else by whichever
-        read it first (the earlier snapshot)."""
+        read it first (the earlier snapshot). A copy that is header lines alone gives way to one from the same sender
+        that has the text."""
         message_id = (snap.data.get("message") or {}).get("message_id")
         if not message_id:
             return False
@@ -1298,6 +1394,14 @@ class MessageIndex:
             if other.id == snap.id or other.data["source"] == snap.data["source"]:
                 continue
             if other.data.get("gone") or other.data.get("deleted"):
+                continue
+            alone = _headers_alone(self.ws, snap)
+            if _headers_alone(self.ws, other) != alone:
+                same = message_copies.saved_sender(other) == message_copies.saved_sender(snap)
+                if alone and same and self._stands(other, snap, alone):
+                    return True
+                continue
+            if not self._stands(other, snap, alone):
                 continue
             if order(other.id) < order(snap.id) or self.view.watched_handed_in(other.data["source"], other.data["key"]):
                 return True
@@ -1593,7 +1697,7 @@ def _compare(
     own_ids: set[str] | None = None
     unplaced: dict[str, dict[str, Any]] = {}
     held_by_twins = _held_by_twins(store, cfg, source)
-    held_ids = _HeldMessageIds(store, cfg, source)
+    held_ids = _HeldMessageIds(ws, store, cfg, source)
     # Before anything is judged or taken as gone: the later dates of a series the calendar cut in two are the new one's.
     goes_on = _carried(store, source, poll)
     notes = {**{old: SPLIT_OLD for olds in goes_on.values() for old in olds}, **dict.fromkeys(goes_on, SPLIT_NEW)}
@@ -1694,8 +1798,10 @@ def _compare(
             full_left -= handed
         if handed and before is None and item.message is not None and item.key in held_by_twins:
             handed = False  # another source of this account took this message in already: one message, one item
-        if handed and before is None and item.message is not None and item.message.message_id in held_ids:
+        if handed and before is None and held_ids.holds(item):
             handed = False  # another mailbox took the same message in already (its Message-ID): one message, one item
+        if handed and in_full and held_ids.taken_in(item):
+            handed = False  # its text was read from another mailbox while this one gave header lines alone
         if handed and plain.of(item):
             handed = False  # a plain calendar entry is kept by rule, with no run and no line (design 6.32)
         if handed and item.message is not None and item.message.message_id:
@@ -1749,8 +1855,11 @@ def _compare(
         }
         if before is None:
             tx.create("snapshot", data, _WATCHER)
+            message_copies.note_copy(tx, source, item, _WATCHER)
         else:
             tx.update("snapshot", before.id, data, _WATCHER, read_version=before.version)
+            if entry.change == "new" and not entry.handed:
+                message_copies.note_copy(tx, source, item, _WATCHER)  # its text came later than another mailbox's
 
     for entry in entries:
         item, closed = entry.item, entry.closed or marks.get(entry.item.key)
@@ -1973,7 +2082,6 @@ def _assistant_sorted(
     from engine import mail_sorting, offer_mail
     from engine.set_aside import SECTION_WORDS
     from engine.sides import word
-    from engine.triage import sender_address
 
     if cfg.watch.sorting != "ai" or not unplaced:
         return {}, set(), None, set(), {}
@@ -1988,11 +2096,11 @@ def _assistant_sorted(
         provenance.sides_of_source(store.read(), cfg, source.id),
         source.id,
     )
-    turned_down = offer_mail.turned_down_senders(store.read(), cfg) if sorted_.sections else {}
+    turned_down = offer_mail.turned_down_for(store.read(), cfg, unplaced) if sorted_.sections else {}
 
     def why(key: str, section: str) -> str:
         """Why it was set aside: what the person said they don't need tracked, else what it was sorted as."""
-        if interest := turned_down.get(sender_address(unplaced[key])):
+        if interest := turned_down.get(key):
             return word(cfg, "areas.mail_declined_for").format(interest=interest)
         return _sorted_reason(cfg, SECTION_WORDS[section])
 
@@ -2350,6 +2458,7 @@ def _details(item: SourceItem) -> dict[str, Any]:
         "changed_at": item.changed_at,
         "event": _event_dict(item.event),
         "message": _message_dict(item.message),
+        "headers_only": item.message is not None and message_copies.headers_alone(item.text),
     }
 
 
@@ -2384,20 +2493,21 @@ def _named_in(name: str | None, accounts: Any) -> bool:
     return bool(name) and " ".join(name.split()).lower() in {" ".join(a.split()).lower() for a in accounts}
 
 
-def is_own_work(cfg: Any, source: Any, item: SourceItem) -> bool:
+def is_own_work(cfg: Any, source: Any, item: SourceItem, view: Any = None) -> bool:
     """Whether a change is the person's own work: the source is the person's (its author is the person's id, or it is
     read from the sent role), or the change was made under one of the names the person uses where a service signed the
     author in (never a calendar invitation's organizer or a feed's author). A message is theirs only
     when it is proven to be (`capture.proven_own`: the service proved the sender and a copy is in their sent mail); one
-    that only says it is from them is like anyone else's. The app's own names are kept apart, so what the app
-    published never reads as the person's edit."""
+    that only says it is from them is like anyone else's. With a `view`, so is one that a mailbox they send from holds
+    among its sent mail, received here with its sender proved (`message_copies.sent_by_person`). The app's own names are
+    kept apart, so what the app published never reads as the person's edit."""
     from engine.capture import proven_own
 
     person = cfg.workspace.user.person
     if person and (source.author == person or getattr(source, "role", None) == "sent"):
         return True
     if item.message is not None:
-        return proven_own(cfg, item)
+        return proven_own(cfg, item) or (view is not None and message_copies.sent_by_person(view, cfg, item))
     if item.event is not None or getattr(source, "connector", None) in AUTHOR_NOT_PROVEN:
         # An invitation's organizer and a feed's author are written by whoever made the file: a name there proves
         # nothing about who it is.
@@ -2453,7 +2563,7 @@ def _hand_in(
         text = _THEN.join([*earlier, text])  # a message read with its text at last holds all its headers said
     digest = _keep_text(ws, text)
     received = item.message.received if item.message is not None and item.message.received else None
-    by_you = is_own_work(cfg, source, item)
+    by_you = is_own_work(cfg, source, item, tx)
     by_us = not by_you and _named_in(item.author, cfg.workspace.our_accounts)
     record = tx.create(
         "source",
@@ -2477,6 +2587,7 @@ def _hand_in(
                 **kept,
                 "by_us": by_us,
                 "by_you": by_you,
+                "also_in": message_copies.also_held(tx, source.id, item),
                 "credited_to": source.author,
             },
         },
@@ -2505,7 +2616,7 @@ def _hand_in(
     if extra:
         data.update({k: v for k, v in extra.items() if not closed or k in ("intake", "scope")})
     request = tx.create("request", data, ctx)
-    for older in folded:
+    for older in [*folded, *([] if closed else message_copies.headers_waiting(tx, cfg, source.id, item))]:
         tx.update(
             "request",
             older.id,
@@ -2993,7 +3104,7 @@ def hand_in_snapshot_in(
         source,
         item,
         "new",
-        _input_text(source, item, "new", None),
+        _input_text(source, item, "new", None, note=_told_first(tx, cfg, source, item)),
         now or datetime.now(UTC),
         None,
         ctx,
@@ -3060,7 +3171,7 @@ def _hand_in_window(
     if source is None:
         raise StoreError(_said("sources.no_source", source=source_id))
     pending: list[tuple[Any, SourceItem, dict[str, str] | None, bool]] = []
-    messages = MessageIndex(store.read())
+    messages = MessageIndex(ws, cfg, store.read())
     unplaced: dict[str, dict[str, Any]] = {}
     plain = entry_rules.Plain(store.read(), cfg, source_id)
     for snap in store.read().snapshots_not_handed_in(source_id):
@@ -3116,7 +3227,7 @@ def _hand_in_window(
                     source,
                     item,
                     "new",
-                    _input_text(source, item, "new", None),
+                    _input_text(source, item, "new", None, note=_told_first(tx, cfg, source, item)),
                     now,
                     closed or sorted_aside,
                     extra={**(extra or {}), **(filed or {})} or None,

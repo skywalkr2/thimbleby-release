@@ -15,6 +15,7 @@ import { revealOrKeep } from "../lib/reveal";
 import { Button, ButtonLink } from "../ui/Button";
 import { recordView, viewHref } from "../lib/views";
 import { useMediaQuery } from "../lib/media";
+import { PANE_QUERY } from "../lib/widths";
 import { ListDetail } from "../ui/ListDetail";
 import { RecordPage } from "./RecordPage";
 import { Icon, type IconName } from "../ui/Icon";
@@ -96,7 +97,7 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
   const [drawn, setDrawn] = useState<Drawn>({ status: "loading" });
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const [more, setMore] = useState<Record<string, number>>({});
-  const beside = useMediaQuery("(min-width: 1024px)");
+  const beside = useMediaQuery(PANE_QUERY);
   const [opened, setOpened] = useState<{ kind: string; id: string; title: string } | null>(null);
   const openRecord = (e: Entry) => (kind: string, id: string) => (beside ? setOpened({ kind, id, title: shortTitle(e.title) }) : props.onOpenRecord(kind, id));
   const load = useCallback(async () => {

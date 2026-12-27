@@ -15,6 +15,8 @@ The built-in sorting after the list runs in this order: an automated one-time-co
 sender (notices); a bill, an order or a delivery (kept with the assistant); bulk mail from an automated sender or in the
 mail service's updates category (notices, never sales, unless the service files it under promotions, social or forums;
 never when it is addressed to the person alone); then bulk mail, and mail in promotions, social or forums (sales).
+Before all of these, and before the assistant's sorting, a letter somebody wrote to the person alone that names one of
+their projects is kept (`mail_project.letter_about`).
 """
 
 from __future__ import annotations
@@ -274,6 +276,8 @@ def classify_placed(store: Any, cfg: Any, change: dict[str, Any]) -> tuple[dict[
     """`classify`, and whether a rule says the mail is personal. Personal mail is never set aside: such a rule closes
     nothing and keeps the mail with the assistant (so no later sorting sets it aside), and the caller files the mail
     under the Personal project."""
+    from engine import mail_project
+
     found = matchers(store)
     kept = False
     for rule in cfg.watch.triage:
@@ -307,6 +311,8 @@ def classify_placed(store: Any, cfg: Any, change: dict[str, Any]) -> tuple[dict[
         return closed, kept, False
     if kept or not change.get("message"):
         return None, kept, False
+    if mail_project.letter_about(store, cfg, change):
+        return None, True, False  # somebody wrote to the person about their own work: it reaches them
     if cfg.watch.sorting == "ai":
         # With the assistant's sorting, the built-in rules only hint (`built_in_hints`): the run places the message,
         # the one the words hint is a bill, an order or a delivery included.

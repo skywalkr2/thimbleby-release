@@ -22,6 +22,7 @@ import { day, noReset, wallWhen, whenText } from "../lib/dates";
 import { useGoCost } from "../lib/go-cost";
 import { useOpenReport } from "../lib/open-report";
 import { useEstimate, useMoney } from "../lib/money";
+import { listOf } from "../lib/packs";
 import { useRestart, useRestartText } from "../lib/restart";
 import { inOrder, useActSaved, useAfterSave, useFreshFingerprint } from "../lib/settings-save";
 import { useSignInWindow } from "../lib/sign-in-window";
@@ -44,7 +45,7 @@ import { undone } from "../lib/undo-outcome";
 type Line = S["QueueLineView"];
 
 /** The kinds of queue line that are a stop or a check on the assistant's own work, each drawn here with its one button. */
-export const HELD_KINDS: Line["kind"][] = ["restart", "stuck", "paused", "limit", "borrow", "credential", "no_account", "pack_tier", "offline", "handover", "account_check", "switch_failed", "account_move", "sent_folder", "folder_rename", "update", "updated", "model_watch", "model_moved", "cost_gap", "cost_read_failed", "identity", "work_access", "extractor", "slow_work", "failing_step", "ended", "addon_off", "forget_unfinished", "source_unread", "rule_review", "catch_up_go", "intake_go", "older_read", "source_older_copy", "source_gone", "side_needed", "person_side"];
+export const HELD_KINDS: Line["kind"][] = ["restart", "stuck", "paused", "limit", "borrow", "credential", "no_account", "pack_tier", "offline", "handover", "account_check", "switch_failed", "account_move", "sent_folder", "folder_rename", "update", "updated", "model_watch", "model_moved", "cost_gap", "cost_read_failed", "identity", "work_access", "extractor", "slow_work", "failing_step", "ended", "addon_off", "addon_update", "forget_unfinished", "source_unread", "rule_review", "catch_up_go", "intake_go", "older_read", "source_older_copy", "source_gone", "side_needed", "person_side"];
 
 export function isHeld(line: Line): boolean {
   return HELD_KINDS.includes(line.kind);
@@ -110,6 +111,8 @@ export function HeldLine(props: {
       return <EndedLine line={line} />;
     case "addon_off":
       return <AddonOffLine line={line} />;
+    case "addon_update":
+      return <AddonUpdateLine line={line} />;
     case "forget_unfinished":
       return <ForgetUnfinishedLine line={line} />;
     case "source_unread":
@@ -1076,6 +1079,58 @@ function AddonOffLine(props: { line: Line }) {
         <Button size="sm" variant="primary" data-key="primary" loading={busy} disabled={busy} aria-label={t("queue.addon_off.run_named", { name })} onClick={() => void go()}>
           {t("queue.addon_off.run")}
         </Button>
+      }
+    />
+  );
+}
+
+/** A newer version of an add-on that is on, one line for the file it comes in: Update puts it in place (the app takes it in by
+ * itself where it can, else after the restart the person chooses) and Not now hides that version until a newer one. */
+function AddonUpdateLine(props: { line: Line }) {
+  const { t } = useWords();
+  const act = useAct();
+  const restart = useRestart();
+  const [busy, setBusy] = useState<"install" | "later" | null>(null);
+  const { line } = props;
+  const plugin = line.subject ?? "";
+  const version = line.version ?? "";
+  const name = listOf(line.names ?? [], t("addons.group.and"));
+  const install = async () => {
+    setBusy("install");
+    const done = await act(
+      () => api.installPack(plugin),
+      (result) => ({ message: t(result.applying ? "restart.updating" : "addons.updated_note", { name, version }) }),
+      undefined,
+      { also: ["packs", "status", "today"] },
+    );
+    if (done?.applying) restart.begin(name, { id: plugin, version });
+    setBusy(null);
+  };
+  const later = async () => {
+    setBusy("later");
+    await act(
+      () => api.addonUpdateLater(plugin),
+      () => ({ message: t("queue.addon_update.later_toast", { name, version }), undo: () => undone(api.addonUpdateLaterUndo(plugin)) }),
+    );
+    setBusy(null);
+  };
+  return (
+    <HeldRow
+      as="section"
+      aria-label={t("queue.addon_update.label")}
+      data-queue-line="addon_update"
+      pill={<Pill tone="neutral">{t("queue.addon_update.label")}</Pill>}
+      title={t("queue.addon_update.title", { name })}
+      meta={t("queue.addon_update.sub", { from: line.text ?? "", to: version })}
+      primary={
+        <>
+          <Button size="sm" variant="primary" data-key="primary" loading={busy === "install"} disabled={busy !== null || restart.waiting} aria-label={t("addons.update_named", { name, version })} onClick={() => void install()}>
+            {t(busy === "install" ? "addons.updating" : "addons.update_now")}
+          </Button>
+          <Button size="sm" loading={busy === "later"} disabled={busy !== null} aria-label={t("queue.addon_update.later_named", { name, version })} onClick={() => void later()}>
+            {t("queue.addon_update.later")}
+          </Button>
+        </>
       }
     />
   );

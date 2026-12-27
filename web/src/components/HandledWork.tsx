@@ -4,7 +4,7 @@
 // each item made, each thing learned and each question with how it ended. What was done has its own way back on the step; nothing
 // here asks for an approval. Beside the rows: the items of a new connection that are not read yet.
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState, type ReactNode } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useOneChange } from "../lib/change-details";
@@ -19,12 +19,14 @@ import { EmptyState } from "../ui/EmptyState";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ItemList } from "../ui/ItemList";
 import { Pill, type PillTone } from "../ui/Pill";
-import { Row } from "../ui/Row";
+import { Row, RowItem } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 import { Skeleton } from "../ui/Skeleton";
 import { SourceReader } from "../ui/SourceReader";
 import styles from "./Handled.module.css";
+import { RightInstead } from "./RightInstead";
 import { RowMenu } from "./RowMenu";
+import { SaidRecords } from "./SaidRecords";
 import { OpRow, type StepEnd } from "./WhatChanged";
 import { undone } from "../lib/undo-outcome";
 
@@ -150,7 +152,7 @@ function ResultRow(props: { item: S["HandledWorkRow"] }) {
       title={item.title}
       titleId={titleId}
       pill={<Pill tone={STANDING[item.standing]}>{t(`handled.work.standing.${item.standing}`)}</Pill>}
-      metaLines={[facts.join(" · "), same(item.sentence, item.title) ? "" : item.sentence]}
+      metaLines={[facts.join(" · "), same(item.sentence, item.title) ? "" : <SaidRecords text={item.sentence} named={item.named} />]}
       primary={
         <Button
           variant="primary"
@@ -201,6 +203,8 @@ function ResultDetail(props: { id: string; request: string; title: string }) {
   const [busy, setBusy] = useState(false);
   // The rerun this press asked for, until it is taken back: a second press asks nothing more.
   const [asked, setAsked] = useState<string | null>(null);
+  // The steps whose learning was said to be wrong here, each with what the person said instead.
+  const [taken, setTaken] = useState<Record<number, { id: string; title: string; said: S["KnowledgeView"] | null }>>({});
   const detail = useQuery({ queryKey: ["handled", "work-detail", props.request], queryFn: () => api.handledWorkDetail(props.request) });
   const change = useOneChange(props.request);
   if (detail.isPending || change.isPending) return <Skeleton rows={1} />;
@@ -228,13 +232,17 @@ function ResultDetail(props: { id: string; request: string; title: string }) {
     if (made) setAsked(made.request);
     setBusy(false);
   };
+  const takeOut = async (step: S["HandledWorkItem"], entry: { id: string; version: number }, title: string) => {
+    if (await acts.wrong(entry)) setTaken((now) => ({ ...now, [step.index]: { id: entry.id, title, said: null } }));
+  };
   // What was learned is taken out of use, or brought back, by its own words; every other step has Undo.
   const back = (step: S["HandledWorkItem"], title: string): StepEnd["back"] => {
     if (!step.learned || !step.record || !step.version) return undefined;
     const entry = { id: step.record, version: step.version };
+    if (step.ended === "not_used") return { label: t("knowledge.use"), named: t("knowledge.use_named", { text: title }), run: () => void acts.reuse(entry, true) };
     return step.ended === "taken_out"
       ? { label: t("knowledge.reuse"), named: t("knowledge.reuse_named", { text: title }), run: () => void acts.reuse(entry) }
-      : { label: t("knowledge.wrong"), named: t("knowledge.wrong_named", { text: title }), run: () => void acts.wrong(entry) };
+      : { label: t("knowledge.wrong"), named: t("knowledge.wrong_named", { text: title }), run: () => void takeOut(step, entry, title) };
   };
   const steps = found.items.flatMap((step) => {
     const op = cs.ops.find((o) => o.index === step.index);
@@ -257,9 +265,19 @@ function ResultDetail(props: { id: string; request: string; title: string }) {
         </div>
       )}
       <ItemList className={styles.steps} aria-label={t("handled.work.items")}>
-        {drawn.map(({ step, op }) => (
-          <OpRow key={op.index} op={op} cs={cs} source={found.source ?? null} history step={{ back: back(step, op.title), ended: ended(step) }} />
-        ))}
+        {drawn.map(({ step, op }) => {
+          const wrong = step.ended === "taken_out" ? taken[step.index] : undefined;
+          return (
+            <Fragment key={op.index}>
+              <OpRow op={op} cs={cs} source={found.source ?? null} history step={{ back: back(step, op.title), ended: ended(step) }} />
+              {wrong && (
+                <RowItem>
+                  <RightInstead entry={wrong} text={wrong.title} said={wrong.said} onSaid={(said) => setTaken((now) => ({ ...now, [step.index]: { ...wrong, said } }))} />
+                </RowItem>
+              )}
+            </Fragment>
+          );
+        })}
       </ItemList>
       {steps.length > drawn.length && (
         <Button size="sm" variant="quiet" onClick={() => setAll(true)}>

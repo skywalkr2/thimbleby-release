@@ -11,14 +11,17 @@ that builds over days). A line is held only when its kind is in `HELD_KINDS`."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 from engine import reminder_lines, sides
+from engine.legacy_names import private_dir
 from engine.plugin_api import TODAY_GROUPS
 from engine.reminders import release_at
+from engine.state_file import changing, write_whole
 
 #: The lines the assistant or a rule adds on its own, each with an arrival time (see `cause`).
 HELD_KINDS = frozenset(
@@ -41,6 +44,25 @@ HELD_KINDS = frozenset(
 
 #: The line that says how many lines waited for the person's hours.
 AWAY = "away"
+
+#: Where the moment the person last asked to see what was held is kept, on this computer alone.
+_ASKED_FILE = "held-shown.json"
+
+
+def show_now(store: Any, now: datetime) -> None:
+    """Show what came in up to now without waiting for the person's hours. What comes in later still waits."""
+    path = private_dir(store.path.parent) / _ASKED_FILE
+    with changing(path):
+        write_whole(path, json.dumps({"at": now.isoformat()}))
+
+
+def asked_to_show(store: Any) -> datetime | None:
+    """The moment the person last asked to see what was held, or None when they never did."""
+    try:
+        raw = (private_dir(store.path.parent) / _ASKED_FILE).read_text(encoding="utf-8")
+        return _moment(json.loads(raw).get("at"))
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def _moment(stamp: Any) -> datetime | None:
@@ -68,13 +90,30 @@ def _from_request(req: Any, sources: dict[str, Any]) -> datetime | None:
     return _moment(d.get("created_at"))
 
 
-def _of_own_request(reader: Any, requests: Any, by_changeset: Any, question: str) -> bool:
-    """Whether a question was asked by work the person started themselves, as its first entry says."""
-    entries = reader.ledger(kind="question", record_id=question)
+def _of_own_request(reader: Any, requests: Any, by_changeset: Any, kind: str, record_id: str) -> bool:
+    """Whether a record was made by work the person started themselves, as its first entry says."""
+    entries = reader.ledger(kind=kind, record_id=record_id)
     if not entries:
         return False
     request = requests.get(entries[0]["request"] or "") or by_changeset.get(entries[0]["changeset"] or "")
     return request is not None and request.data.get("origin") == "pm"
+
+
+def _records_of(line: Any) -> list[tuple[str, str]]:
+    """The records a line without a run of its own stands for: its question or questions, then its to-dos."""
+    asked = [line.question] if line.question else list(getattr(line, "questions", None) or [])
+    return [("question", i) for i in asked] + [("action", i) for i in getattr(line, "actions", None) or []]
+
+
+def _source_of(reader: Any, kind: str, record_id: str) -> str | None:
+    """The input a question or a to-do came from; a question about a to-do with none of its own has the to-do's."""
+    record = reader.get(kind, record_id)
+    data = record.data if record is not None else {}
+    if data.get("source") or kind != "question":
+        return data.get("source")
+    about = (data.get("resolves") or {}).get("action")
+    action = reader.get("action", about) if about else None
+    return action.data.get("source") if action is not None else None
 
 
 def causes(
@@ -84,9 +123,13 @@ def causes(
     by_changeset: Any,
     sources: dict[str, Any],
     mine: Callable[[], set[str]] | None = None,
+    at_once: Collection[str] = (),
 ) -> dict[str, datetime]:
-    """The moment each line's cause came in, by the line's key, for the lines the assistant added on its own. `mine`
-    gives the sources the person's own notes made, when the caller can say them without reading every request."""
+    """The moment each line's cause came in, by the line's key, for the lines the assistant added on its own. A line
+    made from something the person handed in has none: a question, a reply owed or a run whose source is theirs, or
+    whose record their own request made. `mine` gives the sources the person's own hand-ins made, when the caller can
+    say them without reading every request; `at_once` the keys of lines that count several things, one of them the
+    person's."""
 
     def own_notes() -> set[str]:
         if mine is not None:
@@ -94,30 +137,35 @@ def causes(
         return {r.data["source"] for r in requests.values() if r.data.get("origin") == "pm" and r.data.get("source")}
 
     found_mine: set[str] | None = None
+
+    def is_mine(source: str | None) -> bool:
+        nonlocal found_mine
+        if not source:
+            return False
+        if found_mine is None:
+            found_mine = own_notes()
+        return source in found_mine
+
     found: dict[str, datetime] = {}
     for line in (one for each in lines for one in (each, *sides.asked_with(each))):
-        if line.kind not in HELD_KINDS:
+        if line.kind not in HELD_KINDS or line.key in at_once:
             continue
         request = requests.get(line.request or "") or by_changeset.get(line.changeset or "")
         if request is not None and request.data.get("approval") == "granted":
             continue  # work the person gave their go to is what they asked for, so it shows when it is done
         if request is not None:
+            if is_mine(request.data.get("source")):
+                continue
             at = _from_request(request, sources)
         else:
-            source = None
-            if line.question:
-                question = reader.get("question", line.question)
-                data = question.data if question is not None else {}
-                source = data.get("source")
-                if not source and (data.get("resolves") or {}).get("action"):
-                    action = reader.get("action", data["resolves"]["action"])
-                    source = action.data.get("source") if action is not None else None
-            if found_mine is None:
-                found_mine = own_notes()
-            if source in found_mine:
+            about = _records_of(line)
+            of = [(kind, i, _source_of(reader, kind, i)) for kind, i in about]
+            if any(
+                is_mine(source) or (not source and _of_own_request(reader, requests, by_changeset, kind, i))
+                for kind, i, source in of
+            ):
                 continue
-            if not source and line.question and _of_own_request(reader, requests, by_changeset, line.question):
-                continue  # asked while reading what the person typed, which keeps no source of its own
+            source = of[0][2] if of else None
             received = _moment((sources.get(source or "") or {}).get("received_at")) if source else None
             at = received or _moment(line.since)
         if at is not None:
@@ -160,6 +208,7 @@ def keep_hours(
     held: list[datetime] | None = None,
     reader: Any | None = None,
     held_sides: list[str | None] | None = None,
+    asked_for: datetime | None = None,
 ) -> list[Any]:
     """The lines whose hours have come, and one `away` row counting those that waited and were released today (the
     person's day, so the row goes with it). A line is held while its cause's release moment is still ahead; when `held`
@@ -167,7 +216,8 @@ def keep_hours(
     in, so the screen can show what came in from then until the hours began. Each line keeps the hours of its side
     (`reader` finds it; `held_sides` gets the side of each line added to `held`, in the same order): Personal's by
     default any time outside quiet hours, a work side's the working hours. A line that asks for several messages at once
-    (`sides.asked_with`) shows as soon as the first of them would alone, each by its own side's hours."""
+    (`sides.asked_with`) shows as soon as the first of them would alone, each by its own side's hours. What came in up
+    to `asked_for`, when the person asked to see what was held, is shown and never counted as having waited."""
     r = reminder_lines.rules(cfg)
     own = replace(r, working=None)
     today = now.astimezone(r.tz).date()
@@ -181,6 +231,9 @@ def keep_hours(
             shown.append(line)
             continue
         released, cause, side = min((w for w in waits if w is not None), key=lambda w: w[:2])
+        if asked_for is not None and cause <= asked_for:
+            shown.append(line)
+            continue
         if released > now:
             if held is not None:
                 held.append(released)

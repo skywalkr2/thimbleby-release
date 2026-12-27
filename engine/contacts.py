@@ -117,3 +117,8 @@ def restate_stored(store: Any) -> int:
                 read_version=person.version,
             )
     return len(todo)
+
+
+def waits_for_a_name(person: dict[str, Any]) -> bool:
+    """Whether an entry stands only for an address nobody has a name for yet."""
+    return bool(person.get("unlisted")) and "@" in person["full_name"]

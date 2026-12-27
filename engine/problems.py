@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -885,6 +886,68 @@ def _stopped_requests(store: Any, since: datetime, hide: Masker) -> list[Problem
             Problem(at=when, doing="task", what=req.get("task"), error_kind="stopped", text=_cut(hide(text), 2000))
         )
     return out
+
+
+@dataclass(frozen=True)
+class SentBack:
+    """How one kind of work's requests went over the report's days: counts, and the names of the checks that sent
+    answers back with how many answers each one did. No word of a request, an answer or a reason."""
+
+    what: str
+    read: int
+    once: int
+    more: int
+    stronger: int
+    checks: tuple[tuple[str, int], ...]
+
+
+#: The shape of a check's own name (an add-on's has its add-on's name in front); anything else is counted unnamed.
+_CHECK_NAME = re.compile(r"[a-z][a-z0-9]*(?:[-_./][a-z0-9]+)*")
+#: What a check whose name isn't shaped like one is counted under.
+UNNAMED_CHECK = "other"
+
+
+def sent_back(store: Any, cfg: Any, now: datetime) -> list[SentBack]:
+    """For the last `ui.feedback_problem_days` days and each kind of work, busiest first: how many requests were read,
+    how many were sent back once and more than once, how many went to the stronger model, and which checks sent answers
+    back. Requests that ended well count like those that stopped. A request nothing has worked on yet isn't counted."""
+    since = now - timedelta(days=cfg.ui.feedback_problem_days)
+    day = since.date().isoformat()
+    tiers: dict[str, set[str]] = {}
+    for stored in store.read().since("run", "started_at", day):
+        run = stored.data
+        if run.get("request") and not run.get("no_work") and run.get("error_kind") not in NO_WORK_KINDS:
+            tiers.setdefault(run["request"], set()).add(run["tier"])
+    counts: dict[str, Counter[str]] = {}
+    checks: dict[str, Counter[str]] = {}
+    for stored in store.read().since("request", "created_at", day):
+        req = stored.data
+        when, what = _at(req.get("created_at")), req.get("task")
+        used = tiers.get(stored.id)
+        if when is None or when < since or used is None or what not in cfg.ai.tasks:
+            continue
+        mine = counts.setdefault(what, Counter())
+        rounds = req.get("stopped_rounds") or []
+        mine["read"] += 1
+        mine["once"] += len(rounds) == 1
+        mine["more"] += len(rounds) > 1
+        mine["stronger"] += any(
+            (tier := cfg.ai.tiers.get(name)) is not None and tier.escalate_to in used - {name} for name in used
+        )
+        for r in rounds:
+            named = {name if _CHECK_NAME.fullmatch(name) else UNNAMED_CHECK for name in r.get("checks") or []}
+            checks.setdefault(what, Counter()).update(named or {UNNAMED_CHECK})
+    return [
+        SentBack(
+            what=what,
+            read=mine["read"],
+            once=mine["once"],
+            more=mine["more"],
+            stronger=mine["stronger"],
+            checks=tuple(sorted(checks.get(what, Counter()).items(), key=lambda c: (-c[1], c[0]))),
+        )
+        for what, mine in sorted(counts.items(), key=lambda c: (-c[1]["read"], c[0]))
+    ]
 
 
 def last_stopped_answer(store: Any, cfg: Any, now: datetime) -> tuple[datetime, str] | None:

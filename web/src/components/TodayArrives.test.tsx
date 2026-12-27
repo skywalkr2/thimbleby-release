@@ -102,36 +102,44 @@ test("a bill the person wrote down, and a renewal from an email, carry no such n
 const AREA_ITEMS = ["Book the dentist", "Ask about the crown", "Closed on Fridays", "Which dentist takes the new plan?"];
 const area = line("area", { text: "Dentist", subject: "AREA-1", count: 4, reason: "All four are about looking after your teeth.", names: AREA_ITEMS });
 
-test("an area the assistant offered shows why and every item it would take as its own row, never run together in one line", async () => {
-  show([area]);
-  await screen.findByText("Start the area Dentist");
-  const rows = within(within(row("area")).getByRole("list", { name: "What it would take" })).getAllByRole("listitem");
-  // The count and the first three; the rest are one press away (S-1262).
-  expect(rows.map((r) => r.textContent)).toEqual(AREA_ITEMS.slice(0, 3));
-  expect(row("area")).toHaveTextContent("All four are about looking after your teeth.");
-  expect(row("area")).toHaveTextContent("4 items");
-  expect(row("area")).not.toHaveTextContent("Book the dentist; Ask about the crown");
-  // The items sit inside the line's own card, in the shared item list, never bare lines beside it.
-  const list = within(row("area")).getByRole("list", { name: "What it would take" });
-  expect(list).toHaveAttribute("data-item-list");
-  expect(row("area").contains(list)).toBe(true);
-  expect(rows.every((r) => r.hasAttribute("data-item"))).toBe(true);
-});
+const openLists = async () => userEvent.click(await within(row("area")).findByRole("button", { name: "Show what it would take" }));
 
-test("an area offer names three items and a press shows the rest, with dates in words and the button not repeating the title's verb (S-1262)", async () => {
-  const user = userEvent.setup();
-  const dated = line("area", { text: "Books", subject: "AREA-2", count: 5, names: ["Pay for the order by 2026-12-19", "Two", "Three", "Four", "Five"] });
-  show([dated]);
-  await screen.findByText("Start the area Books");
-  const list = () => within(row("area")).getByRole("list", { name: "What it would take" });
-  expect(within(list()).getAllByRole("listitem")).toHaveLength(3);
-  expect(list()).not.toHaveTextContent(/\d{4}-\d{2}-\d{2}/);
-  expect(row("area")).toHaveTextContent("5 items");
-  await user.click(within(row("area")).getByRole("button", { name: "Show the other 2" }));
-  expect(within(list()).getAllByRole("listitem")).toHaveLength(5);
-  expect(within(row("area")).queryByRole("button", { name: "Start the area" })).toBeNull();
+test("a suggested area is one short row with its name, why and how much it would take; what that is, is behind one press", async () => {
+  show([{ ...area, names: ["Pay the dentist by 2026-12-19", ...AREA_ITEMS.slice(1, 3)], names_told: [2, 1, 1], mail: ["Your case 88120447", "New at the clinic"], mail_told: [3, 1] }]);
+  await screen.findByText("Start the area Dentist");
+  expect(row("area")).toHaveTextContent("4 items");
+  expect(row("area")).toHaveTextContent("4 messages");
+  expect(row("area")).toHaveTextContent("All four are about looking after your teeth.");
+  expect(within(row("area")).queryByRole("list")).toBeNull();
+  await openLists();
+  const list = within(row("area")).getByRole("list", { name: "What it would take" });
+  const rows = within(list).getAllByRole("listitem");
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toHaveTextContent(/^Pay the dentist by .*19.* \(2 items\)$/);
+  expect(list).not.toHaveTextContent(/\d{4}-\d{2}-\d{2}/);
+  expect(rows[1]).toHaveTextContent(/^Ask about the crown$/);
+  // The items sit inside the line's own card, in the shared item list, never bare lines beside it.
+  expect(list).toHaveAttribute("data-item-list");
+  expect(rows.every((r) => r.hasAttribute("data-item"))).toBe(true);
+  const mail = within(row("area")).getByRole("list", { name: "The messages that wait with it" });
+  expect(within(mail).getAllByRole("listitem").map((r) => r.textContent)).toEqual(["Your case 88120447 (3 messages)", "New at the clinic"]);
+  await userEvent.click(within(row("area")).getByRole("button", { name: "Hide" }));
+  expect(within(row("area")).queryByRole("list")).toBeNull();
   expect(within(row("area")).getByRole("button", { name: "Start it" })).toBeInTheDocument();
   expect(row("area").querySelector("[data-row-type]")).toHaveTextContent("Suggestion");
+});
+
+test("several suggested areas are one row after what needs the person, opened in place, and none is counted", async () => {
+  const bill = line("date_reminder", { key: "own", text: "My rent", due: "2026-12-15", state: "bill", fact: "FACT-6" });
+  show([bill, area, { ...area, key: "area:2", subject: "AREA-2", text: "Garden" }]);
+  const fold = await screen.findByRole("group", { name: "2 areas you could start" });
+  expect(fold).toHaveTextContent("Dentist · Garden");
+  expect(row("date_reminder").compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getAllByText("1 thing needs you").length).toBeGreaterThan(0);
+  expect(screen.queryByText(/[2-9] things need you/)).toBeNull();
+  expect(row("area")).toBeNull();
+  await userEvent.click(within(fold).getByRole("button", { name: /Show them/ }));
+  expect(document.querySelectorAll('[data-queue-line="area"]')).toHaveLength(2);
 });
 
 test("an area offered for items that share a word is started and filled with one press, and Undo takes both changes back", async () => {
@@ -200,10 +208,9 @@ test("the mail that waits with an offered area is listed on its line, and a no s
   show([{ ...area, mail }], { "POST areas/dismiss": () => ({ changeset: "CS-7", mail: 4 }) });
   await screen.findByText("Start the area Dentist");
   const shown = within(row("area"));
+  await openLists();
   expect(shown.getByText(/^4 messages wait with this\. Start it and .+ reads them; say no and they are set aside\.$/)).toBeInTheDocument();
   const list = shown.getByRole("list", { name: "The messages that wait with it" });
-  expect(within(list).getAllByRole("listitem")).toHaveLength(3);
-  await user.click(shown.getByRole("button", { name: "Show the other message" }));
   expect(within(list).getAllByRole("listitem")).toHaveLength(4);
   await user.click(shown.getByRole("button", { name: /More|menu/i }));
   await user.click(await screen.findByRole("menuitem", { name: "No, don't track this" }));

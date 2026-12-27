@@ -11,7 +11,13 @@
   "tally",
   "packet",
   "the assistant noticed",
-  "the assistant found"
+  "the assistant found",
+  "recorded fact",
+  "what is recorded",
+  "what's recorded",
+  "what I have recorded",
+  "our records show",
+  "my records show"
  ],
  "rejecting_words": [
   "not my job",
@@ -118,6 +124,9 @@
   "what",
   "which",
   "where",
+  "long",
+  "many",
+  "much",
   "will",
   "would",
   "could",

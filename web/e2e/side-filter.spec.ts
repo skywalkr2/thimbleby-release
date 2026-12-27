@@ -232,7 +232,9 @@ test.describe("The side filter changes what the screens show", () => {
       const own = await browser.newPage({ baseURL, viewport: { width: 1000, height: 5000 } });
       await own.goto("?token=e2e-token");
       await expect(sideFilter(own)).toBeVisible(LOADED);
-      const widths = () => own.evaluate(() => [document.querySelector("header")!.getBoundingClientRect().right, document.querySelector("main")!.getBoundingClientRect().right].map(Math.round));
+      // The page's own right edge, and where the parts of the header stand; the header's color goes on to the window's edge (S-2804).
+      const widths = () =>
+        own.evaluate(() => [document.querySelector("main")!, ...Array.from(document.querySelectorAll("header:has([data-header-status]) > *"))].map((el) => Math.round(el.getBoundingClientRect().right)));
       await expect.poll(() => own.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight)).toBe(true);
       const short = await widths();
       await own.evaluate(() => {

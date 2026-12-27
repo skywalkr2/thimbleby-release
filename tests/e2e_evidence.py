@@ -1,8 +1,8 @@
 """What the evidence-links server is seeded with (`tests/e2e_server.py --evidence`), apart from the server so a test
-can read it without starting one: a saved input with a passage, a quick Ask whose answer quotes that passage (and one
-line that rests on the guide), a second answer that quotes an input whose content was forgotten, and one that quotes
-an input whose text was removed. Each answer is already read, so Today holds no line for it. Nothing here is read from
-a real service."""
+can read it without starting one: a saved input with a passage, a quick Ask whose answer quotes that passage (with one
+line that rests on the guide and one on a to-do of the workspace's own), a second answer that quotes an input whose
+content was forgotten, and one that quotes an input whose text was removed. Each answer is already read, so Today holds
+no line for it. Nothing here is read from a real service."""
 
 from __future__ import annotations
 
@@ -66,6 +66,7 @@ def seed_evidence(ws, store) -> dict:
         tx.create("answer", {"request": request.id, "text": text, "cites": cites}, ctx)
         return request.id
 
+    todo = min((a for a in store.read().list("action") if a.data["status"] == "open"), key=lambda a: a.id)
     with store.transaction() as tx:
         good = source(tx, SOURCE_TITLE, SOURCE_TEXT)
         gone = source(tx, "Caretaker note", f"Remember that {FORGOTTEN_QUOTE}.")
@@ -75,7 +76,11 @@ def seed_evidence(ws, store) -> dict:
                 tx,
                 QUESTIONS["cited"],
                 "You are, by Friday.",
-                [{"quote": QUOTE, "source": good}, {"quote": "Backups run on a schedule", "source": "help"}],
+                [
+                    {"quote": QUOTE, "source": good},
+                    {"quote": "Backups run on a schedule", "source": "help", "place": "guide"},
+                    {"quote": todo.data["text"], "source": "help", "record": {"kind": "action", "id": todo.id}},
+                ],
             ),
             "forgotten": ask(
                 tx, QUESTIONS["forgotten"], "With the caretaker.", [{"quote": FORGOTTEN_QUOTE, "source": gone}]
@@ -97,6 +102,7 @@ def seed_evidence(ws, store) -> dict:
     (ws.sources_dir / f"{digest}.txt").unlink()
     return {
         "quote": QUOTE,
+        "todo": {"id": todo.id, "text": todo.data["text"]},
         "source_title": SOURCE_TITLE,
         "source_text": SOURCE_TEXT,
         "forgotten_quote": FORGOTTEN_QUOTE,

@@ -104,6 +104,9 @@ export function useEstimate() {
     usd == null ? null : usd < 0.005 ? t("cost.under_cent") : t("cost.about", { amount: money(usd) });
 }
 
+/** How many times the cost an estimate may reach and still be said beside it. */
+const ESTIMATE_NEAR = 4;
+
 /** What a finished request cost beside what it was estimated to cost, or null when nothing priced ran. */
 export function useSpent() {
   const { t } = useWords();
@@ -111,10 +114,12 @@ export function useSpent() {
   return (spent: number | null | undefined, range: number[] | null | undefined, maybe?: number | null) => {
     if (spent == null) return null;
     const [low, high] = range ?? [];
-    // A cost under a cent whose whole estimate is a cent or less is said once; the estimate would only repeat it in other words.
-    const negligible = spent < 0.005 && (high ?? low ?? 0) < 0.015;
+    // The estimate is said only where it stands near the cost: one that reached far above it tells nothing about work that is
+    // done, and one of a cent or less beside a cost under a cent would only repeat it.
+    const top = high ?? low ?? 0;
+    const beside = low != null && top <= ESTIMATE_NEAR * spent && !(spent < 0.005 && top < 0.015);
     const line =
-      low == null || negligible
+      !beside
         ? t("cost.spent", { spent: money(spent) })
         : high == null || money(high) === money(low)
           ? t("cost.spent_estimated", { spent: money(spent), low: money(low) })

@@ -188,7 +188,7 @@ def test_every_badge_is_zero_when_its_list_is_empty_and_never_more_than_nothing(
     assert not [a for s in sections for a in s["actions"] if a["to_send"]]
     # Every badge the endpoint carries, not only the two lists above: what changed and Handled hold nothing either.
     every = client.get("/api/waiting").json()
-    assert set(every) == {"changed", "followups", "open", "handled"}
+    assert set(every) == {"changed", "followups", "open", "handled", "people"}
     for screen in every:
         total, by_side = waiting(client, screen)
         assert total == 0 and set(by_side.values()) <= {0}, screen

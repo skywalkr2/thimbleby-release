@@ -60,6 +60,20 @@ export function problemLines(problems: S["FeedbackProblem"][], t: Words): string
   return [t("feedback.problems_heading"), ...problems.flatMap((p, i) => (i === 0 ? problemBlock(p, t) : ["", ...problemBlock(p, t)]))];
 }
 
+/** How often answers were sent back in the report's days: a heading, then for each kind of work its counts and the checks
+ * that sent answers back. Counts and names of checks are all there is. */
+export function sentBackLines(said: S["FeedbackProblems"] | undefined, t: Words): string[] {
+  const answers = said?.answers ?? [];
+  if (answers.length === 0) return [];
+  return [
+    t("feedback.sent_back.heading", { days: said?.days ?? 0 }),
+    ...answers.flatMap((a) => [
+      t("feedback.sent_back.line", { what: a.what, read: a.read, once: a.sent_back_once, more: a.sent_back_more, stronger: a.stronger }),
+      ...(a.checks?.length ? [t("feedback.sent_back.checks", { checks: a.checks.map((c) => t("feedback.sent_back.check", { name: c.name, count: c.count })).join(", ") })] : []),
+    ]),
+  ];
+}
+
 /** What was being done, as a clause of a sentence: "the assistant was working on notes". */
 function doingInWords(p: S["FeedbackProblem"], t: Words): string {
   const what = p.what ?? "";

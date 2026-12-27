@@ -1,5 +1,5 @@
 // What changed as list | detail (design 7.13): one line per change; the chosen change in full beside the list, as a drawer
-// below 1024px; the first change is chosen as the list opens; Up and Down move the choice,
+// in a narrow window; the first change is chosen as the list opens; Up and Down move the choice,
 // Enter moves the cursor into the detail and Escape closes it and puts the cursor back on the line.
 import "@testing-library/jest-dom/vitest";
 import { screen, waitFor, within } from "@testing-library/react";
@@ -184,7 +184,7 @@ describe("beside the list", () => {
   });
 });
 
-describe("below 1024px", () => {
+describe("in a narrow window", () => {
   test("nothing is chosen as the list opens; a line opens its detail as a drawer, and closing it puts the cursor back on the line", async () => {
     const user = userEvent.setup();
     fakeApi(routes(() => [change("A", "First thing"), change("B", "Second thing")]));
@@ -201,12 +201,12 @@ describe("below 1024px", () => {
   });
 });
 
-describe("at 1024px, where the detail would cover the list", () => {
+describe("in a wide window whose list has no room beside the detail", () => {
   test("nothing is chosen on arrival, and a line the person picks opens its detail", async () => {
     const user = userEvent.setup();
     besidePane();
-    // The pane would leave the list narrower than it needs: the split is only as wide as the pane and its gap plus a little.
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => 900);
+    // The list's own area is narrower than the two need together.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => 800);
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(() => 520);
     fakeApi(routes(() => [change("A", "First thing"), change("B", "Second thing")]));
     renderApp(<WhatChanged />);

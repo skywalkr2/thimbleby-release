@@ -7,7 +7,7 @@ import { useNoted } from "./NoteBox";
 import { useAct } from "../lib/act";
 import { api, type S } from "../lib/api";
 import { day, wallTime } from "../lib/dates";
-import { deliveryStatusWord } from "../lib/deliveries";
+import { deliveryStatusWord, deliveryTitle } from "../lib/deliveries";
 import { entryOnDate, eventPageView, recordView, viewHref } from "../lib/views";
 import type { useWords } from "../lib/wording";
 import { Button as AriaButton } from "react-aria-components";
@@ -60,6 +60,21 @@ export function entryHref(entry: Entry): string {
   if (entry.own) return viewHref(recordView("event", entryOnDate(entry.snapshot, entry.occurrence)));
   if (entry.entry) return viewHref(recordView("event", entry.entry));
   return viewHref(eventPageView(entry.snapshot, entry.start));
+}
+
+/** What some days hold, each kind counted under its own name ("1 entry · 2 due · 8 deliveries"): what has a time, what is all day, the to-dos due
+ * and the deliveries. An entry is counted once however many days it is drawn on; what was called off is not counted. */
+export function heldWords(days: ReadonlyArray<{ all_day: Entry[]; timed: Entry[] }>, tn: ReturnType<typeof useWords>["tn"]): string[] {
+  const count = (list: Entry[]) => new Set(list.filter((e) => !e.cancelled).map((e) => [e.kind, e.snapshot, e.start].join("|"))).size;
+  const meeting = (e: Entry) => e.kind !== "due" && e.kind !== "delivery";
+  const every = days.flatMap((d) => [...d.all_day, ...d.timed]);
+  const found: [string, number][] = [
+    ["schedule.meetings", count(days.flatMap((d) => d.timed.filter(meeting)))],
+    ["schedule.all_day_count", count(days.flatMap((d) => d.all_day.filter(meeting)))],
+    ["schedule.due_count", count(every.filter((e) => e.kind === "due"))],
+    ["schedule.delivery_count", count(every.filter((e) => e.kind === "delivery"))],
+  ];
+  return found.filter(([, n]) => n > 0).map(([key, n]) => tn(key, n));
 }
 
 /** What the entry is called on the screen: a due date says so. */
@@ -155,6 +170,9 @@ export function EntryButton(props: {
   bare?: boolean;
   /** An all-day entry that goes on over several days is one bar: it joins the day before and the day after when they hold it. */
   join?: { from?: boolean; to?: boolean };
+  /** The entry is in a day's column among several (Week, Month): a delivery says what is in it before the shop's name, and how far it has got
+   * is a mark with its words on hover and for a screen reader, so neither takes the room of the name. */
+  tight?: boolean;
   selected: boolean;
   onOpen: (entry: Entry, date: string | null) => void;
   t: T;
@@ -207,8 +225,14 @@ export function EntryButton(props: {
         </span>
       )}
       {color && (!props.block || props.clash) && <span className={styles.mark} data-color={color} aria-hidden="true" />}
+      {status && props.tight && (
+        <span className={styles.statusMark} data-status-mark={entry.delivery?.status} title={status}>
+          <Icon name={entry.delivery?.status === "arrived" ? "check" : "truck"} size={14} />
+          <span className="sr">{status}: </span>
+        </span>
+      )}
       {when && <span className={styles.when}>{when}</span>}
-      <span className={entry.cancelled ? `${styles.name} ${styles.struck}` : styles.name}>{props.bare && entry.kind === "due" ? plainTitle(entry.title, props.date) : entryTitle(entry, t)}</span>
+      <span className={entry.cancelled ? `${styles.name} ${styles.struck}` : styles.name}>{props.bare && entry.kind === "due" ? plainTitle(entry.title, props.date) : props.tight && entry.delivery ? deliveryTitle(entry.title) : entryTitle(entry, t)}</span>
       {props.count && props.count > 1 && (
         <>
           <span className={styles.times}>
@@ -219,7 +243,7 @@ export function EntryButton(props: {
       )}
       {props.clash && <SideMark side={entry.side} />}
       {entry.cancelled && <Pill tone="warn">{t(entry.held ? "calledoff.on_hold" : "today.agenda.called_off")}</Pill>}
-      {status && <Pill tone={entry.delivery?.status === "arrived" ? "ok" : "neutral"}>{status}</Pill>}
+      {status && !props.tight && <Pill tone={entry.delivery?.status === "arrived" ? "ok" : "neutral"}>{status}</Pill>}
       {line && (line.time || line.rest) && (
         <span className={styles.line} data-entry-line="">
           {line.time && (

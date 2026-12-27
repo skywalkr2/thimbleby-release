@@ -33,6 +33,7 @@ const HELD_ICON: Record<string, IconName> = {
   failing_step: "alert",
   ended: "alert",
   addon_off: "puzzle",
+  addon_update: "puzzle",
   forget_unfinished: "alert",
   source_unread: "inbox",
   catch_up_go: "inbox",

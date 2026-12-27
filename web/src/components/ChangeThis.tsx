@@ -276,7 +276,7 @@ export function RerouteForm(props: { q: { id: string }; onClose: () => void; /**
   const act = useAct();
   const people = useQuery({ queryKey: ["people"], queryFn: api.people });
   const [person, setPerson] = useState("");
-  const everyone = (people.data ?? []).filter((p) => p.status === "active");
+  const everyone = (people.data ?? []).filter((p) => p.status === "active" && !p.unlisted);
   return (
     <form
       className="answer-form"

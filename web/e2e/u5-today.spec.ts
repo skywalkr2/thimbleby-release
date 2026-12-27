@@ -32,7 +32,7 @@ test.describe("Today's rail and queue, batch U5", () => {
     }
   });
 
-  for (const width of [1024, 1099]) {
+  for (const width of [900, 960]) {
     test(`at ${width}px a week with days off has one line under the date`, async ({ page }) => {
       await page.route("**/api/week-ahead", (route) => route.fulfill({ json: week }));
       await page.setViewportSize({ width, height: 900 });

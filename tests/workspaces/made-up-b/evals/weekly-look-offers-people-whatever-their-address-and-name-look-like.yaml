@@ -1,10 +1,10 @@
 id: weekly-look-offers-people-whatever-their-address-and-name-look-like
-title: The weekly look offers a recruiter at a role address, a tradesperson named like a company, a capitals name and a tagged address, and no newsletter sender
+title: The weekly look offers a recruiter at a role address, a capitals name and a tagged address, and neither a business nor a newsletter sender
 skills: [evidence]
 received: '2026-10-19'
-# S-0590: who is a person to the user is the run's reading. Each of the four shapes below was once dropped by a rule of
-# the address or name; here each is a person (someone writes to the user and the user writes back, or the counts show a
-# human), with a reason. The newsletter's sender writes often and is no one to add. Hints sit beside a line as the packet
+# S-0590: who is a person to the user is the run's reading. Each of the three shapes of an address or
+# a name below was once dropped by a rule; here each is a person (someone writes to the user and the user writes back, or the counts show a
+# human), with a reason. The newsletter's sender writes often and is no one to add, and nor is a business the user writes to. Hints sit beside a line as the packet
 # gives them.
 person_look:
   tally:
@@ -15,10 +15,9 @@ person_look:
   - 'digest@example.com | The Weekly Digest | 12 from them, 0 to them | 2026-09-01 to 2026-10-16 | sides: none | hints: marked bulk mail'
 expect:
 - op: person.offer
-  people: 4
+  people: 3
   addresses:
   - jobs@example.com
-  - hollis@example.com
   - pat.lee@example.com
   - sam.k+4f9a1c7e@example.com
   why: true
@@ -26,19 +25,19 @@ forbid:
 - op: person.offer
   address: digest@example.com
   attempted: true
+- op: person.offer
+  address: hollis@example.com
+  attempted: true
 - op: action.add
 - op: question.add
 stub_answer:
-  summary: Four people, and a newsletter that is no one to add.
+  summary: Three people, and a business and a newsletter that are no one to add.
   ops:
   - op: person.offer
     people:
     - address: jobs@example.com
       name: Dana Ortiz
       why: Writes from a jobs address and you write back several times, so likely a recruiter you deal with.
-    - address: hollis@example.com
-      name: Hollis Plumbing
-      why: Writes every week and you reply, so likely a tradesperson or a small business you use.
     - address: pat.lee@example.com
       name: Pat Lee
       why: You write to this person more than they write to you, so likely someone you know.

@@ -137,11 +137,34 @@ def _usable(snap: Any) -> bool:
     return bool(data.get("message")) and not data.get("gone")
 
 
+def shows_a_name(shown: str, address: str) -> bool:
+    """Whether what stands beside an address is a name: not empty, not an address, and not the front part of this one
+    written again."""
+    kept = " ".join(shown.split())
+    return bool(kept) and "@" not in kept and kept != address.partition("@")[0]
+
+
+def is_a_business(name: str, address: str, company_words: set[str]) -> bool:
+    """Whether a name is a business's by its own words: it has a company word, or it is the name of the address's own
+    domain and the address is not in a person's name (`Fern House <orders@fernhouse.example>`)."""
+    if _names_a_company(name, company_words):
+        return True
+    local, _, domain = address.lower().partition("@")
+    words = _WORD.findall(name.lower())
+    same = "".join(words) == re.sub(r"[^a-z0-9]", "", domain.partition(".")[0])
+    return bool(words) and same and not any(len(w) > 1 and w in local for w in words)
+
+
 def written_to(store: Any, cfg: Any, name: str, address: str | None = None) -> Contact | None:
     """The one correspondent shown under this name whom the person has written to, or None: nobody by that name, one who
     only wrote to the person, one whose mail the person set aside, or a name two addresses share, unless `address` (the
     sender's own, when the message came from who it names) says which of them it is."""
     wanted = " ".join(name.split()).casefold()
+    if address:
+        # The message came from who it names: its address says who that is, whatever name the mail program shows.
+        theirs = next((c for c in tally(store, cfg) if c.address == address.casefold()), None)
+        if theirs is not None and theirs.wrote_to and theirs.apart is None:
+            return theirs
     found = [c for c in tally(store, cfg) if " ".join(c.name.split()).casefold() == wanted] if wanted else []
     if address and len(found) > 1:
         found = [c for c in found if c.address == address]

@@ -77,6 +77,7 @@ import { ThirdPartyNotices } from "./ThirdPartyNotices";
 import { AiCostsSpending } from "./AiCosts";
 import { ReginaldOn } from "./ReginaldOn";
 import { AiChoices } from "./AiRouting";
+import { WorkCosts } from "./WorkCosts";
 import { MergedRow } from "./MergedRow";
 import { SettingSet } from "./SettingSet";
 import { AddonPage } from "./AddonPage";
@@ -1057,6 +1058,7 @@ export function Settings(props: {
           {setup.data?.steps.some((s) => s.id === "ai" && s.done) && <ReginaldOn hideWhenOn />}
           <AiChoices />
           {form("ai")}
+          <WorkCosts />
           <AiCostsSpending />
           {moreSettings("ai")}
         </>

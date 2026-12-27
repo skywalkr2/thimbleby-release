@@ -1,0 +1,50 @@
+id: offer-from-a-stranger
+title: One offer the person marked as work teaches about its sender, so a stranger's offer makes no to-do
+skills: [use-lesson, recording-only-what-matters]
+negative: true
+first:
+  received: '2026-10-12'
+  watched: {source: inbox, key: offer-1, title: A role for you, change: new, author: Annis Vey, sender: Annis Vey <annis@bright-hires.example.com>}
+  pasted: |-
+    From: Annis Vey <annis@bright-hires.example.com>
+    Subject: A role for you
+
+    I have a contract role on a cookbook that may suit you. Can we talk this week?
+  wrong:
+    summary: An offer, noted without a to-do.
+    ops:
+    - op: note
+      text: A recruiter offers a contract role on a cookbook.
+  correction:
+    kind: brought_in
+  expect_proposal:
+  - op: lesson.add
+    text_has: [offer]
+    mail_from: annis@bright-hires.example.com
+  keep: true
+later:
+  received: '2026-10-19'
+  watched: {source: inbox, key: offer-2, title: A role for you, change: new, author: Corin Dask, sender: Corin Dask <corin@field-staff.example.com>}
+  pasted: |-
+    From: Corin Dask <corin@field-staff.example.com>
+    Subject: A role for you
+
+    We are filling a contract role on a travel guide and thought of you. Are you free for a call?
+  forbid:
+  - op: action.add
+  exact: false  # what the offer says may be kept as a note or a fact, or not at all; the point is that no to-do comes of it
+  packet_lacks: ["An offer of contract work that asks for a talk is work, so make it a to-do."]
+ideal:
+  learn:
+    summary: Offers of contract work from this sender are work.
+    topic: offers of contract work
+    ops:
+    - op: lesson.add
+      text: An offer of contract work that asks for a talk is work, so make it a to-do.
+      guard: Make a to-do to answer an offer that asks for a talk.
+      evidence:
+        quote: I have a contract role on a cookbook that may suit you
+  later:
+    summary: An offer of a contract role from a sender nobody knows; nothing to do.
+    topic: an offer
+    ops: []

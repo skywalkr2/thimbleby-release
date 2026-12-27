@@ -260,7 +260,7 @@ def apply_ops(env, ops, **context):
 
 def filed(reason, project, word=None, person=None):
     """What an item keeps about why it was filed: who or what decided, and never as a guess."""
-    return {"by": reason, "word": word, "person": person, "project": project, "unsure": False}
+    return {"by": reason, "word": word, "person": person, "project": project, "unsure": False, "suggested": None}
 
 
 def test_filed_by_is_written_with_the_item_and_survives_export_and_import(env, tmp_path):
@@ -476,6 +476,7 @@ def test_a_projects_aliases_are_set_and_listed_and_an_items_page_carries_its_fil
         "field": "project",
         "version": action.version,
         "same_message": 0,
+        "suggested": None,
     }
     moved = client.post(
         "/api/records/edit",

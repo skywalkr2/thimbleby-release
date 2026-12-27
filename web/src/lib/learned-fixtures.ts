@@ -17,6 +17,7 @@ export function learnedEntry(over: Partial<S["KnowledgeView"]> = {}): S["Knowled
     id_patterns: [],
     used: 0,
     given: 0,
+    handling: false,
     messages: 0,
     ...over,
   };

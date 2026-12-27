@@ -97,16 +97,16 @@ def test_not_now_puts_a_suggestion_off_with_undo_and_refuses_what_is_not_a_sugge
     client, store, cfg = api
     lines = [
         today_queue.Line(key="stale", group="review", kind="stale", count=1, actions=["ACT-1"], since="a"),
-        today_queue.Line(key="overdue", group="risk", kind="overdue", count=1, since="a"),
+        today_queue.Line(key="failed", group="risk", kind="failed", count=1, since="a"),
     ]
     monkeypatch.setattr(today_queue, "_everything", lambda *a, **k: lines)
-    assert sorted(x["key"] for x in client.get("/api/today/queue").json()) == ["overdue", "stale"]
-    assert client.post("/api/suggestions/not-now", json={"key": "overdue"}).status_code == 404
+    assert sorted(x["key"] for x in client.get("/api/today/queue").json()) == ["failed", "stale"]
+    assert client.post("/api/suggestions/not-now", json={"key": "failed"}).status_code == 404
     done = client.post("/api/suggestions/not-now", json={"key": "stale"})
     assert done.status_code == 200
-    assert [x["key"] for x in client.get("/api/today/queue").json()] == ["overdue"]
+    assert [x["key"] for x in client.get("/api/today/queue").json()] == ["failed"]
     assert client.post(f"/api/suggestions/not-now/{done.json()['signal']}/undo").status_code == 200
-    assert sorted(x["key"] for x in client.get("/api/today/queue").json()) == ["overdue", "stale"]
+    assert sorted(x["key"] for x in client.get("/api/today/queue").json()) == ["failed", "stale"]
     assert client.post("/api/suggestions/not-now/SIG-999/undo").status_code == 404
 
 

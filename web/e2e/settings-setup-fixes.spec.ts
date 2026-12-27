@@ -346,11 +346,33 @@ test.describe.serial("setup and settings fixes", () => {
     await day.fill("-5");
     await day.blur();
     await expect(main.getByRole("alert").or(main.getByText(/-\$5\.00/)).first()).not.toContainText("$-5.00");
-    // The kinds of work come in groups, one line each, behind the closed disclosure under the accounts; a group is folded unless a
-    // kind in it was changed (an earlier scenario on this workspace may have changed one).
+    // The kinds of work come in groups, one line each, behind the closed disclosure under the accounts; every group
+    // opens closed, also one with a kind that was changed.
     await main.getByText("Choose which account does each kind of work", { exact: true }).click();
     const groups = main.locator("details[data-kind-group]");
-    await expect(groups.first().locator("summary")).toBeVisible(LOADED);
-    expect(await groups.evaluateAll((els) => els.some((el) => !(el as HTMLDetailsElement).open))).toBe(true);
+    await expect(groups.first().locator("> summary")).toBeVisible(LOADED);
+    expect(await groups.evaluateAll((els) => els.every((el) => !(el as HTMLDetailsElement).open))).toBe(true);
+  });
+
+  test("S-2822. the three spending limits keep their boxes on one line when one was changed, and what each kind of work costs is with them", async ({ page }) => {
+    await page.goto(`?token=${info.token}`);
+    await go(page, "settings/ai");
+    const main = page.locator("main#main");
+    const boxes = main.locator(".setting-block-row [data-key^='ai.budgets.']");
+    await expect(boxes).toHaveCount(3, LOADED);
+    const day = main.getByLabel("Most to spend in a day", { exact: true });
+    await day.fill("7");
+    await day.blur();
+    await expect(main.getByRole("button", { name: "Reset: Most to spend in a day" })).toBeVisible(LOADED);
+    // Side by side the three boxes stand on one line; where the window is too narrow for that they stack, and nothing scrolls sideways.
+    for (const width of [1440, 1100, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const at = await boxes.locator("input").evaluateAll((els) => els.map((el) => ({ top: Math.round(el.getBoundingClientRect().top), left: Math.round(el.getBoundingClientRect().left) })));
+      for (const a of at) for (const b of at) if (a.left > b.left && Math.abs(a.top - b.top) < 60) expect(a.top, `boxes on one line at ${width}px: ${JSON.stringify(at)}`).toBe(b.top);
+      if (width === 1440) expect(new Set(at.map((x) => x.top)).size, `three boxes side by side: ${JSON.stringify(at)}`).toBe(1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    await expect(main.getByRole("heading", { name: "What each kind of work costs a day" })).toBeVisible();
+    await main.getByRole("button", { name: "Reset: Most to spend in a day" }).click();
   });
 });

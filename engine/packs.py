@@ -311,6 +311,37 @@ def _vet(feed: Feed, content: bytes, signature: str | None, trust: Trust) -> Fee
     return Feed(feed.url, error=why[:1].upper() + why[1:], read_at=feed.read_at)
 
 
+def _from_copy(url: str, copy: dict[str, Any], trust: Trust) -> Feed:
+    """A kept copy as the app may use it, with why the last read failed until one succeeds."""
+    feed = parse(url, copy["text"])
+    feed.read_at = copy.get("read_at")
+    if feed.error:
+        return feed
+    vetted = _vet(feed, copy["text"].encode("utf-8"), copy.get("sig"), trust)
+    if copy.get("unread"):
+        vetted.notes.insert(0, copy["unread"])
+    return vetted
+
+
+def kept_feeds(urls: list[str], cache_dir: Any, trust: Any = None) -> list[Feed]:
+    """Each listed feed as it was last kept, checked like any read of it; nothing is asked of the network, and a feed
+    with no copy yet is left out."""
+    kept = _read_cache(cache_dir / CACHE_FILE)
+    trusting = trust or (lambda _url: Trust())
+    return [_from_copy(url, kept[url], trusting(url)) for url in urls if isinstance(kept.get(url), dict)]
+
+
+def newer(offered: str, have: str | None) -> bool:
+    """Whether the version a catalog offers is a newer one than the version here. Versions that can't be put in order
+    are never an update."""
+    from packaging.version import InvalidVersion, Version
+
+    try:
+        return bool(offered and have) and Version(offered) > Version(str(have))
+    except InvalidVersion:
+        return False
+
+
 def read_feeds(
     urls: list[str],
     cache_dir: Any,
@@ -340,14 +371,7 @@ def read_feeds(
     trusting = trust or (lambda _url: Trust())
 
     def vetted(url: str, copy: dict[str, Any]) -> Feed:
-        feed = parse(url, copy["text"])
-        feed.read_at = copy.get("read_at")
-        if feed.error:
-            return feed
-        vetted_feed = _vet(feed, copy["text"].encode("utf-8"), copy.get("sig"), trusting(url))
-        if copy.get("unread"):  # the last read failed: the kept copy is shown with why, until a read succeeds
-            vetted_feed.notes.insert(0, copy["unread"])
-        return vetted_feed
+        return _from_copy(url, copy, trusting(url))
 
     def unread(copy: dict[str, Any], kind: str) -> dict[str, Any]:
         return {**copy, "unread": f"couldn't read it just now ({_why_unread(kind)}); showing the copy kept earlier"}

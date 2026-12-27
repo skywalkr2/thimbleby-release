@@ -1439,6 +1439,12 @@ class Price(ConfigModel):
         description="Price per million input tokens served from the provider's cache; empty means the input price.",
         json_schema_extra=MONEY,
     )
+    cache_write_per_million: float | None = Field(
+        None,
+        ge=0,
+        description="Price per million input tokens written to the provider's cache; empty means the input price.",
+        json_schema_extra=MONEY,
+    )
     audio_per_minute: float | None = Field(
         None,
         ge=0,
@@ -1571,8 +1577,8 @@ class ModelSettings(ConfigModel):
         ge=1,
         le=90,
         description="How many days of the assistant's own use the cost change of a newer model is worked out from "
-        "(what the same work would have cost on it, per day), and the days each kind of model's cost a day is "
-        "shown over on Settings.",
+        "(what the same work would have cost on it, per day), and the days Settings reads each kind of work's cost "
+        "from. A day's figure is worked out over the days of them there was any work.",
     )
 
 
@@ -1794,6 +1800,20 @@ class AskSettings(ConfigModel):
         description="How much of the guide a question reads. Every question reads the whole user guide and the "
         "add-ons' help while they are this many tokens or fewer (about four characters each). Past that, only the four "
         "sections that match the question best are read, and the answer says so.",
+    )
+    older_results: int = Field(
+        6,
+        ge=0,
+        le=20,
+        description="How many things from what was read and kept (messages, facts, entries, to-dos and what the "
+        "assistant has learned) that match a question are found for it and sent with it, the newest first, only on the "
+        "side asked about and at the privacy level the accounts that answer may see. Zero sends none.",
+    )
+    older_chars: int = Field(
+        4000,
+        ge=500,
+        le=20000,
+        description="The most characters of what was found that go with a question. They count in what it costs.",
     )
 
 
@@ -3040,6 +3060,33 @@ class SecretWords(ConfigModel):
     )
 
 
+class ToYou(ConfigModel):
+    """The words by which what the assistant wrote about the person is said to them as "you" (`engine/to_you.py`)."""
+
+    words_group: ClassVar[str] = "to_you"
+
+    person_words: list[str] | None = word_list(
+        'What the person is called where words aren\'t said to them ("the user"): on their screens "you" stands there.'
+    )
+    after_person: list[str] | None = word_list(
+        'Words that, right after one of those, show the person is meant ("gave the user a form", not "the user guide").'
+    )
+    verbs: list[str] | None = word_list(
+        'Verbs as they go with a name and as they go with "you", two words each ("has have"). Other verbs lose their '
+        '"s" where it is plain who does what.'
+    )
+    how_often: list[str] | None = word_list('Words that may stand between the person and the verb ("always carries").')
+    clause_words: list[str] | None = word_list(
+        'Words that start a part of a sentence, right before who does what ("because").'
+    )
+    name_mentions: list[str] | None = word_list(
+        'Words that mark a sentence about a name itself ("booked in the name of ..."), which keeps the person\'s name.'
+    )
+    everyday_names: list[str] | None = word_list(
+        'First names that are everyday words too ("Will", "May"). One of them alone is not taken for the person.'
+    )
+
+
 class ReportedSpeech(ConfigModel):
     words_group: ClassVar[str] = "reported_speech"
 
@@ -3301,6 +3348,10 @@ class LanguageFile(FileModel):
         "Lines an item's title never comes from: greetings, quoted mail headers, sign-offs (regular "
         "expressions, matched at the start of a line, ignoring case). A title is taken from the first line left."
     )
+    to_you: ToYou = Field(
+        default_factory=ToYou,
+        description='How words written about the person, such as a fact from a mail, are said to them as "you".',
+    )
     reported_speech: ReportedSpeech = Field(
         default_factory=ReportedSpeech,
         description="How a typed note that repeats someone else's words is recognized. Such a note is content the "
@@ -3554,8 +3605,13 @@ class LanguageFile(FileModel):
         "that says a to-do is done holds one, you are asked. Matched as whole words, ignoring case."
     )
     project_over_words: list[str] | None = word_list(
-        "Words that say a project has ended ('wrapped up', 'over'). A project that a message closes without one is "
-        "asked about. Matched as whole words, ignoring case."
+        "Words that say a project has ended ('wrapped up', 'over'). A project that your note closes without one is "
+        "asked about; one that any message closes always is. Matched as whole words, ignoring case."
+    )
+    canceled_words: list[str] | None = word_list(
+        "Words that hint that a message cancels an order, a booking or an appointment ('canceled', 'called off'). A "
+        "message that holds one is read beside the calendar entries whose day has gone by. Matched as whole words, "
+        "ignoring case."
     )
     limit_markings: list[str] | None = word_list(
         "Phrases (whole words, ignoring case) with which a sender limits who may see a message. When the "
@@ -3636,6 +3692,15 @@ class LanguageFile(FileModel):
         "as 'every Tuesday' or 'Tuesdays'. A learning answer that holds one, from a note that named one day and no "
         "repeat, is returned; a note that says the repeat itself is left alone."
     )
+    sender_name_leads: list[str] | None = word_list(
+        "Words that, before a name, say the name is a sender's ('offers from Dana'). What the person says is right "
+        "instead of something learned is then for that sender's mail."
+    )
+    mail_treatment_patterns: list[str] | None = word_list(
+        "Patterns (regular expressions, ignoring case) that read a message's words as saying how such messages are to "
+        "be treated, such as 'treat every notice from us as a task'. Nothing is learned from them: a sender never says "
+        "how the person's mail is handled."
+    )
     name_skip_words: list[str] | None = word_list(
         "Everyday words that can start a sentence or a phrase and are never part of a person's name. The "
         "check that names are spelled as the workspace has them ignores them at the edges of a capitalized phrase. "
@@ -3674,6 +3739,7 @@ class LanguageFile(FileModel):
         "address_postal_codes",
         "one_day_patterns",
         "recurring_day_patterns",
+        "mail_treatment_patterns",
     )
     @classmethod
     def _patterns_compile(cls, value: list[str] | None) -> list[str] | None:
@@ -3846,6 +3912,28 @@ class TodaySettings(ConfigModel):
         24, ge=1, le=336, description="How far back, in hours, Today's list of what came in reaches."
     )
     mail_max: int = Field(50, ge=1, le=500, description="The most messages Today lists at once.")
+    mail_always_listed_words: list[str] = Field(
+        default_factory=lambda: [
+            "deadline",
+            "expires",
+            "expiring",
+            "expired",
+            "overdue",
+            "past due",
+            "final notice",
+            "payment",
+            "invoice",
+            "charged",
+            "refund",
+            "tax",
+            "court",
+            "recall",
+            "fraud",
+        ],
+        description="Words in the subject that keep an automatic message in Today's list of what came in, though it "
+        "gave you nothing to do: money, a deadline or an official matter. A message about a sign-in or your account "
+        "(the automated mail's `keep_words`) or a cancellation is always listed too. Matched as whole words.",
+    )
     delivery_carriers_extra: list[CarrierPage] = Field(
         default_factory=list,
         description="Carriers of your own whose tracking page the schedule's Track link opens for a parcel, each with "
@@ -4376,14 +4464,14 @@ class UiFile(FileModel):
         7,
         ge=0,
         description="How long a plain message stays on screen, in seconds; 0 keeps every plain message until "
-        "dismissed. A message with another button stays until dismissed or replaced.",
+        "dismissed. A message with a button stays for its own, longer time.",
     )
     toast_undo_seconds: float = Field(
         10,
         ge=0,
-        description="How long a message with Undo stays on screen, in seconds, never while the pointer or the keyboard "
-        "is on it; 0 keeps it until dismissed or replaced. The change stays listed under Changes, where it can "
-        "still be undone.",
+        description="How long a message with Undo or another button stays on screen, in seconds, never while the "
+        "pointer or the keyboard is on it; 0 keeps it until dismissed or replaced. What it offers can still be done "
+        "afterwards: a change stays listed under Changes, where it can be undone.",
     )
     request_timeout_seconds: int = Field(
         30,

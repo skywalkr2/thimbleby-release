@@ -4,6 +4,7 @@ it (S-1996). Names come from the fixtures; the messages are made up."""
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime
 
 import pytest
@@ -12,7 +13,7 @@ from engine import held_lapse, proposals, today_queue
 from engine.applier import apply_as_person, pick_owner, release, undo
 from engine.contact_tally import Contact
 from engine.names import People
-from engine.storage import Store
+from engine.storage import Store, StoreError
 from engine.unfiled import unfiled
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
@@ -265,3 +266,77 @@ def test_a_way_to_reach_someone_that_is_already_kept_asks_nothing_and_another_on
     assert {i.key for i in lines(ws, store, cfg)} == before
     assert number("555 0142") == "held"
     assert store.read().get("person", person.id).data["how_to_reach"] == kept
+
+
+# ---- what the person changed on it since stays as they left it (S-2849) ----------------------------------------
+
+
+SECOND = "Ona Fell"
+
+
+def two_new(store, cfg, one=NAME, other=SECOND):
+    """A to-do for two names nobody knows, the first of whom has been said to be somebody on file."""
+    cs_id, _ = read(store, cfg, add(f"{one} and {other} order the lanterns", one, other))
+    release(store, cfg, cs_id, 0, person=someone(store, cfg).id)
+    return cs_id, made(store, cs_id)
+
+
+def owners(store, action):
+    return [o["person"] for o in todo(store, action)["owners"]]
+
+
+def give(store, cfg, action, *people):
+    version = store.read().get("action", action).version
+    fields = {"owners": [{"person": p} for p in people]}
+    edit = {"op": "record.edit", "record": {"kind": "action", "id": action}, "fields": fields, "read_version": version}
+    apply_as_person(store, cfg, [edit], "Owner")
+
+
+def answer_second(store, cfg, cs_id):
+    second = someone(store, cfg, 1).id
+    release(store, cfg, cs_id, 0, person=second)
+    return second
+
+
+def test_somebody_the_person_took_off_is_not_put_back_when_the_other_name_is_answered(env):
+    _, cfg, store = env
+    cs_id, action = two_new(store, cfg)
+    third = someone(store, cfg, 2).id
+    give(store, cfg, action, someone(store, cfg).id, third)
+    give(store, cfg, action, third)
+    with contextlib.suppress(StoreError):
+        answer_second(store, cfg, cs_id)
+    assert owners(store, action) == [third]
+
+
+def test_a_to_do_the_person_gave_to_one_person_alone_stays_theirs(env):
+    _, cfg, store = env
+    cs_id, action = two_new(store, cfg)
+    third = someone(store, cfg, 2).id
+    give(store, cfg, action, third)
+    with contextlib.suppress(StoreError):
+        answer_second(store, cfg, cs_id)
+    assert owners(store, action) == [third]
+
+
+def test_a_name_the_person_never_touched_is_still_filled_in(env):
+    _, cfg, store = env
+    first = someone(store, cfg).id
+    cs_id, action = two_new(store, cfg)
+    third = someone(store, cfg, 2).id
+    give(store, cfg, action, first, third)
+    second = answer_second(store, cfg, cs_id)
+    assert owners(store, action) == [first, third, second]
+
+
+def test_the_same_holds_when_the_other_is_added_to_people(env):
+    _, cfg, store = env
+    _, action = two_new(store, cfg)
+    apply_as_person(store, cfg, [{"op": "person.add", "full_name": SECOND}], "Added")
+    first, (second,) = someone(store, cfg).id, on_file(store, SECOND)
+    assert owners(store, action) == [first, second.id], "untouched, so it is filled in as before"
+    _, action = two_new(store, cfg, "Lise Marrow", "Tobin Ashe")
+    third = someone(store, cfg, 2).id
+    give(store, cfg, action, third)
+    apply_as_person(store, cfg, [{"op": "person.add", "full_name": "Tobin Ashe"}], "Added")
+    assert owners(store, action) == [third]

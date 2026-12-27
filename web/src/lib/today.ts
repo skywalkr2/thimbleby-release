@@ -62,6 +62,15 @@ export const GROUPS: readonly QueueGroupName[] = ["decide", "risk", "review", "s
 /** Whether a line is a gap in setup: it is listed under "Finish setting up" and never counted among the things that need the person. */
 export const isSetupLine = (line: QueueLine): boolean => line.group === "setup";
 
+/** Whether a line only suggests something: a new area of the person's life. It comes after what they have to do and is not counted. */
+export const isSuggestedArea = (line: QueueLine): boolean => line.kind === "area";
+
+/** From this many suggested areas, they stand under one row that says how many there are. */
+export const AREAS_FOLD_FROM = 2;
+
+/** Whether a line needs the person: what setup has not finished and what is only suggested doesn't. */
+export const needsPerson = (line: QueueLine): boolean => !isSetupLine(line) && !isSuggestedArea(line);
+
 /** The kinds of line whose words are a count ("3 things need you"): with a count of zero there is nothing to say, so the
  * line is not shown. */
 const COUNTED: ReadonlySet<QueueLine["kind"]> = new Set([
@@ -152,7 +161,7 @@ export function useTodayRows(side: SideChoice = "all"): { rows: TodayRow[]; sour
   };
 }
 
-/** How many lines need the person: the queue's (setup gaps aside) and every other row Today draws. Null until the queue has answered, so the
+/** How many lines need the person: the queue's (setup gaps and suggested areas aside) and every other row Today draws. Null until the queue has answered, so the
  * menu shows no number rather than a wrong one. Every place that says how much needs the person asks this, so all say one number. */
 export function useTodayCount(side: SideChoice = "all"): number | null {
   const queue = useQueue(side);
@@ -160,7 +169,7 @@ export function useTodayCount(side: SideChoice = "all"): number | null {
   const failed = useTodayReadFailures().length > 0;
   const pending = useTodayReadsPending();
   if (!queue.data) return null;
-  const count = queue.data.filter((line) => !isSetupLine(line)).length + rows.length;
+  const count = queue.data.filter(needsPerson).length + rows.length;
   // A read that failed or has not answered counts as nothing known, never as nothing: a zero from reads that could not
   // answer yet is "can't tell", so the empty card waits until every read has answered.
   return count === 0 && (failed || pending) ? null : count;
@@ -198,7 +207,7 @@ export function useSideBare(): boolean {
   const queue = useQueue(filter.picked);
   const { rows } = useTodayRows(filter.picked);
   const count = useTodayCount(filter.picked);
-  const own = (queue.data ?? []).filter((line) => !isSetupLine(line));
+  const own = (queue.data ?? []).filter(needsPerson);
   return (
     filter.choice !== "all" &&
     count !== null &&

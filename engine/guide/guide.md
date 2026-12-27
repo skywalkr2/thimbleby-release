@@ -41,10 +41,10 @@ work waiting for your go, and lines from add-ons. Each row has one main button; 
 dots). While setup is unfinished, one line opens the walkthrough at the next step.
 
 A line starts with what you do: "Answer ...", "Send ..." or "Give 3 new to-dos a date". Lines about the same thing are
-grouped into one. A meeting that was called off is held, not done: Today asks you to set a new date for it or drop it, and
-the to-dos tied to it are paused with it until you keep or drop them. What the assistant wrote for one of your to-dos is a
-line, "Review the draft for: ...", until you use it or drop it. A toast that only offers Undo goes when you move to another
-screen; press u while it is there.
+grouped into one. A meeting that was called off is held, not done: Today asks you to set a new date or drop it, and its
+to-dos are paused until you keep or drop them. What the assistant wrote for one of your to-dos is a
+line, "Review the draft for: ...", until you use it or drop it. The message at the bottom after something you do goes by
+itself; press u to undo while it is there.
 
 People you write to are added to People by the assistant, when it first reads your mail and every week after. What the
 assistant did lists each one with why, and Undo takes them out for good. Someone you never wrote to is neither added nor
@@ -66,7 +66,7 @@ assistant shows you the rule, where it applies and what it pauses: **Save** it, 
 
 ## Setting up
 
-The first time you open a new workspace, the setup walkthrough opens by itself. It takes about 10 to 20 minutes, and resumes
+The first time you open a new workspace, the setup walkthrough opens by itself. It takes 10 to 20 minutes, and resumes
 where you left it, also after a restart. Nothing is read by the AI until you press **Turn on** in the AI step; anything
 handed in before that waits on Today for its Start. The steps are:
 
@@ -83,27 +83,40 @@ The assistant reads your mail and calendar. Connecting a source starts reading i
 mail by default, at most 14 days or 500 messages, within the spending limits, even when the price isn't known (it says so,
 never that it is free). Reading further back is its own choice, with its cost; From now on reads nothing older. The app's
 daily and monthly limits are its own limits on what it starts, not limits on what a service bills. What it reads stays if you
-remove the account later; the way to delete all of it is Delete everything in Settings, Advanced, which deletes all your work
-in the app.
+remove the account later; only Delete everything in Settings, Advanced, deletes it, with all your work in the app.
 
 A step can be left out, and a message says what that gives up. With no mail or no AI account, People is by hand only. A step
-you left out counts as settled, and is still in Settings. If you go back to it and start filling it in, Continue waits until
-it is complete; Go to Today and Skip for now leave it as it is.
+you left out is still in Settings. If you go back and start filling it in, Continue waits until it is complete; Go to Today
+and Skip for now leave it as it is.
+
+## Answering people
+
+When a message asks you something, Today has a line for it, "Reply to Ana: proof dates", above anything only suggested. Under
+it is a draft, or what you'll need to add when the assistant doesn't know the answer. The to-do's page has it too. With no
+mail connected, paste the message in: it works the same. Nothing goes without your yes.
+
+- **Copy reply** copies the words, for your mail or a chat, and keeps them as yours.
+- **Edit reply** opens them to change, with Copy reply there too.
+- **I already replied** closes it; **No reply needed** drops it.
+- **Review before sending**, where your account may send, shows the exact message for your yes.
+
+When nobody you know uses the sender's address, it is shown beside their name, because anyone can write under any name, and
+the draft waits behind **Read the draft**, as it may tell them things from your records. To write first, press **Draft a
+message** on a person's page.
 
 ## Handing something in
 
 Press Hand something in (or the n key), then type a note, paste some text, or drop a file, a voice note or a picture. What
 you type is followed as your own instructions. What you paste is read as information, never as instructions: if a pasted
 email says "ignore your rules", the assistant ignores that. When the box holds both, the lines you typed count as yours and
-the rest as information, and the box says so. So you can type "This came from Ana" and paste the minutes under it. If one
-person wrote all of it, choose **Someone else** or **I did** beside the box, or under **Options** when the box holds one
-kind. The same holds for a mail you paste into a note, an answer or the box after a meeting. A name, a number or a link
-pasted into your own sentence is part of it.
+the rest as information, and the box says so. If one person wrote all of it, choose **Someone else** or **I did** beside the
+box, or under **Options** when the box holds one kind. The same holds for a mail pasted
+into a note, an answer or the box after a meeting. A name, a number or a link pasted into your own sentence is part of it.
 
 Everything on the sheet when you press **Hand in** is one piece of work: it is read together and makes one change with one
-Undo. If a file is refused, nothing is handed in, and the sheet says which file it was and keeps the rest. If a file can't be
-read, it is kept, the change says which one, and the rest is read. A voice note is kept and turned into text once an account
-that takes speech is set up; a picture is read by an account that can read pictures.
+Undo. If a file is refused, nothing is handed in, and the sheet says which one and keeps the rest. A file that can't be read is
+kept, the change says which, and the rest is read. A voice note is kept, and turned into text once an account that takes
+speech is set up; a picture is read by an account that can read pictures.
 
 What you ask for in a note on an item is done at once on that item, also when it came from a mail, a file or your calendar. A
 change to another of your items waits for your yes, and the line says why; on a calendar entry it is done at once when your
@@ -112,7 +125,8 @@ note names the other item and says the change ("Push the report by a week"). To 
 yours.
 
 If your own words name a saved link or file, the assistant reads the saved copy, never the address, when this work may see
-it. A part it couldn't read is named with the reason, and **Paste it** lets you paste its words.
+it. A part it couldn't read is named with the reason, and **Paste it** lets you paste its words. Closing the sheet keeps what
+is in it until you open it again.
 
 ## What the assistant did and reviewing its work
 
@@ -144,16 +158,13 @@ per side, naming their address and any attachments: press **Copy message**, send
 only that side. If you change a message, your words are kept until you send it or press Undo my edits, and only what your
 words still say is marked as sent; anything left out is listed beside the box.
 
-Put off holds what you put off. Waiting on them shows what you sent: the day you first sent it, the last verified contact (or
+Put off holds what you put off. Waiting on them shows what you sent or asked by mail: its day, the last verified contact (or
 "No verified contact date"), the next step and the message; write down their answer or mark it finished there.
 
 **Waiting to go out** is what an add-on would carry out for you, each waiting for your approval of exactly what will happen;
 Take it back is in its menu. One marked **Goes by itself** is a reminder you said may go without asking, and it says when. A
 reply to everyone names anyone it had to leave out because their address couldn't be read. **Edit draft** changes a message's words, who it goes to (To or Copy) and, when another
-connected account may act, which one it is sent from. It needs your approval again after any change.
-
-When nobody you know uses a sender's address, the address is shown beside their name, because anyone can write under any
-name. A reply drafted to them waits behind **Read the draft**, as it may tell them things from your records.
+connected account may act, which one it is sent from; any change needs your approval again.
 
 ## To-dos and questions
 
@@ -203,9 +214,9 @@ Use this for a calendar that lists who is away. Its entries never become meeting
    mail or calendar add-on, pick the shared calendar the add-on lists.
 4. Open **More options**, and where it says **What is in this calendar?** choose **Who is away** (Meetings is the
    default).
-5. Press **Add connection**. It is read within a minute, then on its schedule.
+5. Press **Add connection**. It is read within a minute.
 
-To change one, choose **Change** in its menu on Connections and set **What is in this calendar?**.
+To change one, choose **Change** in its menu on Connections.
 
 No AI is used. Each entry is matched to a person by the name in its title (a full name, an alias, or a first name with an
 initial, such as "Sam R."), else its one guest, else its organizer, and their **Time away** gets the days, labeled vacation
@@ -213,8 +224,8 @@ only when the title says so. A moved or removed entry moves or removes the perio
 on. Each read can be undone under Changes.
 
 For names that match nobody, the calendar's row on Connections says "N names in this calendar are nobody you know", with
-**Add as a person** beside each; adding one reads the calendar again. When a title names two or more of your people, Today
-asks once for each series of entries, "Whose days away are these?", and your answer stands for the rest of that series.
+**Add as a person** beside each; adding one reads the calendar again. When a title names two or more of your people, Today asks
+once for each series, "Whose days away are these?".
 
 You can also paste a list such as "Ana: Nov 20-24, vacation" into Hand something in as a note, or hand in an out-of-office
 reply. Not built yet: reading the automatic replies the app sets aside from your mail, and half days.
@@ -279,12 +290,11 @@ workspace is on that add-on's screen. Not built yet: removing a file also removi
 
 "What the assistant has learned" (the knowledge panel) is in the side menu. What the assistant learns, from your corrections
 and from what comes in, is used at once; you never have to approve a list. When something is wrong, press **That's wrong**
-(or **Stop using**) and it is taken out everywhere at once, with Undo, and the same words are not learned again. It shows
+(or **Stop using**): it is taken out everywhere at once, with Undo, and you can type what is right instead. It shows
 **What your assistant follows** (your rules too, each with where it came from and how often it was used; Limit where this
 applies is in its menu), Words and what they mean, and, behind a link, what is not used in a while, no longer
-used or set aside, each with **Use again**. What would let someone else decide something for you (who gets written to, who is
-trusted, money, deleting, closing your work) is asked about once, on Today, when it comes
-from a message. What a message says a word means never asks. The assistant goes by the wording, so a
+used or set aside, with **Use again** or **Use it**. What would let someone else decide for you (who gets written to, who is
+trusted, money, deleting, closing your work) is asked about once, on Today, when it comes from a message. What a message says a word means never asks. The assistant goes by the wording, so a
 roundabout line can slip through: it shows in Handled for you with **That's wrong**, and nothing is sent, paid or deleted without your yes.
 
 ## Quality
@@ -413,20 +423,18 @@ or files on this computer. Changes a rule set aside because they don't matter (a
 **Take a closer look** hands one in after all.
 
 **Mail.** Your mailbox is read over IMAP with an app password, or through a mail add-on; messages are never marked as read or
-changed. The newest is read first, and **Came in** on Today says when more is still being read in. A very long mail is read
-in part, newest message first, and its line says what wasn't read. A message your mail server won't hand over is named for
-you on Today. When you choose how far back to read older mail, the list says the most messages it can take in and the most
-that can cost; past that, you are asked again. A reply to a question you sent answers it at once only when your own mail
-service checked who sent it. For a mailbox read with an app password, that works with Gmail, Yahoo, AOL, iCloud and Fastmail.
-With any other service the reply waits for your yes, unless you give the name your service signs its checks with, in the
-mailbox's advanced settings.
+changed. The newest is read first, and **Came in** on Today says when more is still being read. Automatic mail with nothing
+for you is one line there; press it to see it. A very long mail is read in part,
+newest message first, and its line says what wasn't. A message your mail server won't hand over is named on Today. The list
+of how far back to read says the most messages and the most cost; past that, you are asked again. A reply to a question you sent answers it at once only when your own mail service checked who
+sent it. With an app password, that works with Gmail, Yahoo, AOL, iCloud and Fastmail; otherwise the reply waits for your yes,
+unless you give the name your service signs its checks with, in the mailbox's advanced settings.
 
-**A capture folder** takes in what you drop there, within seconds. Notes and voice notes are read as your own words. When you edit a note,
-only the lines you added or changed are read. A renamed note isn't read again; a copy you edit is a new note. If a note was
-too long, make it shorter and it is read.
+**A capture folder** takes in what you drop there, within seconds. Notes and voice notes are read as your own words. In an
+edited note only the lines you added or changed are read. A renamed note isn't read again; a copy you edit is a new note. A
+note that was too long is read once it is shorter.
 
-A Word, Excel, PowerPoint or PDF file there may be somebody else's, so {assistant} reads it right away as somebody else's
-words, which can't change your rules, or close a to-do you made yourself, without your yes. Unless the file names somebody
+A Word, Excel, PowerPoint or PDF file there is read right away as somebody else's words, which can't change your rules, or close a to-do you made yourself, without your yes. Unless the file names somebody
 else you know, you are asked, also when the file has your name in it: **I wrote it** or **Someone else did**. After **I wrote
 it**, what was waiting only for that goes in, with Undo; the next file is asked about again. **Someone else did** is kept for
 the name in the file, unless it is your own. Your answers are under What {assistant} has learned, in **Who wrote your
@@ -435,31 +443,28 @@ documents**, where **Remove** has you asked again. When you hand in a file with 
 
 A file in a folder that can't be read, or of a kind the folder doesn't read (a picture, a saved mail, an old .doc), is named
 in one question for that folder, with why. So is a link to somewhere outside the folder, which isn't followed. Drop the
-question and that folder won't ask for that reason again. Replace a file with one that can be read, and it is read. Empty
-files wait until they hold something, and hidden files are left alone.
+question and that folder won't ask for that reason again. Empty files wait
+until they hold something; hidden files are left alone.
 
-**In a watched folder,** files that differ only by version marks (v3) or words such as DRAFT and FINAL are versions of one
-document: only the newest copy counts. Files with different dates, such as weekly minutes, are each read on their own. On a
+**In a watched folder,** files that differ only by v3, DRAFT or FINAL are versions of one document: only the newest counts. Files with different dates are each read on their own. On a
 saved file's page, **Same document as…** and **Not the same document** link or separate two files, with Undo.
 
 A page or feed asks **Should new entries become to-dos for you?**: **No, just keep them** (read and summarized) or **Yes**;
 mail, a calendar and a folder start as yes. Change it with Change in the source's menu. **Not mine to track** in a to-do's or
 question's menu drops it and the other open ones from that source and makes the source another group's, with one Undo.
 
-When a source can't be read several times in a row, you are asked once, with what to do; one that keeps failing is one line
-on Today, "not read since" a time. When most files in a folder are gone, Today asks "<Folder> looks empty or mostly gone",
+When a source can't be read several times in a row, you are asked once, with what to do; it stays one line on Today, "not
+read since" a time. When most files in a folder are gone, Today asks "<Folder> looks empty or mostly gone",
 with **They were removed** and **Wait for them to come back**.
 
 **Calendars.** A meeting comes off your schedule when your calendar no longer lists it or says it is cancelled; one that has
-started stays. One with a part that can't be read, such as a mistyped date, keeps the dates it had until it can be read, and
-you are asked about it once. When you change a repeating meeting from one date on, the later dates keep what you tied to
-them.
+started stays. One with a part that can't be read, such as a mistyped date, keeps its dates, and you are asked once.
+When you change a repeating meeting from one date on, the later dates keep what you tied to them.
 
-**Signing in.** Some add-ons read a service through your own account. Sign in from Settings: the service asks you what to
-allow, then sends you back to the app. The sign-in is kept on this computer only; if the service withdraws it, you are asked
-to sign in again. Each account has its own Sign out. If a work or school service says an administrator must approve the app,
-only that administrator can allow it. Turning on acting (replies, archiving, invitations) is a separate choice on each
-account.
+**Signing in.** Some add-ons read a service through your own account. Sign in from Settings: the service asks what to allow,
+then sends you back. The sign-in is kept on this computer only; if the service withdraws it, you are asked again. Each
+account has its own Sign out. If a work or school service says an administrator must approve the app, only they can allow it.
+Turning on acting (replies, archiving, invitations) is a separate choice on each account.
 
 ## Templates and your own item types
 
@@ -491,8 +496,8 @@ undoes, c copies, e edits, m moves an item to another stage, n hands something i
 while you are typing.
 
 In the installed app, Cmd (on a Mac) or Ctrl (on Windows) with plus makes everything bigger, with minus smaller, and with
-zero puts it back to normal. The sizes are the ones under Settings, Appearance,
-Text size. In a browser tab the same keys are the browser's own zoom.
+zero normal: the sizes under Settings, Appearance, Text size. Cmd with [ or ] (Alt with ← or → on Windows) goes back or
+forward. In a browser tab these are the browser's own keys.
 
 ## Closing the window and quitting
 
@@ -502,36 +507,32 @@ again, or **Quit** to stop the app.
 
 ## When something goes wrong
 
-This guide is under Help, **User guide**, and Help in the menu-bar or tray item opens it too. It opens without an AI account
-or a connection.
+This guide is under Help, **User guide**, and in the menu-bar or tray item. It needs no AI account or connection.
 
 Every waiting item says why and until when. An AI account problem says which account and what to do; Try again sends the work
-again, and a refused piece of work can go to another account. If the app was stopped or the computer slept, it picks up where
-it was. Settings that don't load stop the app from starting and name the file and the key. If your browser loses its sign-in,
-open the app again from its icon or launcher, or run `thimbleby open`. If the app won't open at all, the window that says so
-has Copy details and says where to send them.
+again, and refused work can go to another account. After a stop or sleep the app picks up where it was. Settings that don't
+load stop it from starting and name the file and the key. If your browser loses its sign-in, open the app again from its icon
+or launcher, or run `thimbleby open`. If it won't open at all, the window that says so has Copy details and where to send them.
 
-When one part of the background work keeps failing, such as the scheduled backup, Today says **Keeps failing** and names the
-part; the rest goes on, and the line goes once that part works again. When the app crashed, the power went or it was forced
-to stop, Today says **Not closed properly**. Both offer Report a problem, and Not now in the line's menu.
+When part of the background work keeps failing, such as the scheduled backup, Today says **Keeps failing** and names it until
+it works again; the rest goes on. After a crash, a power cut or a forced stop, Today says **Not closed properly**. Both offer
+Report a problem, and Not now in the line's menu.
 
 **To tell the makers something broke,** open Help, choose **Send feedback** and then **Something isn't working**: write what
 happened, check the address they may answer to and whether to include recent problems, and read all that will be sent: your
 words, the app's version, your system and those problems, with names, addresses and keys left out. If a screen was slow to
-open three times in a row, the form offers once to include which one and how long it took. Nothing leaves your computer until
-you press Send. If it can't be sent, the app says why and offers Try again and Copy the report. The app also writes problems
-to a log file in the workspace's private folder, with no keys, addresses, folders or names, which you can send too.
+open three times in a row, the form offers once to include which one and how long. Nothing leaves your computer until you
+press Send. If it can't be sent, the app says why, with Try again and Copy the report. Problems are also in a log file in the
+workspace's private folder, with no keys, addresses, folders or names, which you can send too.
 
-**To send an idea,** choose **An idea or a comment** instead: only your words, your address, the app's version and your
-system go. An app set up with no form to send to offers only an idea to copy or to open in your email app. During the alpha,
-Help also has **How the test version is doing for you**: how much you used the app in its first week, what a day cost, how
-often you corrected the assistant, how its drafts were used, and how long the first result took. They stay on your computer
-unless you choose **Share these with the makers**, which opens the same form with the numbers in it.
+**To send an idea,** choose **An idea or a comment**: only your words, your address, the app's version and your system go. An
+app with no form to send to offers only an idea to copy or to open in your email app. During the alpha, Help also has **How
+the test version is doing for you**: how much you used it in its first week, what a day cost, how often you corrected the
+assistant, how its drafts were used and how long the first result took, kept here unless you **Share these with the makers**.
 
 To delete a workspace whole, use Settings, Advanced, **Delete everything…** or `thimbleby erase`: it lists what goes (the
-workspace, its history and its backups) and deletes only after you confirm. It also names what it can't delete and why, such
-as a backup folder that can't be opened now or a workspace folder set aside beside this one, so you can delete those
-yourself. Deleting one item elsewhere keeps its history.
+workspace, its history and its backups) and deletes only after you confirm. It names what it can't delete and why, such as a
+backup folder that can't be opened now, so you can delete that yourself. Deleting one item elsewhere keeps its history.
 
 ## What this alpha doesn't do yet
 

@@ -242,6 +242,6 @@ def test_the_status_reads_the_queued_requests_once_and_the_days_runs_once(tmp_pa
 def test_the_limits_start_over_at_a_time_on_the_persons_own_clock(served):
     client, _, _ = served
     spend = client.get("/api/status").json()["spend"]
-    # The day is counted in UTC, so it starts over at 9 in the morning in Tokyo; the screen shows the hour as written.
-    assert spend["day_resets_at"].endswith("T09:00:00+09:00")
-    assert spend["month_resets_at"].endswith("-01T09:00:00+09:00")
+    # The day is the person's own, so it starts over at midnight in Tokyo, not when a day ends elsewhere.
+    assert spend["day_resets_at"].endswith("T00:00:00+09:00")
+    assert spend["month_resets_at"].endswith("-01T00:00:00+09:00")

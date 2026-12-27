@@ -49,6 +49,7 @@ from typing import Any
 from engine import (
     action_reads,
     brief_coverage,
+    dated_facts,
     day_capacity,
     day_clashes,
     doubted_claims,
@@ -57,6 +58,7 @@ from engine import (
     meeting_dates,
     since_yesterday,
     suggestions,
+    to_you,
     todo_changes,
     week_goals,
     week_plan,
@@ -106,6 +108,7 @@ STATEMENT_OF = {
     "capacity": "consequence",
     "meeting_wait": "consequence",
     "prepare": "consequence",
+    "meeting": "confirmed",
     "consequence": "consequence",
     "yes": "proposed",
     "digest": "proposed",
@@ -241,6 +244,8 @@ class Brief:
     sections: list[Section] = field(default_factory=list)
     quiet: bool = False
     on_today: int = 0
+    #: The day's next meeting, on a morning whose only news is a detail read in a mail: the day opens with the meeting.
+    next_meeting: Line | None = None
     goals: Goals | None = None
     message: week_plan.Message | None = None
     #: What the brief was built on, when it was put together, and a revision that changes exactly when its
@@ -983,8 +988,32 @@ def _in_their_place(c: _Day, off: list[_DateNews], new: list[Any], earlier: list
     return [placed[s] for s in sorted(placed)] if min(placed) < had[-1] + step else []
 
 
+def _touches_mine(c: _Day, facts: list[Any]) -> set[str]:
+    """Which of `facts` touch something of the person's that is open: a day still ahead that it was recorded for, a
+    meeting still to come, a to-do of theirs that came from the same message, or a project (never a whole side) one of
+    their open to-dos is in."""
+    from engine import sides
+
+    if not facts:
+        return set()
+    mine = [a.data for a in c.open_actions() if c.mine(a.data)]
+    messages = {d["source"] for d in mine if d.get("source")}
+    projects = {p for d in mine for p in sides.projects_of(d)} - set(sides.side_ids(c.view, c.cfg))
+    found = set()
+    for fact in facts:
+        event = c.view.get("event", fact.data["event"]) if fact.data.get("event") else None
+        ahead = event is not None and not event.data.get("cancelled") and _start_of(event, c.here).date() >= c.today
+        dated = str(fact.data.get("on") or "") >= c.today.isoformat()
+        if ahead or dated or fact.data.get("source") in messages or projects & set(sides.projects_of(fact.data)):
+            found.add(fact.id)
+    return found
+
+
 def _fact_lines(c: _Day, since: datetime) -> list[tuple[datetime, Line]]:
-    found = []
+    """The details read in outside mail since the last brief that touch something of the person's that is open. Any
+    other is on Taken care of alone: it asks nothing and changes nothing of their day."""
+    news = []
+    said = to_you.speaker(c.view, c.cfg)
     for fact in c.view.shared_having("fact", ("evidence",)):
         data = fact.data
         evidence = data.get("evidence") or {}
@@ -992,21 +1021,23 @@ def _fact_lines(c: _Day, since: datetime) -> list[tuple[datetime, Line]]:
             continue
         history = c.view.ledger(kind="fact", record_id=fact.id)
         when = _stamp(history[0]["at"]) if history else None
-        if when is None or not since < when <= c.now:
-            continue
-        found.append(
-            (
-                when,
-                Line(
-                    f"fact:{fact.id}",
-                    "fact",
-                    text=data["text"],
-                    detail=evidence["quote"],
-                    link=("fact", fact.id),
-                ),
-            )
+        if when is not None and since < when <= c.now:
+            news.append((when, fact))
+    touching = _touches_mine(c, [fact for _, fact in news])
+    return [
+        (
+            when,
+            Line(
+                f"fact:{fact.id}",
+                "fact",
+                text=said(fact.data["text"]),
+                detail=fact.data["evidence"]["quote"],
+                link=("fact", fact.id),
+            ),
         )
-    return found
+        for when, fact in news
+        if fact.id in touching
+    ]
 
 
 def _requested_action_lines(c: _Day, since: datetime) -> list[tuple[datetime, Line]]:
@@ -1085,10 +1116,11 @@ def _changed(c: _Day) -> list[Line]:
         found.append((when, line))
     invitations = _invitation_lines(c, since)
     found += invitations
-    found += _fact_lines(c, since)
     found += _requested_action_lines(c, since)
     found.sort(key=lambda pair: (pair[0], pair[1].key), reverse=True)
-    return [line for _, line in found]
+    # What moved in the person's own day comes before a detail read in a mail, however late the detail came.
+    details = sorted(_fact_lines(c, since), key=lambda pair: (pair[0], pair[1].key), reverse=True)
+    return [line for _, line in found + details]
 
 
 def _meeting_time(c: _Day, event_id: str | None, day: date) -> str | None:
@@ -1185,15 +1217,21 @@ def _dated(c: _Day) -> list[Line]:
         return []
     last = c.today + timedelta(days=window)
     replaced = {f.data["supersedes"] for f in c.view.shared_having("fact", ("supersedes",)) if f.data.get("supersedes")}
+    replaced |= dated_facts.off(c.view, c.cfg, c.today)
     found: list[tuple[date, str, Line]] = []
-    for fact in c.view.shared_having("fact", ("on",)):
+    said = to_you.speaker(c.view, c.cfg)
+    ahead = [
+        fact
+        for fact in c.view.shared_having("fact", ("on",))
+        if fact.data.get("on")
+        and fact.data.get("on_kind") in AT_RISK_KINDS
+        and fact.id not in replaced
+        and c.today <= date.fromisoformat(str(fact.data["on"])) <= last
+    ]
+    for told in dated_facts.one_each(c.view, c.cfg, ahead):
+        fact = max(told, key=lambda f: len(f.data["text"]))
         d = fact.data
-        on = d.get("on")
-        if on is None or d.get("on_kind") not in AT_RISK_KINDS or fact.id in replaced:
-            continue
-        day = on if isinstance(on, date) else date.fromisoformat(str(on))
-        if not c.today <= day <= last:
-            continue
+        day = date.fromisoformat(str(d["on"]))
         found.append(
             (
                 day,
@@ -1202,7 +1240,7 @@ def _dated(c: _Day) -> list[Line]:
                     f"dated:{fact.id}",
                     "dated",
                     change=d["on_kind"],
-                    text=d["text"],
+                    text=said(d["text"]),
                     day=day.isoformat(),
                     days=(day - c.today).days,
                     link=("fact", fact.id),
@@ -1221,6 +1259,24 @@ def _meetings_today(c: _Day) -> list[Any]:
         for one in meeting_dates.between(c.view, c.here, c.now, end, ours=ours)
         if one.start.astimezone(c.here).date() == c.today and one.end > c.now and not _all_day(one.entry.data)
     ]
+
+
+def _next_meeting(c: _Day) -> Line | None:
+    """The day's next timed meeting that is not over, whether or not anything is open with the people coming."""
+    for one in _meetings_today(c):
+        data = one.entry.data
+        if data.get("dropped") or data.get("role") == "brief_only":
+            continue
+        start = one.start.astimezone(c.here)
+        return Line(
+            f"meeting:{one.entry.id}:{start.date().isoformat()}",
+            "meeting",
+            text=data["title"],
+            day=start.date().isoformat(),
+            at=start.strftime("%H:%M"),
+            link=("event", one.entry.id),
+        )
+    return None
 
 
 def _prepare(c: _Day) -> list[Line]:
@@ -1633,6 +1689,9 @@ def _morning(c: _Day) -> Brief:
     ]
     sections = [s for s in sections if s.lines]
     brief = Brief("morning", c.today, sections=sections, quiet=not sections)
+    news = next((s.lines for s in sections if s.key == "changed"), [])
+    if news and all(line.kind == "fact" for line in news):
+        brief.next_meeting = _next_meeting(c)
     confirmed = week_plan.goals_of(c.view, c.pm, c.first)
     if confirmed:
         brief.goals = Goals(c.first, c.last, True, confirmed, [], rule.goals_min, rule.goals_max)
@@ -1871,6 +1930,8 @@ def build(ws: Any, store: Any, cfg: Any, now: datetime, form: str | None = None,
         made.quiet = False  # never plainly quiet while a relevant source waits, fails, is partial or is still worked
     for section in made.sections:
         _stated(section.lines)
+    if made.next_meeting is not None:
+        _stated([made.next_meeting])
     made.revision = revision_of(made)
     return made
 

@@ -56,7 +56,7 @@
     "side-holidays": ["project"],
     "side-people": ["organization", "person", "project", "team"],
     "sign-ins": ["watch_run"],
-    "source": ["source"],
+    "source": ["person", "project", "source", "team"],
     "stages/history": ["add-on", "project", "source"],
     "stages/ready": ["add-on", "project", "source"],
     "stages/records": ["add-on", "person", "project", "source", "team"],

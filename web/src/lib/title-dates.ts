@@ -83,6 +83,22 @@ export function answerTitle(text: string, due?: string | null): string {
   return whole.length <= baseWords * 20 ? whole : shortTitle(text, due);
 }
 
+/** The words of a sentence that is read as one: its first whole sentence, wrapped and never stopped halfway. Only a sentence too
+ * long for the screen to hold (as long as three of a row's titles) is cut, at a word. */
+export function sentenceWords(text: string, due?: string | null): string {
+  const first = firstSentence(fullTitle(text, due));
+  return first.length <= baseWords * 36 ? first : shortTitle(first, due, 3);
+}
+
+/** Whether two texts say the same in much the same words: most words of the shorter one stand in the other, and `b` adds no number
+ * (a day, an amount) that `a` leaves out. */
+export function sameWords(a: string, b: string): boolean {
+  const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+  if ([...words(b)].some((w) => /\p{N}/u.test(w) && !words(a).has(w))) return false;
+  const [short, long] = [words(a), words(b)].sort((x, y) => x.size - y.size);
+  return short.size === 0 || [...short].filter((w) => long.has(w)).length >= short.size * 0.7;
+}
+
 /** A title for a row that is cut by its own box and not by counting words (the reviewer's rule: two lines, then an ellipsis, the
  * whole text on hover and focus). Its words are as `plainTitle` writes them, with doubled punctuation tidied; nothing is dropped. */
 export function fullTitle(text: string, due?: string | null): string {

@@ -218,7 +218,8 @@ def test_the_messages_the_assistant_gets_back_mark_an_outside_name(env, names):
             {"text": "Send the figures", "owners": [{"person": names["person"]}, {"person": names["confirmed"]}]},
             _TEST,
         )
-    said = _looks_like_promise(store.read().get("action", existing.id), ctx)
+    view = store.read()
+    said = _looks_like_promise(view, view.get("action", existing.id), ctx)
     assert marked(TRAP_PERSON).search(said) and OWN_PERSON in said and not marked(OWN_PERSON).search(said)
 
 

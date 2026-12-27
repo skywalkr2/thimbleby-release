@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
-from engine import sides
+from engine import provenance, sides
 from engine.storage import StoreError
 from engine.untrusted import neutralize
 
@@ -331,13 +331,15 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
     raw = ""
     evidence = action.data.get("evidence") or {}
     source_id = evidence.get("source") or action.data.get("source")
-    if source_id and view.get("source", source_id) is not None:
+    came_from = provenance.sides_of_source(view, cfg, source_id) if source_id else None
+    elsewhere = bool(came_from and side and not came_from <= {side})  # what the message says stays on its own side
+    if source_id and not elsewhere and view.get("source", source_id) is not None:
         raw = clean(source_text(ws, store, source_id), cfg.dispatch.cleaning, []).text
         raw = raw[: cfg.dispatch.max_input_chars]
     outside = "\n".join(
         part
         for part in (
-            f"The offer: a message about {neutralize(str(offer['about']))}",
+            "" if elsewhere else f"The offer: a message about {neutralize(str(offer['about']))}",
             f"The words that ask for it: {neutralize(str(offer['quote']))}",
             f"The message it came from:\n{neutralize(raw)}" if raw.strip() else "",
         )

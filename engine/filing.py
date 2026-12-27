@@ -481,6 +481,45 @@ def moves_of(view: Any, side: str, sender: str) -> int:
     return len(steps)
 
 
+def moved_off(view: Any, cfg: Any, source: Any, side: str) -> bool:
+    """Whether the person said that something from this message's conversation, or from its sender when that is somebody
+    else, belongs on a side other than this one: the last thing they said about it stands."""
+    from engine.reply_lines import sent_by_me
+
+    message = {}
+    watched = source.data.get("watched") or {}
+    for snap in view.find("snapshot", {"source": watched.get("source"), "key": watched.get("key")}):
+        message = snap.data.get("message") or {}
+    talk = {str(m) for m in (message.get("message_id"), *(message.get("references") or [])) if m}
+    entry = str(message.get("sender") or "")
+    address = "" if sent_by_me(view, cfg, entry) else name_and_address(entry)[1].strip().lower()
+    last: str | None = None
+    for signal in view.list("signal"):
+        said = _noted(signal)
+        if said is None or said.get("action") not in ("about", "wrong_side"):
+            continue
+        same = bool(talk & set(said.get("messages") or [])) or (address and address in (said.get("senders") or []))
+        if same and not _undone(view, signal.data.get("changeset")):
+            last = said.get("subject")
+    return last is not None and last != side
+
+
+def talk_of(view: Any, cfg: Any, data: dict[str, Any]) -> dict[str, list[str]]:
+    """What a correction of where an item is filed is about, for its note: the address of the message's sender, when
+    that is somebody else, and the ids of the message and of those it answers."""
+    watched = _watched(view, data)
+    found: dict[str, list[str]] = {"senders": [], "messages": []}
+    if not watched.get("source") or not watched.get("key"):
+        return found
+    if not by_person(view, cfg, data) and (address := sender_of(view, data)):
+        found["senders"] = [address]
+    for snap in view.find("snapshot", {"source": watched["source"], "key": watched["key"]}):
+        message = snap.data.get("message") or {}
+        ids = (message.get("message_id"), *(message.get("references") or []))
+        found["messages"] = list(dict.fromkeys(str(m) for m in ids if m))
+    return found
+
+
 def _taught(store: Any, view: Any, cfg: Any, side: str, sender: str) -> list[dict[str, Any]]:
     """The steps that add the rule the person's second move of a sender's mail states; none when a rule already says it
     or the person took that rule out."""
@@ -647,13 +686,16 @@ def wrong_side(
     *,
     with_message: bool = False,
     now: datetime | None = None,
+    project: str | None = None,
 ) -> Wronged:
     """Say an item the assistant filed by its own judgment is on the wrong side: it moves to the side's top project
     (with the other items of its message or thread, when `with_message`) as the person's own change in one changeset
     with Undo. One `edited` signal records the correction and names the one describing lesson written with it, which is
     active at once (it only describes), so no second lesson is asked of a run. The lesson names the sender by the name
     the message gave (never the address, which would make it grant power); with no sender known, only the move is
-    made. Refused, in words, for an item that is gone or a side that isn't one."""
+    made. With a `project` of that side, a suggestion was taken (`FiledBy.suggested`): the item moves to that
+    project, and the note says so. An item filed with the project its message is about teaches about its sender or
+    conversation by the note alone. Refused, in words, for an item that is gone or a side that isn't one."""
     from engine import knowledge
     from engine.applier import apply_as_person
     from engine.dispatcher import signal
@@ -668,16 +710,21 @@ def wrong_side(
     record = view.get(kind, record_id) if kind in KINDS else None
     if record is None:
         raise ValueError(f"there is no {kind} {record_id}")
+    if project is not None and sides.side_of_project(view, cfg, project) != side:
+        raise ValueError("that project isn't on that side")
+    target = project or side
+    talk = talk_of(view, cfg, record.data)
+    by_message = (record.data.get("filed_by") or {}).get("by") == "message"
     chosen = [(kind, record_id, read_version or record.version)]
     if with_message:
         chosen += siblings(view, cfg, kind, record_id)
     ops = []
     for item_kind, item_id, seen in chosen:
         found = view.get(item_kind, item_id)
-        if _projects(item_kind, found.data) == [side]:
+        if _projects(item_kind, found.data) == [target]:
             continue
         field_name = KINDS[item_kind][1]
-        fields: dict[str, Any] = {field_name: [side] if field_name == "projects" else side}
+        fields: dict[str, Any] = {field_name: [target] if field_name == "projects" else target}
         if found.data.get("filed_by"):
             fields["filed_by"] = None
         ops.append(
@@ -691,9 +738,11 @@ def wrong_side(
     if not ops:
         raise ValueError(f"{kind} {record_id} is under that side already")
     name = sides.side_names(view, cfg).get(side, "")
-    sender = sender_name_of(view, record.data)
+    top = view.get("project", target)
+    shown = name if project is None or top is None else str(top.data.get("name") or "")
+    sender = sender_name_of(view, record.data) if project is None and not by_message else None
     changeset = apply_as_person(
-        store, cfg, ops, sides.word(cfg, "filing.move_summary").format(side=name), edit_signals="none"
+        store, cfg, ops, sides.word(cfg, "filing.move_summary").format(side=shown), edit_signals="none"
     )
     lesson = None
     if sender and cfg.dispatch.knowledge.learn:  # the sender's name is their own words: one that grants power is unused
@@ -730,7 +779,7 @@ def wrong_side(
         store,
         "edited",
         refs,
-        note=_note("wrong_side", side, count=len(ops)),
+        note=_note("about" if project else "wrong_side", side, count=len(ops), **talk),
         now=when,
         changeset=changeset,
         learned=[lesson] if lesson else None,

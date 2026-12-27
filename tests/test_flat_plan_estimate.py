@@ -32,8 +32,8 @@ def test_a_run_on_a_flat_plan_keeps_its_figure_as_an_estimate_and_counts_no_mone
     router.call(TASK, request_id="REQ-1")
     run = store.read().list("run")[0].data
     assert run["cost_usd"] is None and run["equivalent_usd"] > 0
-    assert spending.totals(store, NOW) == (0.0, 0.0)
-    assert spending.equivalent(store, NOW)[0] == pytest.approx(run["equivalent_usd"])
+    assert spending.totals(store, cfg, NOW) == (0.0, 0.0)
+    assert spending.equivalent(store, cfg, NOW)[0] == pytest.approx(run["equivalent_usd"])
 
 
 def test_a_key_account_still_counts_what_it_costs(cfg, store):  # noqa: F811
@@ -41,7 +41,7 @@ def test_a_key_account_still_counts_what_it_costs(cfg, store):  # noqa: F811
     router.call(TASK, request_id="REQ-1")
     run = store.read().list("run")[0].data
     assert run["cost_usd"] > 0 and run.get("equivalent_usd") is None
-    assert spending.totals(store, NOW)[0] == pytest.approx(run["cost_usd"])
+    assert spending.totals(store, cfg, NOW)[0] == pytest.approx(run["cost_usd"])
 
 
 def test_a_flat_plans_estimate_never_reaches_a_spending_limit(cfg, store):  # noqa: F811

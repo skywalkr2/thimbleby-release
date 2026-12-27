@@ -8,6 +8,7 @@ the things on no project, the same rule the screens' lists follow.
 - To-dos and questions: every open to-do and the questions put to the person (the screen's To-dos and Questions for
   you tabs); the questions the person sent wait on others and are not counted.
 - Handled for you: what was handled since the person last opened that screen.
+- People: who the assistant added by itself and the person has not looked at yet.
 
 Counting changes nothing. The one write is `mark_looked`, when the person opens a screen that shows what was done: what
 it showed counts as looked at (`review_batches.shown`), with nothing for the person to approve.
@@ -19,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, NamedTuple
 
-from engine import change_rows, handled, open_items, review_batches, sides
+from engine import change_rows, handled, message_copies, open_items, person_look, review_batches, sides
 from engine.followups import sections
 from engine.names import People
 from engine.storage import Store, WriteContext
@@ -43,6 +44,12 @@ class Thing(NamedTuple):
     loose: bool = False
     #: For a handled item, the list it is on (the first of those holding new rows is where the screen opens).
     tab: str | None = None
+    #: The other sides whose lists show it as well (a message two of the person's mailboxes hold).
+    also: tuple[str, ...] = ()
+
+    def under(self, side: str) -> bool:
+        """Whether the list shows it under a side's tab."""
+        return self.side is None or self.side == side or side in self.also
 
 
 @dataclass
@@ -53,6 +60,7 @@ class Waiting:
     followups: list[Thing] = field(default_factory=list)
     open: list[Thing] = field(default_factory=list)
     handled: list[Thing] = field(default_factory=list)
+    people: list[Thing] = field(default_factory=list)
 
 
 def _moment(stamp: Any) -> datetime | None:
@@ -132,7 +140,11 @@ def _new_changes(view: Any, cfg: Any, now: datetime) -> list[Thing]:
             continue
         if change_rows.hidden(d, cs.data, cfg, since):
             continue
-        found.append(_thing(view, cfg, request_project(view, req, cs.data)))
+        source = view.get("source", d["source"]) if d.get("source") else None
+        read = source.data if source is not None else None
+        project = request_project(view, req, cs.data, read)
+        project, also = message_copies.shown_on(view, cfg, read, project, cs.data)
+        found.append(_thing(view, cfg, project)._replace(also=tuple(also)))
     return found
 
 
@@ -188,4 +200,11 @@ def count(ws: Workspace, store: Store, cfg: Any, today: date, now: datetime) -> 
         followups=_to_send(store, cfg, today),
         open=_on_the_person(store, cfg, today),
         handled=_new_handled(ws, store, cfg, now, looked_at(view, person, "handled")),
+        people=_new_people(view, cfg),
     )
+
+
+def _new_people(view: Any, cfg: Any) -> list[Thing]:
+    """The sides of each person the assistant added whom the person has not looked at yet."""
+    new = [sides.person_sides(view, cfg, p.data) for p in view.shared_list("person") if person_look.is_new(p.data)]
+    return [Thing(held[0] if held else None, also=tuple(held[1:])) for held in new]

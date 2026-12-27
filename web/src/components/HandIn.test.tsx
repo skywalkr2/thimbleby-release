@@ -1,10 +1,15 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { api, type S } from "../lib/api";
+import { clearSheets } from "../lib/kept-sheet";
 import { holdOthersForFirstScreen, resetReadOrder } from "../lib/read-order";
 import { fakeApi, handedSheet, Refuse, renderApp, snapshotOf, optionsOf, statusFixture } from "../test-utils";
+import { HandedNews } from "./HandedNews";
 import { HandIn } from "./HandIn";
+
+afterEach(clearSheets);
 
 /** Hand in waits for the disclosure read before it can be pressed (it is disabled with its reason until then), as a person would. */
 async function clickHandIn(user: ReturnType<typeof userEvent.setup>) {
@@ -494,16 +499,67 @@ test("handing in with only the practice assistant while Today waits says it wait
   await waitFor(() => expect(window.location.hash).toBe("#settings/ai"));
 });
 
-test("a hand-in the assistant is working on says where its result will appear, with a way there (S-1137)", async () => {
+type Op = Partial<S["OpView"]>;
+function readAs(state: S["ChangeItem"]["state"], ops: Op[] = [], made: S["MadeView"][] = []): S["ChangeItem"] {
+  const changeset = { id: "CS-1", summary: "", status: "applied", reviewed: false, trust: "untrusted", ops: ops.map((op, index) => ({ index, status: "applied", meta: {}, ...op })), made };
+  return { id: "REQ-1", version: 1, dismissed: false, state, waiting: null, created_at: "2026-10-09T14:00:00Z", note: null, source: "SRC-1", source_title: null, changeset: state === "running" ? null : changeset } as unknown as S["ChangeItem"];
+}
+
+/** Hands something in with the page's own follower beside the sheet; `answer` is what the assistant's reading says when asked. */
+async function handInAndFollow(answer: () => S["ChangeItem"]) {
   const user = userEvent.setup();
-  fakeApi({ "POST handin/sheet": handed, "GET projects": () => PROJECTS, "GET today/queue": () => [] });
-  renderApp(<HandIn onClose={vi.fn()} />);
+  fakeApi({ "POST handin/sheet": (body) => ({ ...handed(body), request: "REQ-1" }), "GET projects": () => PROJECTS, "GET today/queue": () => [], "GET changes/REQ-1": answer });
+  const { client } = renderApp(
+    <>
+      <HandIn onClose={vi.fn()} />
+      <HandedNews />
+    </>,
+  );
   await paste(user, "Subject: dates");
   await clickHandIn(user);
-  expect(await screen.findByText(/is on it\. What it finds will be in What Helper did\./)).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "See What Helper did" }));
-  // The closing window steps the browser back a moment later, and the page asked for is opened again after that.
-  await waitFor(() => expect(window.location.hash).toBe("#work/changed"));
+  return { user, again: () => client.invalidateQueries({ queryKey: ["changes", "one"] }) };
+}
+
+test("while a hand-in is read its message says only that, with nothing to press; once read, the same message names what came of it and opens that very item (S-2836)", async () => {
+  let state: S["ChangeItem"] = readAs("running");
+  const { user, again } = await handInAndFollow(() => state);
+  const region = screen.getByRole("region", { name: "Notifications" });
+  expect(await within(region).findByText("Handed in. Helper is on it.")).toBeInTheDocument();
+  expect(within(region).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Dismiss"]);
+  const reply = "Reply to Ana: proof dates";
+  state = readAs("review", [{ op: "source", title: "Email from Ana", record: { kind: "source", id: "SRC-1" } }, { op: "action.add", title: reply, record: { kind: "action", id: "ACT-9" } }], [
+    { kind: "reply", id: "ACT-9", label: reply, record: { kind: "action", id: "ACT-9" } },
+  ]);
+  await again();
+  expect(await within(region).findByText(`Helper has read it: ${reply}`)).toBeInTheDocument();
+  expect(within(region).queryByText(/is on it/)).toBeNull();
+  await user.click(within(region).getByRole("button", { name: "Open it" }));
+  expect(window.location.hash).toBe("#records/action/ACT-9");
+});
+
+test("a hand-in with several results names the first and says how many more; one with none says nothing needed doing; one that failed says so (S-2836)", async () => {
+  let state: S["ChangeItem"] = readAs("review", [
+    { op: "fact", title: "The proofs ship on Friday", record: { kind: "fact", id: "FCT-1" } },
+    { op: "action.add", title: "Send the cover", record: { kind: "action", id: "ACT-2" } },
+  ]);
+  const { user } = await handInAndFollow(() => state);
+  expect(await screen.findByText("Helper has read it: Send the cover, and 1 more")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "See all of it" }));
+  expect(window.location.hash).toBe("#work/changed");
+  cleanup();
+  state = readAs("done", [{ op: "source", title: "Email from Ana", record: { kind: "source", id: "SRC-1" } }]);
+  await handInAndFollow(() => state);
+  expect(await screen.findByText("Helper has read it. Nothing needed doing.")).toBeInTheDocument();
+  cleanup();
+  // Something was done that has no page of its own: it never says that nothing needed doing.
+  state = readAs("done", [{ op: "schedule.set", title: "The weekly summary moves to Friday", record: null }]);
+  await handInAndFollow(() => state);
+  expect(await screen.findByText("Helper has read it.")).toBeInTheDocument();
+  expect(screen.queryByText(/Nothing needed doing/)).toBeNull();
+  cleanup();
+  state = readAs("failed");
+  await handInAndFollow(() => state);
+  expect(await screen.findByText("Helper couldn't finish reading what you handed in. It is kept.")).toBeInTheDocument();
 });
 
 test("handing in while work is held for a restart says it waits for the restart, never that the assistant is on it", async () => {
@@ -754,4 +810,128 @@ test("opened on a project, it says which, holds the files picked there and is ha
   expect(await screen.findByText("berth.txt")).toBeInTheDocument();
   await clickHandIn(user);
   await waitFor(() => expect(sent(calls)).toMatchObject({ project: "P-4", files: ["berth.txt"] }));
+});
+
+describe("closing the sheet keeps what was in it (S-2842)", () => {
+  function Sheet(props: { paste?: { text: string; files: File[] } }) {
+    const [open, setOpen] = useState<"plain" | "paste" | null>(null);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen("plain")}>
+          Open the sheet
+        </button>
+        <button type="button" onClick={() => setOpen("paste")}>
+          Paste on the page
+        </button>
+        {open && <HandIn paste={open === "paste" ? props.paste : undefined} onClose={() => setOpen(null)} />}
+      </>
+    );
+  }
+  const PASTED = "From: Dana Lark\nSubject: Proofs\nWhen do the proofs go out?";
+  function open(extra: Parameters<typeof fakeApi>[0] = {}) {
+    const user = userEvent.setup();
+    const calls = fakeApi({ "POST handin/sheet": handed, "GET projects": () => PROJECTS, "GET ai/accounts": () => TWO_ACCOUNTS, ...extra });
+    renderApp(<Sheet paste={{ text: "Alex Rivers: ship it", files: [] }} />);
+    return { user, calls };
+  }
+  const sheet = () => screen.queryByRole("dialog", { name: "Hand something in" });
+  const openIt = (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole("button", { name: "Open the sheet" }));
+
+  const WAYS: Array<[string, (user: ReturnType<typeof userEvent.setup>) => Promise<void> | void]> = [
+    ["the X", (user) => user.click(screen.getByRole("button", { name: "Close" }))],
+    ["Esc", (user) => user.keyboard("{Escape}")],
+    ["a click outside", (user) => user.click(document.querySelector<HTMLElement>("[data-modal-open]")!.parentElement!)],
+    ["the browser's Back", () => window.history.back()],
+  ];
+  for (const [way, close] of WAYS) {
+    test(`${way} closes it at once with words and a file in it, and they are there when it is opened again`, async () => {
+      const { user, calls } = open();
+      await openIt(user);
+      await paste(user, PASTED);
+      expect(screen.getByText(/^From Dana Lark\./)).toBeInTheDocument();
+      expect(screen.queryByText(/Said by/)).toBeNull();
+      await user.type(screen.getByLabelText("Anything to do with it? (optional)"), "answer it");
+      fireEvent.drop(screen.getByLabelText("Paste or type it here"), { dataTransfer: { files: [new File(["y"], "plan.pdf", { type: "application/pdf" })] } });
+      await close(user);
+      await waitFor(() => expect(sheet()).toBeNull());
+      expect(screen.getByText("What you had is kept. Open Hand something in to go on with it.")).toBeInTheDocument();
+      await openIt(user);
+      expect(screen.queryByText(/What you had is kept/)).toBeNull(); // what it said no longer holds
+      expect(screen.getByLabelText("Paste or type it here")).toHaveValue(PASTED);
+      expect(screen.getByText("plan.pdf")).toBeInTheDocument();
+      await clickHandIn(user);
+      // The pasted words are still somebody else's, and only the person's own line is their note.
+      await waitFor(() => expect(sent(calls)).toEqual({ note: "answer it", pasted: PASTED, files: ["plan.pdf"] }));
+      // Handed in, it is kept no longer.
+      await user.click(screen.getByRole("button", { name: "Done" }));
+      await openIt(user);
+      expect(screen.getByLabelText("Paste or type it here")).toHaveValue("");
+    });
+  }
+
+  test("Discard on the message lets it go, and so does Cancel", async () => {
+    const { user } = open();
+    for (const drop of ["Discard", "Cancel"]) {
+      await openIt(user);
+      await user.type(screen.getByLabelText("Paste or type it here"), "Call the printer");
+      if (drop === "Discard") await user.keyboard("{Escape}");
+      await user.click(await screen.findByRole("button", { name: drop }));
+      await waitFor(() => expect(sheet()).toBeNull());
+      await openIt(user);
+      expect(screen.getByLabelText("Paste or type it here")).toHaveValue("");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(sheet()).toBeNull());
+      expect(screen.queryByText(/What you had is kept/)).toBeNull(); // an empty sheet leaves nothing to say
+    }
+  });
+
+  test("a paste taken from the page is its own sheet, and neither one takes the other's place", async () => {
+    const { user } = open();
+    await openIt(user);
+    await user.type(screen.getByLabelText("Paste or type it here"), "Call the printer");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(sheet()).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Paste on the page" }));
+    expect(screen.getByLabelText("Paste or type it here")).toHaveValue("Alex Rivers: ship it");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(sheet()).toBeNull());
+    await openIt(user);
+    expect(screen.getByLabelText("Paste or type it here")).toHaveValue("Alex Rivers: ship it");
+    expect(screen.getByLabelText("Paste or type it here")).toHaveAttribute("readonly");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await openIt(user);
+    expect(screen.getByLabelText("Paste or type it here")).toHaveValue("Call the printer");
+  });
+
+  test("closed while it was on its way, a refusal is said and nothing is lost, and what went through is not kept", async () => {
+    let answer: (() => void) | null = null;
+    let refuse = true;
+    const { user } = open({
+      "POST handin/sheet": async (body: unknown) => {
+        await new Promise<void>((done) => (answer = done));
+        answer = null;
+        if (refuse) return new Refuse(422, "The words are too long.");
+        return handed(body);
+      },
+    });
+    await openIt(user);
+    await user.type(screen.getByLabelText("Paste or type it here"), "Call the printer");
+    await clickHandIn(user);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(sheet()).toBeNull());
+    await waitFor(() => expect(answer).not.toBeNull());
+    answer!();
+    expect(await screen.findByText("Nothing was handed in. The words are too long. What you had is kept. Open Hand something in to go on with it.")).toBeInTheDocument();
+    refuse = false;
+    await openIt(user);
+    expect(screen.getByLabelText("Paste or type it here")).toHaveValue("Call the printer");
+    await clickHandIn(user);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(sheet()).toBeNull());
+    await waitFor(() => expect(answer).not.toBeNull());
+    answer!();
+    await waitFor(() => expect(screen.queryByText(/What you had is kept/)).toBeNull());
+    await openIt(user);
+    expect(screen.getByLabelText("Paste or type it here")).toHaveValue("");
+  });
 });

@@ -114,6 +114,7 @@ def test_a_project_still_empty_after_the_return_is_filed_where_the_sender_is_and
     assert made.data["project"] == PERSONAL_ID
     person = PERSONAL_PEOPLE[0]["id"]
     said = {"by": "people", "word": None, "person": person, "project": PERSONAL_ID, "unsure": False}
+    said["suggested"] = None
     assert made.data["filed_by"] == said
     assert filing.waiting(store.read(), cfg) == [] and whose.asks(store, cfg) == []
 

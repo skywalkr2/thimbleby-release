@@ -1,5 +1,5 @@
-// What a queue line opens (design 7.7): its items in full, with the buttons that deal with them. It is the inspector from
-// 1680px and expands under the line below that. The pieces are the ones the Work screens use (a change's card, a
+// What a queue line opens (design 7.7): its items in full, with the buttons that deal with them. It is the inspector
+// where Today holds three columns, stands in the right column where it holds two, and expands under the line below that. The pieces are the ones the Work screens use (a change's card, a
 // person's message to copy, a question's answer form), so a line and its screen can never disagree.
 import { Fold } from "../ui/Fold";
 import { useQueries, useQuery } from "@tanstack/react-query";
@@ -139,7 +139,7 @@ function OutsideNote(props: { line: QueueLine }) {
   const kind = (parts.find((part) => part.untrusted)?.title ?? (parts[0]?.items ?? [])[0]?.title ?? line.title)?.kind;
   return (
     <p className="hint" data-outside-note="">
-      {kind === "email" ? t("queue.detail.outside.email") : kind === "calendar" ? t("queue.detail.outside.calendar") : t("queue.detail.outside.other")}
+      {kind === "email" ? t("queue.detail.outside.email") : kind === "email_sent" ? t("queue.detail.outside.email_sent") : kind === "calendar" ? t("queue.detail.outside.calendar") : t("queue.detail.outside.other")}
     </p>
   );
 }

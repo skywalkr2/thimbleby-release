@@ -36,7 +36,7 @@ import { ItemFields } from "./SettingRow";
 import { SignIns, addonOfSignIn } from "./SignIns";
 import { useSignInGuard, type RemovalResult } from "./ConfirmRemove";
 import { ConnectionCardView } from "./ConnectionCard";
-import { connectionCards, type ConnectionCard } from "../lib/connection-cards";
+import { connectionCards, partKind, partNames, type ConnectionCard, type PartKind } from "../lib/connection-cards";
 import { partStatus } from "../lib/connection-words";
 import { Icon, type IconName } from "../ui/Icon";
 import { HoldAction } from "./HoldAction";
@@ -416,6 +416,7 @@ export function Sources(props: {
                     hideStatus={hideStatus}
                     source={source}
                     inAccount={card.kind === "account"}
+                    name={partNames(card.sources, (kind) => t(`connection.part.${kind}`)).get(source.id)}
                     showPrivacy={showPrivacy}
                     alert={announce?.has(source.id) ?? false}
                     kinds={kinds.data}
@@ -472,23 +473,16 @@ export function signedOutOf(source: Pick<Source, "connector" | "account" | "sign
   return mine && could.every((s) => s?.status !== "signed_in") ? mine.label : null;
 }
 
-/** What kind of part of an account a connection is: its inbox, the mail the person sent, or a calendar; none for a place that is
- * no account (a folder or a feed), which is named by its own label. */
-export function partKind(source: Source): "inbox" | "sent" | "calendar" | null {
-  const reads = source.reads ?? [];
-  if (reads.includes("mail")) return source.author ? "sent" : "inbox";
-  if (reads.includes("calendar")) return "calendar";
-  return null;
-}
-
-const PART_ICON: Record<"inbox" | "sent" | "calendar", IconName> = { inbox: "inbox", sent: "send", calendar: "calendar" };
+const PART_ICON: Record<PartKind, IconName> = { inbox: "inbox", sent: "send", deleted: "archive", calendar: "calendar" };
 
 /** One connection as a row of its card: what it is, what it holds, how it stands, its menu, and under it whatever needs
  * saying about it (why it can't be read, the form that changes it). */
 function SourcePart(props: {
   source: Source;
-  /** In an account's card: named by what it is (Inbox, Sent mail, Calendar). Otherwise by its own label. */
+  /** In an account's card: named by what it is (Inbox, Sent mail, Deleted mail, Calendar). Otherwise by its own label. */
   inAccount: boolean;
+  /** Its name in the account's card, which no other row of the card has. */
+  name?: string;
   showPrivacy: boolean;
   alert: boolean;
   /** The account says once that nothing has been read yet, so the row does not say it again. */
@@ -620,8 +614,8 @@ function SourcePart(props: {
       </span>
       <div className={cardStyles.main}>
         <p className={cardStyles.titleLine}>
-          <span className={cardStyles.title} id={titleId}>
-            {kind ? t(`connection.part.${kind}`) : source.label}
+          <span className={cardStyles.title} id={titleId} data-part-name="">
+            {kind ? (props.name ?? t(`connection.part.${kind}`)) : source.label}
           </span>
           {props.showPrivacy && <PrivacyText source={source} />}
         </p>

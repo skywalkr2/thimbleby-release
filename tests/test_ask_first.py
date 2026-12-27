@@ -107,6 +107,7 @@ def test_which_side_someone_new_is_on_is_the_one_question_then_it_knows_where_th
         "person": done.person,
         "project": BUSINESS_ID,
         "unsure": False,
+        "suggested": None,
     }
     assert whose.asks(store, cfg) == [] and unfiled(store.read()) == []
 
@@ -997,16 +998,19 @@ def test_mail_in_a_watched_mailbox_from_a_known_name_at_an_unknown_address_is_as
 def test_editing_what_refers_to_someone_in_the_same_change_never_lets_them_be_deleted_while_it_still_does(env):
     _, cfg, store = env
     who = NO_SIDE_PERSON["id"]
-    kept = {"name": "Wren", "address": NEW[1], "why": "Writes to you.", "offered_at": NOW.isoformat()}
     with store.transaction() as tx:
-        offer = tx.create("person_offer", {**kept, "status": "kept", "person": who}, WATCH)
+        todo = tx.create(
+            "action",
+            {"text": "Bring the lamps", "owners": [{"person": BOTH_PERSON["id"]}], "promised_to": [who]},
+            WATCH,
+        )
     record = store.read().get("person", who)
     gone = {"op": "record.delete", "record": {"kind": "person", "id": who}, "read_version": record.version}
-    edit = {"op": "record.edit", "record": {"kind": "person_offer", "id": offer.id}, "read_version": offer.version}
+    edit = {"op": "record.edit", "record": {"kind": "action", "id": todo.id}, "read_version": todo.version}
     with pytest.raises(StoreError, match="still referred to"):
-        apply_as_person(store, cfg, [{**edit, "fields": {"why": "Other words."}}, gone], "Both")
-    assert store.read().get("person", who) and store.read().get("person_offer", offer.id).version == offer.version
-    apply_as_person(store, cfg, [{**edit, "fields": {"person": None}}, gone], "Both")
+        apply_as_person(store, cfg, [{**edit, "fields": {"text": "Bring the lanterns"}}, gone], "Both")
+    assert store.read().get("person", who) and store.read().get("action", todo.id).version == todo.version
+    apply_as_person(store, cfg, [{**edit, "fields": {"promised_to": []}}, gone], "Both")
     assert store.read().get("person", who) is None
 
 

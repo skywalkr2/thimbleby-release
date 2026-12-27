@@ -54,7 +54,7 @@ export function useTodoFields(start: { owner?: string; project?: string; when?: 
   const [repeat, setRepeat] = useState("");
   const [effort, setEffort] = useState<number | null>(null);
   const dayBox = useRef<HTMLInputElement>(null);
-  const active = (people.data ?? []).filter((p) => p.status !== "left");
+  const active = (people.data ?? []).filter((p) => p.status !== "left" && !p.unlisted);
   const who = owner ?? active.find((p) => p.is_pm)?.id ?? "";
   const project = picked ?? (asks && filter.choice !== "all" ? filter.choice : "");
   const dayIso = /^\d{4}-\d{2}-\d{2}$/.test(when) ? when : null;

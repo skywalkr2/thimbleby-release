@@ -204,6 +204,34 @@ def _from_own_note(view: Any, record: Any, request_id: str) -> bool:
     return bool(first) and first[0].get("trust") == "trusted"
 
 
+def whose_words(source: dict[str, Any] | None, text: str = "") -> str:
+    """Whose words an input holds, for the mark a screen puts beside it: `own` (the person's, typed or in mail proven
+    to be theirs), `own_quoting` (their mail, with somebody else's message quoted below, which alone is from outside),
+    `pasted` (words the person pasted in) or `outside`. `text` is the input's saved text, or its beginning: a file
+    handed in is kept like pasted words, and only its first line says it is a file. It is only said: how the text is
+    treated is its trust's."""
+    from engine.reply_split import split_message
+
+    if source is None:
+        return "outside"
+    if (source.get("watched") or {}).get("by_you"):
+        return "own_quoting" if split_message(_body(text)).quoted.strip() else "own"
+    if source.get("trust") == "trusted":
+        return "own"
+    return "pasted" if source.get("kind") == "pasted" and not text.startswith(_HANDED_FILES) else "outside"
+
+
+_HANDED_FILES = ("Attached file:", "Attached picture:")
+
+
+def _body(text: str) -> str:
+    """A message's words after the header lines its text starts with."""
+    from engine.reply_lines import leading_headers
+
+    found = leading_headers(text)
+    return found[1] if found is not None else text
+
+
 def name_from_outside(view: Any, record: Any) -> bool:
     """Whether the name of a person or project (and the other names it goes by) was read from an input that wasn't the
     person's own words: the record was made by work on a mail or page, whether or not the person let it in, and the

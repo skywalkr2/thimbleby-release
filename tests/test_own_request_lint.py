@@ -76,7 +76,7 @@ def found(env, op: dict, raw: str, *, actor: str = "assistant", trust: str = "un
 def test_the_persons_request_in_their_sent_mail_is_not_their_promise(env):
     (problem,) = found(env, action(ASK), mail(FROM_ME, ASK))
     assert (problem.severity, problem.op) == ("return", 0)
-    assert "isn't their promise" in problem.message and "no action" in problem.message
+    assert "isn't their promise" in problem.message and "asked" in problem.message
 
 
 def test_a_question_mark_or_please_makes_it_a_request_too(env):

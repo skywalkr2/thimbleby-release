@@ -54,11 +54,16 @@ export interface PageHeaderProps {
  * reader and the cursor still land there) but not its way back, and draws it a level lower and unseen, so the page has one title. */
 export const HeaderEmbedded = createContext(false);
 
+/** The way back to the page this screen was opened from, given by the app; null for a screen opened from the menu or directly. A
+ * screen's own header draws it, in the place of any way back of its own, so every screen has it at the same place. */
+export const OpenedFrom = createContext<PageHeaderProps["back"] | null>(null);
+
 export function PageHeader(props: PageHeaderProps) {
   const embedded = useContext(HeaderEmbedded);
   const { title, id, level: given = 1, headingRef, focusable, crumb, back: givenBack, kind, subtitle, primary, actions, more, actionsLabel, banners, tabs, filters, filterSheet, reserveSubtitle, className } = props;
   const level = embedded && given === 1 ? 2 : given;
-  const back = embedded ? undefined : givenBack;
+  const openedFrom = useContext(OpenedFrom);
+  const back = embedded ? undefined : ((given === 1 ? openedFrom : null) ?? givenBack);
   const phone = useIsNarrow();
   const drawn = filterSheet && phone ? (filterSheet.shown ? <FilterSheet active={filterSheet.active}>{filters}</FilterSheet> : null) : filters;
   const Heading = `h${level}` as const;

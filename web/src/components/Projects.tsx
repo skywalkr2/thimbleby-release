@@ -95,8 +95,6 @@ export function groupProjects(projects: Project[], labels: { none: string; open:
   return groups;
 }
 
-/** The width the priority columns (name, status, target, owner, open to-dos and the menu) need beside the pane. */
-const PROJECTS_FIT = 640;
 
 /** The screen for the address of the project list: for a person with nothing beside their own life, who has no projects to
  * list, the page of that life (where its areas and anything still to be filed are); for everyone else, the projects. */
@@ -129,6 +127,11 @@ export function Projects() {
   const sideOrder = useSideFilter().options.map((o) => o.id);
   const slotOf = useSideSlot();
   const byId = new Map(real.map((p) => [p.id, p]));
+  // Every project inside another, however deep.
+  const inside = (p: Project, seen: ReadonlySet<string> = new Set([p.id])): Project[] =>
+    real.filter((c) => c.parent === p.id && !seen.has(c.id)).flatMap((c) => [c, ...inside(c, new Set([...seen, c.id]))]);
+  // What a heading's projects hold that is still to do, all of them together (a finished one holds nothing open).
+  const openIn = (rows: Project[]) => rows.reduce((n, p) => n + p.open_actions, 0);
 
   const menu = (p: Project): MenuAction[] => [
     { id: "edit", label: t("setup.edit"), run: () => setEditing(p) },
@@ -184,7 +187,6 @@ export function Projects() {
       <ListDetail
         title={selected?.name ?? ""}
         onClose={() => setChosen(null)}
-        fit={PROJECTS_FIT}
         detail={selected ? <ProjectDetail project={selected} parent={selected.parent ? byId.get(selected.parent) : undefined} total={total} onEdit={() => setEditing(selected)} /> : null}
       >
         <ListState query={projects} failed={t("projects.load_failed")} shape="table" rows={6}>
@@ -204,6 +206,7 @@ export function Projects() {
                         {p.name}
                       </a>
                       {p.completed && p.group && <div className="hint">{t("projects.was_in", { group: p.group })}</div>}
+                      {inside(p).length > 0 && openIn(inside(p)) > 0 && <div className="hint" data-open-inside="">{tn("projects.open_inside", openIn(inside(p)))}</div>}
                       {p.parent && byId.get(p.parent) && <div className="hint">{t("setup.inside_of", { name: byId.get(p.parent)!.name })}</div>}
                     </span>
                   ),
@@ -218,18 +221,26 @@ export function Projects() {
                   const side = g.id.startsWith("side:") ? sides.get(g.id.slice(5)) : undefined;
                   // A name too long for the cell ends in an ellipsis, with the whole name as the title.
                   const slot = side ? slotOf(side.id) : null;
-                  return side ? (
-                    <>
-                      {slot !== null && <span className={styles.sideDot}><MarkDot kind="side" slot={slot} /></span>}
-                      <a className={styles.name} href={viewHref(recordView("project", side.id))} title={side.name}>
-                        {side.name}
-                      </a>
-                      {g.rows.length === 0 && <span className="hint" data-group-empty=""> · {t("projects.group.empty")}</span>}
-                      <Button variant="quiet" size="sm" data-add-project-in={side.id} aria-label={t("projects.add_in", { side: side.name })} onClick={() => setAddingIn(side.id)}>
-                        {t("project.add_title")}
-                      </Button>
-                    </>
-                  ) : undefined;
+                  const open = side ? side.open_actions + openIn(g.rows) : 0;
+                  return side ? {
+                    title: (
+                      <>
+                        {slot !== null && <span className={styles.sideDot}><MarkDot kind="side" slot={slot} /></span>}
+                        <a className={styles.sideName} href={viewHref(recordView("project", side.id))} title={side.name}>
+                          {side.name}
+                        </a>
+                      </>
+                    ),
+                    after: (
+                      <>
+                        {g.rows.length === 0 && <span className="hint" data-group-empty="">{t("projects.group.empty")}</span>}
+                        {open > 0 && <span className="hint" data-group-open="">{tn("projects.open_actions", open)}</span>}
+                        <Button variant="quiet" size="sm" data-add-project-in={side.id} aria-label={t("projects.add_in", { side: side.name })} onClick={() => setAddingIn(side.id)}>
+                          {t("project.add_title")}
+                        </Button>
+                      </>
+                    ),
+                  } : undefined;
                 }}
                 rowKey={(p) => p.id}
                 selected={chosen}

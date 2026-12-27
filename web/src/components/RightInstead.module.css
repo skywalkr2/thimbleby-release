@@ -1,0 +1,7 @@
+/* The box that asks what is right instead of something taken out, in the place it stood. */
+.place { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; width: 100%; }
+.place p { margin: 0; overflow-wrap: anywhere; }
+.said { color: var(--text); }
+.check { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.row, .buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.row input { flex: 1 1 14rem; width: auto; min-width: 0; max-width: var(--measure); }

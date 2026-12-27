@@ -14,17 +14,19 @@ what shows and what the person put off or chose something about today. A pattern
 
 A snooze is the same signal with a day in its note (`until`): the line it names stays off until that day, whatever
 changes, and taking it back makes it show again. A snooze is not a "Not now" on a suggestion: it does not count toward
-the day's cap. "Not now" on a question (`QUESTIONS`) is a snooze, so the question comes back by itself.
+the day's cap. "Not now" on a question (`QUESTIONS`) and on any other line that waits (`line_ways.LATER`) is a snooze,
+so the line comes back by itself; one that stands for several things comes back at once when it holds something new.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from typing import Any
 
-from engine import attention, attention_learning, patterns
+from engine import attention, attention_learning, learn, line_ways, patterns
 from engine.storage import WriteContext
 from engine.today import zone
 
@@ -135,6 +137,19 @@ def snoozed_by(view: Any, today: date) -> dict[str, tuple[date, str]]:
     return {key: held for key, held in found.items() if held[0] > today}
 
 
+def _off_now(view: Any, today: date) -> Callable[[Any], bool]:
+    """Whether a line is off Today because the person put it off, and it is still only what it was then."""
+    held = snoozed_by(view, today)
+
+    def off(line: Any) -> bool:
+        if line.kind not in (*QUESTIONS, *line_ways.LATER, line_ways.DATED) or line.key not in held:
+            return False
+        said = json.loads(view.get("signal", held[line.key][1]).data["note"])
+        return line_ways.put_off_still(line, said.get("holds") or [])
+
+    return off
+
+
 def snoozed(view: Any, today: date) -> dict[str, date]:
     """The lines the person snoozed that are still off today and not taken back: line key to the day it comes back."""
     return {key: until for key, (until, _) in snoozed_by(view, today).items()}
@@ -163,9 +178,8 @@ def split(cfg: Any, view: Any, lines: list[Any], now: datetime) -> Split:
     """The lines with the suggestions among them sorted by the attention rules. A line that isn't a suggestion is shown;
     a suggestion put off, or below the threshold, is dropped; one saved for the brief goes to the digest."""
     settings = cfg.steward.attention
-    if any(line.kind in QUESTIONS for line in lines):
-        off = snoozed(view, now.astimezone(zone(cfg)).date())
-        lines = [line for line in lines if line.kind not in QUESTIONS or line.key not in off]
+    put_away = _off_now(view, now.astimezone(zone(cfg)).date())
+    lines = [line for line in lines if not put_away(line)]
     taught = attention_learning.verdicts(cfg)
     # What the person chose after being asked: a kind is kept for the brief, or not offered at all.
     stopped = [line for line in lines if line.kind in KINDS and taught.get(line.kind) == attention_learning.STOPPED]
@@ -237,14 +251,20 @@ def put_off(store: Any, cfg: Any, line: Any, now: datetime) -> str:
         return record(tx, cfg, data, WriteContext(actor="pm", trust="trusted", op="suggestion.not_now"), now)
 
 
-def snooze(store: Any, cfg: Any, line_key: str, actions: list[str], until: date, now: datetime) -> str:
-    """Record that the person snoozed a line until a day; returns the signal's id, which `take_back` undoes."""
+def snooze(
+    store: Any, cfg: Any, line_key: str, actions: list[str], until: date, now: datetime, holds: list[str] | None = None
+) -> str:
+    """Record that the person snoozed a line until a day; returns the signal's id, which `take_back` undoes. `holds` is
+    what a line that stands for several things held then."""
     from engine.learn import record
 
     data = {
         "kind": "suggestion_dismissed",
         "refs": actions[:20],
-        "note": json.dumps({"kind": "snooze", "subject": line_key, "change": "", "until": until.isoformat()}),
+        "note": json.dumps(
+            {"kind": "snooze", "subject": line_key, "change": "", "until": until.isoformat()}
+            | ({"holds": holds} if holds else {})
+        ),
         "at": now.astimezone(UTC).isoformat(),
     }
     with store.transaction() as tx:
@@ -255,9 +275,16 @@ def take_back(store: Any, signal_id: str) -> bool:
     """Undo a "Not now": the signal stays, marked as taken back, and the suggestion shows again. Returns whether
     there was one to take back."""
     found = store.read().get("signal", signal_id)
-    if found is None or found.data["kind"] != "suggestion_dismissed" or found.data.get("note") == TAKEN_BACK:
+    if (
+        found is None
+        or found.data["kind"] not in ("suggestion_dismissed", "not_needed")
+        or found.data.get("note") == TAKEN_BACK
+    ):
         return False  # a choice is taken back with `patterns.undo`
+    after: Callable[[], None] | None = None
     with store.transaction() as tx:
+        if found.data["kind"] == "not_needed":
+            _, after = learn.net_signal_in(store, tx, signal_id)
         tx.update(
             "signal",
             signal_id,
@@ -265,4 +292,6 @@ def take_back(store: Any, signal_id: str) -> bool:
             WriteContext(actor="pm", trust="trusted", op="suggestion.take_back"),
             read_version=found.version,
         )
+    if after is not None:
+        after()
     return True

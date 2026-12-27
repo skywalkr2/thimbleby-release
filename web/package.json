@@ -17,6 +17,7 @@
     "test": "vitest run",
     "test:tz": "TZ=America/New_York vitest run src/lib/dates.test.ts src/components/TodayFirstScreen.test.tsx",
     "e2e": "playwright test",
+    "walk:mac": "playwright test --project mac-walk --project mac-walk-chromium",
     "visual:capture": "node --experimental-strip-types --no-warnings visual/capture.ts"
   },
   "dependencies": {

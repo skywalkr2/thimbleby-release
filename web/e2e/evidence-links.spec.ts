@@ -9,6 +9,7 @@ const LOADED = { timeout: 20_000 };
 interface Evidence {
   quote: string;
   source_title: string;
+  todo: { id: string; text: string };
   forgotten_quote: string;
   removed_quote: string;
 }
@@ -46,6 +47,17 @@ test.describe("Evidence links", () => {
     await page.keyboard.press("Escape");
     await expect(reader).toHaveCount(0);
     await expect(cite).toBeFocused();
+  });
+
+  test("a quoted line of a to-do names the to-do and opens it, and one from the guide says so (S-2813)", async ({ page }) => {
+    const dialog = await openAsk(page);
+    const lines = dialog.locator("[data-cites] > li");
+    await expect(lines.filter({ hasText: "Backups run on a schedule" })).toContainText("From the guide, so there is nothing to open.");
+    const line = lines.filter({ hasText: "From the to-do" });
+    await expect(line).toHaveCount(1);
+    await line.getByRole("link").click();
+    await expect.poll(() => page.url()).toContain(evidence.todo.id);
+    await expect(page.getByRole("heading", { name: evidence.todo.text.split(/\s+/).slice(0, 3).join(" ") }).first()).toBeVisible(LOADED);
   });
 
   test("a link to evidence that was forgotten or removed stays closed with the reason and Close returns to where it was", async ({ page }) => {

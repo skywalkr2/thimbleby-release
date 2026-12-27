@@ -767,7 +767,7 @@ def _candidates(ws: Any, store: Any, cfg: Any, source: Any, accept: Callable[[di
 
     view = store.read()
     found = []
-    messages = watch.MessageIndex(view)
+    messages = watch.MessageIndex(ws, cfg, view)
     for snap in view.snapshots_not_handed_in(source.id):
         data = snap.data
         if data.get("gone") or data.get("deleted") or data.get("set_aside"):
@@ -800,11 +800,14 @@ def _asker(store: Any, source: Any) -> tuple[Any, type] | None:
 def can_look_back(source: Any, store: Any = None) -> bool:
     """Whether the source can be asked for mail older than its first read took: a core mail connector that reads older
     mail, or a plugin's connector that declares it can (`store` says which plugins run). Any other source is never
-    offered a look further back."""
+    offered a look further back: a calendar's connector may read older entries too, but how far back to read mail says
+    nothing about a calendar, so its first entries never wait for that answer."""
     from engine.connectors import older_mail
 
     if getattr(source, "role", None) == "deleted":
         return False  # deleted mail is read over the first window only, never further back
+    if store is not None and watch.is_calendar(store, source):
+        return False
     if older_mail(source.connector) is not None:
         return True
     return store is not None and _asker(store, source) is not None
@@ -1659,8 +1662,17 @@ def _withdraw_first_window(store: Any, source_id: str) -> bool:
     nothing of the first window has started (so the whole of it was left out)."""
     view = store.read()
     ids = [r.id for r in view.requests_of_intakes([source_id]) if r.data.get("scope") == FIRST_WINDOW]
+    _set_aside(store, ids)
+    after = store.read()
+    return all(after.get("request", i).data.get("dismissed") for i in ids if after.get("request", i) is not None)
+
+
+def _set_aside(store: Any, request_ids: list[str]) -> None:
+    """Set aside those of the requests that have not started, so they never run."""
+    if not request_ids:
+        return
     with store.transaction() as tx:
-        for request_id in ids:
+        for request_id in request_ids:
             current = tx.get("request", request_id)
             if current is None or current.data.get("dismissed") or not _unstarted(current.data):
                 continue
@@ -1671,8 +1683,6 @@ def _withdraw_first_window(store: Any, source_id: str) -> bool:
                 _WITHDRAW,
                 read_version=current.version,
             )
-    after = store.read()
-    return all(after.get("request", i).data.get("dismissed") for i in ids if after.get("request", i) is not None)
 
 
 def _older_unstarted(view: Any, source_id: str) -> list[Any]:
@@ -2255,6 +2265,51 @@ def pause_long_reads(store: Any, cfg: Any, now: datetime | None = None) -> list[
             tx.update("watch_run", run.id, {"older_read": kept}, _MOVED, read_version=current.version)
         changed.append(source.id)
     return changed
+
+
+def start_held_calendars(ws: Any, store: Any, cfg: Any, now: datetime) -> int:
+    """Start what a calendar's first read left waiting for the answer about older mail, which is never asked about a
+    calendar: the entries still ahead are queued under the spending limits, as a first read queues them, and one that
+    is over by now is set aside unread, since nothing is left to prepare for it. Returns how many were started."""
+    started = 0
+    for source in cfg.watch.sources:
+        if not source.enabled or not watch.is_calendar(store, source):
+            continue
+        held = [r for r in waiting(store.read(), source.id) if r.data.get("awaits_reach")]
+        if not held:
+            continue
+        over = _over_by_now(store, cfg, source.id, held, now)
+        _set_aside(store, over)
+        if len(over) < len(held):
+            started += grant_go(ws, store, cfg, source.id, now=now, scope=FIRST_WINDOW)
+    return started
+
+
+def _over_by_now(store: Any, cfg: Any, source_id: str, held: list[Any], now: datetime) -> list[str]:
+    """Which of a calendar's held requests are about an entry that has ended. An entry that repeats is over when every
+    date of it the calendar gave is; one whose times can't be read is not."""
+    from engine.meeting_guests import window
+    from engine.today import zone
+
+    view = store.read()
+    here = zone(cfg)
+    ahead: set[str] = set()
+    known: set[str] = set()
+    for entry in view.find("event", {"source": source_id}):
+        key = str(entry.data.get("key") or "")
+        spans = window(entry.data, here)
+        for name in {key, key.rpartition("#")[0]} - {""}:  # a date of a series has its item's key before the `#`
+            known.add(name)
+            if spans is None or spans[1] > now:
+                ahead.add(name)
+    inputs = view.get_many("source", [str(r.data["source"]) for r in held if r.data.get("source")])
+    over = []
+    for req in held:
+        found = inputs.get(req.data.get("source"))
+        key = str(((found.data.get("watched") or {}) if found is not None else {}).get("key") or "")
+        if key in known and key not in ahead:
+            over.append(req.id)
+    return over
 
 
 def resume_older_read(store: Any, source_id: str, now: datetime | None = None) -> bool:

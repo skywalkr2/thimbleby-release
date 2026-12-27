@@ -1,8 +1,9 @@
 // Today's rail and a line's items (design 7.7, 7.13; the UI/UX review of build 62, M1 and S2, S10): the rail sits beside the queue
-// and stays in view while the page scrolls, as long as all of it fits; from 1280px a line the person opens shows in the rail's
-// column, the queue holds still, no button is filled (nothing in it waits for an approval) and Esc closes it; under 1280px the line opens under itself and Esc
+// and stays in view while the page scrolls, as long as all of it fits; where the window holds both a line the person opens shows in the rail's
+// column, the queue holds still, no button is filled (nothing in it waits for an approval) and Esc closes it; in a narrower one the line opens under itself and Esc
 // closes it there too; no width scrolls sideways. The queue is served by the test, so the checks are of the screen and not of the
 // demo's data; it shares the server of Today's capacity, which no other scenario has added lines to.
+import { PANE_FROM } from "../src/lib/widths";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
@@ -77,7 +78,7 @@ test.describe("Today's rail", () => {
     expect(await rail.evaluate((el) => getComputedStyle(el).overflowY)).not.toMatch(/auto|scroll/);
   });
 
-  test("from 1280px a line opens in the rail's column: the queue holds still, no button is filled while nothing waits for an approval, and Esc closes it", async ({ page }) => {
+  test("where two columns fit a line opens in the rail's column: the queue holds still, no button is filled while nothing waits for an approval, and Esc closes it", async ({ page }) => {
     await serve(page);
     await page.setViewportSize({ width: 1280, height: 900 });
     await openScreen(page, "today");
@@ -107,9 +108,10 @@ test.describe("Today's rail", () => {
     expect(await row.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   });
 
-  test("under 1280px a review opens as a sheet over Today, and Esc closes it and puts the cursor back on its row", async ({ page }) => {
+  // The title is the one its story cites; the widths are the ones the layout changes at now (src/lib/widths.ts).
+  test("where two columns don't fit a review opens as a sheet over Today, and Esc closes it and puts the cursor back on its row", async ({ page }) => {
     await serve(page);
-    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.setViewportSize({ width: PANE_FROM - 1, height: 900 });
     await openScreen(page, "today");
     const row = page.locator('[data-queue-line="review"]');
     await row.getByRole("button", { name: "Look over", exact: true }).click();

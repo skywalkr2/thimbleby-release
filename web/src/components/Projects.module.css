@@ -9,6 +9,8 @@
 .sideDot { margin-inline-end: var(--space-2); }
 .name { color: var(--text); text-decoration: none; font-weight: var(--weight-semibold); }
 .name:hover, .name:focus-visible { color: var(--accent-text); text-decoration: underline; }
+/* A side's name in its heading is the one way to its page from here, so it looks like the link it is. */
+.sideName { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; font-weight: var(--weight-semibold); }
 /* The status cell: the typed status, and under it the reasons the data disagrees, which wrap at their spaces on their own line. */
 .status { min-width: 9rem; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); white-space: normal; }
 /* Squeezed (a narrow window, a large text size, or beside the pane), the table gives each value one share: the status then ends

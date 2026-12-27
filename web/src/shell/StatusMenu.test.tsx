@@ -541,6 +541,20 @@ test("older mail still being read with both accounts healthy: Connections never 
   expect(within(dialog).queryByText(/^Mail from before/)).toBeNull();
 });
 
+test("a source the brief calls not up to date is never All good in the header, and the menu names it (S-1291)", async () => {
+  const user = userEvent.setup();
+  const base = statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } });
+  const reading = { phase: "complete" as const, held: [], queued: [], partial: [], behind: ["Your calendar"], last_read_at: null };
+  show({ ...base, assistant: { ...base.assistant, reading } }, {
+    "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z" })],
+  });
+  await chipIs("reading_gap");
+  expect(chipNow()).not.toHaveTextContent("All good");
+  expect(chipNow()).toHaveAttribute("data-tone", "warn");
+  await user.click(chipNow());
+  expect(await screen.findByText("Not up to date: Your calendar.")).toBeInTheDocument();
+});
+
 test("a source serving an older copy with everything else healthy: the chip is not All good and the popover names the source (S-1113)", async () => {
   const user = userEvent.setup();
   show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {
@@ -779,6 +793,10 @@ test("a failed refresh is said in the status and in the popover, with the time t
   await chipIs("refresh_failed");
   const dialog = await open(user);
   expect(within(dialog).getByText(/Couldn't refresh everything\. Showing what arrived /)).toBeInTheDocument();
+  // Its dot is the warning one, as its words say (S-2812).
+  const updates = dialog.querySelector('[data-state="updates"]')!;
+  expect(updates).toHaveTextContent("needs a look");
+  expect(updates.className).toMatch(/warn/);
 });
 
 test("with a connection that is read, the one control says what it re-reads, refreshes the screen and checks the connections", async () => {

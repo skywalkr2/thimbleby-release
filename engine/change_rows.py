@@ -44,9 +44,22 @@ def needs_the_person(request: dict[str, Any]) -> bool:
     return request["state"] in ("needs_you", "failed") and not request.get("dismissed")
 
 
-def own_job(request: dict[str, Any]) -> bool:
+def added_people(changeset: dict[str, Any] | None) -> bool:
+    """Whether a change put somebody among the person's people by itself."""
+    return changeset is not None and any(
+        o.get("status") == "applied"
+        and o["op"].get("op") == "person.offer"
+        and any(r["kind"] == "person" for r in o.get("records") or [])
+        for o in changeset["ops"]
+    )
+
+
+def own_job(request: dict[str, Any], changeset: dict[str, Any] | None = None) -> bool:
     """A job the assistant started on its own schedule from no input (learning from a correction, reading what a side's
-    items are about, a filing pass): nothing the person handed in. One that stopped and needs the person stays."""
+    items are about, a filing pass): nothing the person handed in. One that stopped and needs the person stays, and so
+    does a look at who they deal with that added somebody."""
+    if added_people(changeset):
+        return False
     if request.get("source") or request.get("origin") not in ("schedule", "assistant"):
         return False
     if (request.get("task") or "") in _RESULT_TASKS:
@@ -137,7 +150,7 @@ def hidden(request: dict[str, Any], changeset: dict[str, Any] | None, cfg: Any, 
         in_progress(request)
         or retired(request)
         or outside_window(request, since)
-        or own_job(request)
+        or own_job(request, changeset)
         or without_subject(request, changeset, cfg)
         or read_nothing(request, changeset)
         or never_done(request, changeset)

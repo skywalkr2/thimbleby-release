@@ -1,54 +1,46 @@
-/* Today (design 7.7): the middle (the notice, the queue, and under it the day's cards), the inspector from 1680px and the right
-   column. The middle always gets the most width. Under 1280px everything is one column, in the order of the page: the queue, the
+/* Today (design 7.7): the middle (the notice, the queue, and under it the day's cards), the inspector with room for three columns and the
+   right column. How many there are is said by data-columns, from the room Today itself has. The middle always gets the most width. With one, everything is one column, in the order of the page: the queue, the
    day's cards, then the briefing, the week and setup, all at one width. */
 .today {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3) var(--gutter);
   align-items: start; align-content: start; min-width: 0;
 }
 .center { display: grid; gap: var(--space-3); align-content: start; align-items: start; min-width: 0; }
-@media (min-width: 1280px) {
-  /* The middle is one column of its own and the right column another, each in its own cell of the one row under the header: neither
-     spans the other's rows, so a tall right column never pushes the queue or the day's cards down. */
-  .today { grid-template-columns: minmax(0, 1fr) var(--rail-w); }
-  .center { grid-column: 1; grid-row: 2; }
-  .rail { grid-column: 2; grid-row: 2; }
-  /* The right column stays in view while the page scrolls, only while all of it fits (a taller one would hide its bottom with nothing
-     to scroll it by, so it moves with the page), and has no height of its own: never a second scroll area. */
-  .rail[data-sticky] { position: sticky; top: calc(var(--header-h) + var(--gutter)); }
-  /* Each column ends at its own last row: a card never stretches to the other column's height. */
-  .inspector { align-self: start; }
-  /* The day's cards stand side by side under the queue, and one over the other where the middle is too narrow for two (beside an
-     open review). */
-  .daySlot { min-width: 0; margin-top: calc(var(--gutter) - var(--space-3)); }
-  .daySlot > .day { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
-  /* A right column that has answered and holds nothing gives its width to the middle, until a line opens in it. */
-  .today:has(> .rail[data-settled]):not(:has(> .rail .railCards > :not(.railSlot), > .rail .railSlot > *)) { grid-template-columns: minmax(0, 1fr); }
-  .rail[data-settled]:not(:has(.railCards > :not(.railSlot), .railSlot > *)) { display: none; }
-}
-@media (min-width: 1680px) {
-  .today { grid-template-columns: minmax(560px, 1fr) var(--detail-w) var(--rail-w); }
-  .rail { grid-column: 3; }
-  /* The inspector gets its own column inside the center, beside the notice, the queue and the day's cards, and those stay in the first. */
-  .center { grid-column: 1 / span 2; grid-template-columns: minmax(560px, 1fr) var(--detail-w); grid-template-rows: auto auto minmax(0, 1fr); column-gap: var(--gutter); row-gap: 0; }
-  .center > :global([data-learning-notice]) { grid-column: 1; grid-row: 1; margin-bottom: var(--space-3); }
-  .center > .queue { grid-column: 1; grid-row: 2; }
-  .center > .daySlot { grid-column: 1; grid-row: 3; margin-top: var(--gutter); }
-  .center > :global([data-queue-inspector]) { grid-column: 2; grid-row: 1 / span 3; }
-  .today:has(> .rail[data-settled]):not(:has(> .rail .railCards > :not(.railSlot), > .rail .railSlot > *)) { grid-template-columns: minmax(560px, 1fr) var(--detail-w); }
-}
+/* The middle is one column of its own and the right column another, each in its own cell of the one row under the header: neither
+   spans the other's rows, so a tall right column never pushes the queue or the day's cards down. */
+.today:where([data-columns="2"], [data-columns="3"]) { grid-template-columns: minmax(0, 1fr) var(--rail-w); }
+:where([data-columns="2"], [data-columns="3"]) .center { grid-column: 1; grid-row: 2; }
+:where([data-columns="2"], [data-columns="3"]) .rail { grid-column: 2; grid-row: 2; }
+/* The right column stays in view while the page scrolls, only while all of it fits (a taller one would hide its bottom with nothing
+   to scroll it by, so it moves with the page), and has no height of its own: never a second scroll area. */
+:where([data-columns="2"], [data-columns="3"]) .rail[data-sticky] { position: sticky; top: calc(var(--header-h) + var(--gutter)); }
+/* Each column ends at its own last row: a card never stretches to the other column's height. */
+:where([data-columns="2"], [data-columns="3"]) .inspector { align-self: start; }
+/* The day's cards stand side by side under the queue, and one over the other where the middle is too narrow for two (beside an
+   open review). */
+:where([data-columns="2"], [data-columns="3"]) .daySlot { min-width: 0; margin-top: calc(var(--gutter) - var(--space-3)); }
+:where([data-columns="2"], [data-columns="3"]) .daySlot > .day { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15.5rem), 1fr)); }
+/* A right column that has answered and holds nothing gives its width to the middle, until a line opens in it. */
+.today:where([data-columns="2"], [data-columns="3"]):has(> .rail[data-settled]):not(:has(> .rail .railCards > :not(.railSlot), > .rail .railSlot > *)) { grid-template-columns: minmax(0, 1fr); }
+:where([data-columns="2"], [data-columns="3"]) .rail[data-settled]:not(:has(.railCards > :not(.railSlot), .railSlot > *)) { display: none; }
+.today:where([data-columns="3"]) { grid-template-columns: minmax(560px, 1fr) minmax(420px, var(--detail-w)) var(--rail-w); }
+:where([data-columns="3"]) .rail { grid-column: 3; }
+/* The inspector gets its own column inside the center, beside the notice, the queue and the day's cards, and those stay in the first. */
+:where([data-columns="3"]) .center { grid-column: 1 / span 2; grid-template-columns: minmax(560px, 1fr) minmax(420px, var(--detail-w)); grid-template-rows: auto auto minmax(0, 1fr); column-gap: var(--gutter); row-gap: 0; }
+:where([data-columns="3"]) .center > :global([data-learning-notice]) { grid-column: 1; grid-row: 1; margin-bottom: var(--space-3); }
+:where([data-columns="3"]) .center > .queue { grid-column: 1; grid-row: 2; }
+:where([data-columns="3"]) .center > .daySlot { grid-column: 1; grid-row: 3; margin-top: var(--gutter); }
+:where([data-columns="3"]) .center > :global([data-queue-inspector]) { grid-column: 2; grid-row: 1 / span 3; }
+.today:where([data-columns="3"]):has(> .rail[data-settled]):not(:has(> .rail .railCards > :not(.railSlot), > .rail .railSlot > *)) { grid-template-columns: minmax(560px, 1fr) minmax(420px, var(--detail-w)); }
 :global([data-narrow]) .today { grid-template-columns: minmax(0, 1fr); }
 :global([data-narrow]) :is(.center, .rail) { grid-column: 1; grid-row: auto; }
 
-/* An open review is wide (design 7.7, the review panel): from 1280px it takes the right column (its cards give way) and is
-   wide enough for long titles and full action labels; from 1680px it is the inspector's column, widened, beside the rail. */
-@media (min-width: 1280px) and (max-width: 1679.98px) {
-  .today[data-review-open] { grid-template-columns: minmax(0, 1fr) var(--review-w); }
-}
-@media (min-width: 1680px) {
-  .today[data-review-open] { --detail-w: var(--review-w); grid-template-columns: minmax(480px, 1fr) var(--review-w) var(--rail-w); }
-  .today[data-review-open] > .center { grid-template-columns: minmax(480px, 1fr) var(--review-w); }
-}
-.today { --review-w: 480px; }
+/* An open review is wide (design 7.7, the review panel): in two columns it takes the right one (its cards give way) and is
+   as wide as the list can spare; in three it is the inspector's column, widened, beside the rail. */
+.today:where([data-columns="2"])[data-review-open] { grid-template-columns: minmax(0, 1fr) var(--review-w); }
+.today:where([data-columns="3"])[data-review-open] { --detail-w: var(--review-w); grid-template-columns: minmax(480px, 1fr) var(--review-w) var(--rail-w); }
+.today:where([data-columns="3"])[data-review-open] > .center { grid-template-columns: minmax(480px, 1fr) var(--review-w); }
+.today { --review-w: clamp(320px, 100% - 504px, 480px); }
 
 .head { grid-column: 1 / -1; display: grid; gap: var(--space-1); min-width: 0; }
 .head p { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); }
@@ -94,7 +86,7 @@
   font-weight: var(--weight-semibold); vertical-align: baseline;
 }
 
-/* A line's items, opened in place (under 1680px) or in the inspector (from it) */
+/* A line's items, opened in place, in the right column or in the inspector */
 .detail { display: grid; gap: var(--space-3); min-width: 0; }
 .detail :global([data-row-list]) { border: 0; border-radius: 0; }
 /* A line opened in place is an inset card under its row: a hairline border, rounded, on the surface, inside the row's padding. */

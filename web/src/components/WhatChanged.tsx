@@ -6,22 +6,25 @@ import { useQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
 import { STAGE_WRITES, useAct } from "../lib/act";
-import { dayAndTime, day, dayLong, todayOn } from "../lib/dates";
+import { dayAndTime, day, dayLong, monthDay, todayOn } from "../lib/dates";
 import { accountsOf, drawn, groupChanges, RUNS_SHOWN, shownRuns, useTwinWindow, type ChangeGroup } from "../lib/change-groups";
 import { useRowKeys } from "../lib/keys";
 import { useFieldLabel } from "../lib/records";
 import { useHeldAnswers } from "../lib/held-answers";
 import { useChangeDetails } from "../lib/change-details";
 import { heldEffect, heldTold, spoken, titleWords } from "../lib/queue-words";
+import { whoseWords } from "../lib/outside-mark";
 import { useMediaQuery } from "../lib/media";
+import { PANE_QUERY } from "../lib/widths";
 import { useListChoice, type ListChoice } from "../lib/list-choice";
 import { CHANGES_ROW, CHANGES_VIEWS, keepView, keptView, type ChangesView } from "../lib/changes-place";
 import { recallPlace, rememberPlace } from "../lib/review-place";
 import { showRow, useReveal } from "../lib/reveal";
-import { recordView, viewHref } from "../lib/views";
+import { recordView, toHash, viewHref } from "../lib/views";
 import { useEstimate, useSpent } from "../lib/money";
 import { useSetAside } from "../lib/set-aside";
 import { useLookedAt, useTabCounts, useWaiting, waitingUnder } from "../lib/waiting";
+import { showInOutgoing } from "../lib/acts";
 import { useActSaved } from "../lib/settings-save";
 import { useTodayCount } from "../lib/today";
 import { useFactLine } from "../lib/fact-line";
@@ -33,6 +36,7 @@ import { ListDetail } from "../ui/ListDetail";
 import { AskChooser } from "./AskChooser";
 import { DefinitionList } from "../ui/DefinitionList";
 import { RewordRule, ruleWords, RuleWords } from "./HeldDecision";
+import { HeldForHours } from "./HeldForHours";
 import { ProjectProposalRow } from "./NextSteps";
 import { NoteBox } from "./NoteBox";
 import { Because } from "./Because";
@@ -40,7 +44,9 @@ import { LearnedLines } from "./Learned";
 import { useChangeThis, type ChangeKind } from "./ChangeThis";
 import { BeforeNow } from "./BeforeNow";
 import { PromiseWhy } from "./PromiseWhy";
+import { inYourMail } from "./mail-link";
 import { RowMenu, type MenuAction } from "./RowMenu";
+import { SaidRecords } from "./SaidRecords";
 import { DialogFooter, ModalPanel } from "./ModalPanel";
 import { useSideCounts } from "../lib/side-counts";
 import { onSide, useSideFilter, useSideOf, useSides } from "../lib/sides";
@@ -68,8 +74,6 @@ import { ExpandableRow, RowItem } from "../ui/Row";
 import { RowBody } from "../ui/RowBody";
 import { DetailTop } from "../ui/DetailTop";
 import { undone } from "../lib/undo-outcome";
-/** The width the list needs beside the pane: a state, a title with one line under it, the primary and the menu. */
-const CHANGES_FIT = 480;
 
 type Filter = ChangesView;
 const ATTENTION = new Set(["queued", "running", "review", "needs_you"]);
@@ -216,7 +220,7 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
   const sideOf = useSideOf();
   const rows = (data ?? []).filter(
     (c) =>
-      onSide(sideOf(c.project), side.choice) &&
+      (onSide(sideOf(c.project), side.choice) || (c.also_on ?? []).some((held) => onSide(held, side.choice))) &&
       (intake !== null ? c.intake === intake : isShown(c)) &&
       !waitingGo.has(c.id) &&
       !(c.first_go && !c.dismissed && c.state === "needs_you") &&
@@ -231,7 +235,7 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
 
   // The list | detail choice (design 7.13): beside the list, where the pane has room, the newest change is chosen as the list opens; below 1024px the
   // detail is a drawer that opens when a change is chosen.
-  const beside = useMediaQuery("(min-width: 1024px)") && !props.compact;
+  const beside = useMediaQuery(PANE_QUERY) && !props.compact;
   // What needs the person first, then what is with the assistant, then the rest under the day it was handed in; rows that read the
   // same are one run, whose other rows come out on "Show more like this".
   const twinWindow = useTwinWindow();
@@ -305,6 +309,7 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
           )}
         </p>
       )}
+      {!props.compact && <HeldForHours />}
       {intake !== null && (
         <p className="hint" data-intake-filter="">
           {t("changes.intake.title", { source: watched.data?.find((w) => w.id === intake)?.label ?? intake })}{" "}
@@ -337,7 +342,6 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
           title={selected ? (folded(selected) ? editsTitle(selected, t, tn) : changeTitle(selected, t, has)) : ""}
           titleHref={selected?.mail_item && selected.source ? viewHref(recordView("source", selected.source)) : undefined}
           onClose={choice.close}
-          fit={CHANGES_FIT}
           onRoom={setRoom}
           detail={
             selected && folded(selected) ? (
@@ -574,8 +578,6 @@ function useChangeActions(item: S["ChangeItem"], hooks: { onOpenGuide?: (step: s
   const stopped = item.state === "needs_you" || item.state === "failed";
   // A stopped item: Try again is the one action; reading it, skipping it and another account are in its menu (the words of Today's line).
   if (stopped && !gated && !allowing && !naming) {
-    const link = item.link;
-    if (link) menu.push({ id: "read", label: t("queue.refused.read"), run: () => void window.open(link, "_blank", "noopener,noreferrer") });
     menu.push({ id: "choose", label: t("changes.send_other"), run: hooks.startChoosing });
   }
   // What was done can be sent back whenever the person sees it is wrong; a change of their own is undone instead.
@@ -583,6 +585,11 @@ function useChangeActions(item: S["ChangeItem"], hooks: { onOpenGuide?: (step: s
   if (canSendBack) menu.push({ id: "sendback", label: t("changes.send_back"), run: hooks.startSendBack });
   if (stopped) menu.push({ id: "dismiss", label: t(gated || allowing || naming ? "changes.dismiss" : "queue.refused.skip"), run: dismiss });
   if (cs && live.length) menu.push({ id: "undoall", label: t("changes.undo_all"), run: () => setConfirmingUndoAll(true) });
+  // The message the change was read from: the copy kept here, and the message itself in the person's mail.
+  if (item.link) {
+    if (item.source) menu.push({ id: "message", label: t("setaside.open"), run: () => (window.location.hash = toHash(recordView("source", item.source ?? ""))) });
+    menu.push(...inYourMail(item.link, t));
+  }
   if (item.mail_item) {
     const mail = { id: item.mail_item, title };
     menu.push({ id: "aside-sales", label: t("setaside.menu_sales"), run: () => void moveToFolder(mail, "sales") });
@@ -601,6 +608,7 @@ function historyMenu(primary: { label: string; run: () => void } | null, menu: M
 function kindIcon(kind: NonNullable<S["ChangeItem"]["title"]>["kind"] | undefined): IconName | null {
   switch (kind) {
     case "email":
+    case "email_sent":
       return "inbox";
     case "calendar":
       return "calendar";
@@ -928,7 +936,7 @@ export function ChangeRow(props: {
   );
   const opened = (
     <>
-          {full && cs && cs.ops.length > 0 && account && <AssistantAccount summary={account} untrusted={cs.trust === "untrusted"} you={item.own === true} typed={["note", "question", "answer"].includes(item.title?.kind ?? "")} />}
+          {full && cs && cs.ops.length > 0 && account && <AssistantAccount summary={account} named={cs.named} words={cs.trust === "untrusted" ? (cs.words ?? "outside") : "own"} you={item.own === true} typed={["note", "question", "answer"].includes(item.title?.kind ?? "")} />}
           {/* The first line of why it stopped is on the row's own line under the title; the card's body holds only what follows it (the detail pane has no such line, so it holds the whole), so no sentence is said twice in one card. */}
           {item.waiting && item.state !== "review" && (props.pane ? item.waiting : restOf(item.waiting)) && <p data-waiting-reason="">{props.pane ? item.waiting : restOf(item.waiting)}</p>}
           {item.unread_parts?.map((part, n) => (
@@ -946,6 +954,7 @@ export function ChangeRow(props: {
             <p className="hint">{spentLine(item.spent_usd, item.range_usd, item.maybe_charged_usd)}</p>
           )}
           <StoppedRounds item={item} />
+          {props.pane && <MadeLinks made={(light?.made ?? []).filter(isWritten)} />}
           {details.pending && <Skeleton />}
           {details.failed && <p className="hint">{t("queue.detail.gone")}</p>}
           {full && cs && <Because cs={cs} />}
@@ -1005,16 +1014,17 @@ export function ChangeRow(props: {
 }
 
 /** The assistant's own sentence about a change: what it did and what it could not confirm, said as its words under its name,
- * and marked as from outside when the input was outside content. */
-function AssistantAccount(props: { summary: string; untrusted: boolean; you?: boolean; typed?: boolean }) {
+ * and marked with whose words the input held when they weren't the person's own. */
+function AssistantAccount(props: { summary: string; named?: S["SaidRecordView"][]; words: S["ChangesetView"]["words"]; you?: boolean; typed?: boolean }) {
   const { t } = useWords();
+  const mark = props.words === "outside" && props.typed ? t("source.beside_mail") : whoseWords(props.words, t);
   return (
     <div className="assistant-account" data-assistant-account="">
       <span className="what">
         {t(props.you ? "changes.account.you" : "changes.account.by")}
-        {props.untrusted && <span className="tag">{t(props.typed ? "source.beside_mail" : "source.outside")}</span>}
+        {mark && <span className="tag">{mark}</span>}
       </span>
-      <p>{props.summary}</p>
+      <p><SaidRecords text={props.summary} named={props.named} /></p>
     </div>
   );
 }
@@ -1062,9 +1072,42 @@ function firstLine(text: string | null): string {
   return (text ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
 }
 
-/** The drafts and files a change made, one link each, shown without opening the change's details. A draft opens on the
- * record it is for, where it waits for review; a file opens in the files list. */
+/** The drafts, files and drafted replies a change made, one link each, shown without opening the change's details. A draft opens
+ * on the record it is for, where it waits for review; a file opens in the files list; a reply has a button to the to-do it is on, a message to where it waits to go out. */
 function MadeLinks(props: { made: S["MadeView"][] }) {
+  const replies = props.made.filter(isWritten);
+  const others = props.made.filter((m) => !isWritten(m));
+  return (
+    <>
+      {replies.length > 0 && <Written made={replies} />}
+      {others.length > 0 && <Others made={others} />}
+    </>
+  );
+}
+
+/** Words drafted for the person to send: a reply, or a message to somebody. */
+const isWritten = (m: S["MadeView"]) => m.kind === "reply" || m.kind === "message";
+
+function Written(props: { made: S["MadeView"][] }) {
+  const { t } = useWords();
+  return (
+    <Actions>
+      {props.made.map((m) =>
+        m.kind === "message" ? (
+          <Button key={m.id} size="sm" onClick={() => showInOutgoing(m.id)} aria-label={t("changes.made.message_named", { label: m.label })}>
+            {t("changes.made.message")}
+          </Button>
+        ) : (
+          <ButtonLink key={m.id} size="sm" href={viewHref(recordView(m.record.kind, m.record.id))} aria-label={t("changes.made.reply_named", { label: m.label })}>
+            {t("changes.made.reply")}
+          </ButtonLink>
+        ),
+      )}
+    </Actions>
+  );
+}
+
+function Others(props: { made: S["MadeView"][] }) {
   const { t } = useWords();
   return (
     <ul className="made plain-list" aria-label={t("changes.made")}>
@@ -1111,12 +1154,20 @@ const DID: Record<string, string> = {
 const didGroup = (op: S["OpView"]): string | undefined => (op.op === "question.add" && op.meta.unsent ? `questions_${op.meta.unsent}` : DID[op.op]);
 const DID_ORDER = ["actions_added", "actions_closed", "questions", "questions_waits", "questions_never", "notes", "recorded", "people", "projects", "drafts"];
 
+/** The step that made the thing a reminder is for, when `op` only sets that thing's reminder and the same change made it: the two
+ * are then one thing said once, with its reminder. Null for any other step. */
+export function remindsAbout(op: S["OpView"], ops: S["OpView"][]): S["OpView"] | null {
+  if (op.op !== "record.set" || op.meta.field !== "remind_at" || !op.meta.value || !op.record) return null;
+  return ops.find((o) => o !== op && o.op !== "record.set" && o.record?.kind === op.record?.kind && o.record?.id === op.record?.id) ?? null;
+}
+
 /** What the changes did, said as what they were: "Added 3 to-dos, Filed 1 note". Ops of a kind with no words here are
  * counted as "did N things", so nothing is left out. */
 function didText(ops: S["OpView"][], t: T, tn: TN, own = false): string {
   const counts = new Map<string, number>();
   let other = 0;
   for (const op of ops) {
+    if (remindsAbout(op, ops)) continue;
     // A question that waits for the person's yes was never put to anyone.
     if (op.op === "question.add" && op.status === "held") continue;
     const group = didGroup(op);
@@ -1132,11 +1183,16 @@ function didText(ops: S["OpView"][], t: T, tn: TN, own = false): string {
 const NAMED_MOST = 4;
 
 /** A small change said by name: each thing by its kind and title ("Added to-do “Send the proof”"), and the one that waits for the
- * person by its title, so the line never hides which. Null when it has more than a few things, or one with no words of its own. */
+ * person by its title, so the line never hides which. A reminder is said once, after the thing it is for. Null when it has more than a few things, or one with no words of its own. */
 function namedText(ops: S["OpView"][], t: T, tn: TN): { did: string; held: string } | null {
-  if (ops.length === 0 || ops.length > NAMED_MOST || ops.some((o) => !DID[o.op] || !o.title.trim())) return null;
-  const did = ops.filter((o) => !opWaits(o)).map((o) => t(`changes.named.${didGroup(o)}`, { title: firstLine(o.title) }));
-  const held = ops.filter(opWaits);
+  const things = ops.filter((o) => !remindsAbout(o, ops));
+  if (things.length === 0 || things.length > NAMED_MOST || things.some((o) => !DID[o.op] || !o.title.trim())) return null;
+  const reminder = (o: S["OpView"]) => {
+    const set = ops.find((r) => remindsAbout(r, ops) === o);
+    return set ? t(opWaits(set) ? "changes.named.reminder_waits" : "changes.named.reminder", { when: monthDay(String(set.meta.value)) }) : "";
+  };
+  const did = things.filter((o) => !opWaits(o)).flatMap((o) => [t(`changes.named.${didGroup(o)}`, { title: firstLine(o.title) }), reminder(o)].filter(Boolean));
+  const held = things.filter(opWaits);
   return {
     did: did.join(t("changes.did_what.join")),
     held: held.length === 1 ? t("changes.named.held", { title: firstLine(held[0].title) }) : held.length > 1 ? tn("changes.held", held.length) : "",
@@ -1253,11 +1309,15 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
   // Each item the assistant made can be changed on its own, without sending the others back.
   const changeKind = op.record && CHANGEABLE.includes(op.record.kind as ChangeKind) ? (op.record.kind as ChangeKind) : null;
   const [undoOptionsOpen, setUndoOptionsOpen] = useState(false);
+  // A reminder for a thing the same change made is the reminder alone: the thing's own row, just before it, says what it is for.
+  const about = remindsAbout(op, cs.ops);
   const itemWords = shortTitle(op.title, op.meta.due);
   // A to-do's title is shown as it is stored, with only its dates in words: a code in it ("the Q-4 report") is the person's own.
   const aTodo = op.record?.kind === "action" || op.op.startsWith("action.");
   const labelOf = useFieldLabel();
   const beforeNow = beforeAndNow(op);
+  // The words a reminder rests on are the thing's own, which its row gives.
+  const evidence = about?.evidence && about.evidence.quote === op.evidence?.quote ? null : op.evidence;
   // Correct opens beside the item and the words it rests on, so the person reads what they are correcting as they write.
   const change = useChangeThis(
     { kind: changeKind ?? "action", id: op.record?.id ?? "" },
@@ -1299,7 +1359,7 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
   );
   const menu: MenuAction[] = [];
   // In a list of single steps the way back is on the row; what was learned has its own, and Undo stays in its menu.
-  const back = props.step && op.status === "applied" ? (props.step.back ?? { label: t("handled.step.undo"), named: t("handled.step.undo_named", { title: itemWords }), run: () => void undoStep() }) : null;
+  const back = props.step && op.status === "applied" ? (props.step.back ?? { label: t("handled.step.undo"), named: t("handled.step.undo_named", { title: about ? t("changes.named.reminder", { when: monthDay(String(op.meta.value)) }) : itemWords }), run: () => void undoStep() }) : null;
   if (op.status === "applied" && !(back && !props.step?.back)) menu.push({ id: "undo", label: t("op.undo_this"), run: () => void undoThis() });
   // Something newer settled it, so a yes could do nothing now.
   if (lapsed && op.lapsed !== "settled")
@@ -1316,7 +1376,7 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
   const factLine = useFactLine();
   const readable = useReadable();
   const { justMe } = useSides();
-  const meta = metaLine(op, t, labelOf);
+  const meta = about ? "" : metaLine(op, t, labelOf);
   return (
     <Item row ref={ref}>
       <div>
@@ -1326,14 +1386,14 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
           </div>
         )}
         <div className="what">
-          {opLabel(op, t, has, justMe)}
+          {about ? t(op.status === "held" ? "op.would.reminder.set" : "op.reminder.set") : opLabel(op, t, has, justMe)}
           {pill && (
             <Pill tone={pill} className="pill-gap">
               {lapsed ? t(op.lapsed === "no_answer" ? "queue.held.lapsed" : `queue.held.${op.lapsed}`) : t(`op.status.${pillKey}`)}
             </Pill>
           )}
         </div>
-        <div className="title">{op.op === "fact" ? readable(factLine(op.title, op.meta.said_by, op.meta.said_by_you)) : aTodo ? itemWords : readable(itemWords)}</div>
+        <div className="title">{about ? spoken(op.meta.value) : op.op === "fact" ? readable(factLine(op.title, op.meta.said_by, op.meta.said_by_you)) : aTodo ? itemWords : readable(itemWords)}</div>
         {heldWords && op.held && !history && (
           <div className="meta" data-effect="">
             {t("queue.held.yes", { effect: heldEffect(op.held, t, tn) })} {t("queue.held.stays")}
@@ -1410,9 +1470,9 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
         </div>
       )}
       {beforeNow && op.status !== "refused" && <BeforeNow before={beforeNow.before} now={beforeNow.now} />}
-      {op.evidence && (
+      {evidence && (
         <div className="because">
-          {t("op.because")} <q>{op.evidence.quote}</q>{" "}
+          {t("op.because")} <q>{evidence.quote}</q>{" "}
           {props.source && (
             <button type="button" aria-expanded={showSource} onClick={() => setShowSource(!showSource)}>
               {t(showSource ? "op.hide_source" : "op.show_source")}
@@ -1527,6 +1587,8 @@ export function opLabel(op: S["OpView"], t: T, has: (key: string) => boolean, al
   // An entry of what was learned that the person brought back into use says so; any other edit says what it changed on its row.
   if (op.op === "record.edit" && op.meta.edited?.includes("kept_at")) return t("changes.record_edit_used");
   if (op.op === "question.add" && op.meta.unsent && word === "op") return t("op.question.add.unsent");
+  // A look at who the person deals with that added nobody asks about whoever may be someone on file.
+  if (op.op === "person.offer" && word === "op" && !op.record) return t("changed.person_offer.asked");
   return t(`${word}.${op.op}`);
 }
 

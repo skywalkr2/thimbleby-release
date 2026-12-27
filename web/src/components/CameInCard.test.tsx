@@ -14,7 +14,7 @@ afterEach(cleanup);
 const RETRY = "2026-12-01T19:29:17+00:00";
 const GOOD = "2026-12-01T18:10:00+00:00";
 
-const base = { items: [], total: 0, mailboxes: [], left_out: 0, set_aside: 0, new_items: 0, changed_items: 0, removed_items: 0, older_found: 0, sources_read: 0, sources_failed: 0, sources_offline: 0, sources_throttled: 0, sources_busy: 0, problems: [] };
+const base = { items: [], total: 0, mailboxes: [], left_out: 0, set_aside: 0, quiet: 0, new_items: 0, changed_items: 0, removed_items: 0, older_found: 0, sources_read: 0, sources_failed: 0, sources_offline: 0, sources_throttled: 0, sources_busy: 0, problems: [] };
 const kept = { at: GOOD, new: 0, changed: 0, removed: 0, older_found: 0, read: 0, failed: 0, offline: 0, throttled: 0, busy: 0, problems: [] };
 
 function Toast(props: { result: S["InboxCheckView"] }) {
@@ -99,4 +99,12 @@ test("an offline or failed source with no retry time says when it was last read,
   expect(text).not.toMatch(/nothing new/i);
   expect(text).toContain(wallWhen(GOOD));
   expect(text).toContain("the service refused the sign-in");
+});
+
+test("a mailbox the others have left behind is named with when it was last read, beside what the latest reading found (S-2789)", () => {
+  const problems = [{ kind: "behind", source: "Second inbox", why: null, until: null, last_read: RETRY }];
+  renderApp(<LastCheckLine check={{ ...kept, read: 1, problems } as S["LastCheckView"]} stillReading={false} />);
+  const line = document.querySelector("[data-last-check]");
+  expect(line).toHaveTextContent(/Nothing new\. Second inbox hasn't been read as lately\. Last read /);
+  expect(line).toHaveTextContent(wallWhen(RETRY));
 });

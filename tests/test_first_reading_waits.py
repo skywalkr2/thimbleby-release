@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from api.app import create_app
 from engine import person_look, setup
 from engine.storage import WriteContext
+from engine.today import zone
 from engine.watch import _record, refresh
 from tests.test_first_sign_in import NOW, TOKEN, make
 from tests.test_setup_reginald import _found
@@ -279,7 +280,7 @@ def _spent(store, usd):
 
 def test_first_reading_says_which_spending_limit_holds_its_work_and_when_it_lifts(env):
     """H5-39: queued work the day's limit has no room for never sits on "sorting" without a word: the step is held by
-    the limit, with the moment it lifts (the next UTC midnight; the next month's first day for the month's limit)."""
+    the limit, with the moment it lifts (the person's next midnight; the next month's first day for the month's)."""
     ws, cfg, store = env
     refresh(ws, store, cfg, "m", NOW)
     refresh(ws, store, cfg, "m2", NOW)
@@ -290,7 +291,8 @@ def test_first_reading_says_which_spending_limit_holds_its_work_and_when_it_lift
     _spent(store, 1.995)  # not used up, but less than the least waiting request is estimated to cost
     held = setup.reading(ws, cfg, store, _found(ws, cfg, store), NOW)
     assert (held.state, held.stage, held.limit) == ("working", "limit", "day")
-    midnight = datetime(NOW.year, NOW.month, NOW.day, tzinfo=UTC) + timedelta(days=1)
+    here = zone(cfg)
+    midnight = datetime.combine(NOW.astimezone(here).date() + timedelta(days=1), datetime.min.time(), here)
     assert datetime.fromisoformat(held.limit_until) == midnight
     _spent(store, 1.0)  # used up
     assert setup.reading(ws, cfg, store, _found(ws, cfg, store), NOW).stage == "limit"
@@ -305,7 +307,7 @@ def test_first_reading_says_which_spending_limit_holds_its_work_and_when_it_lift
                 tx.update("request", r.id, {"state": "done"}, _ENGINE, read_version=r.version)
     month = setup.reading(ws, cfg, store, _found(ws, cfg, store), NOW)
     assert (month.stage, month.limit) == ("limit", "month")
-    nxt = datetime.fromisoformat(month.limit_until)
+    nxt = datetime.fromisoformat(month.limit_until).astimezone(here)
     assert (nxt.day, nxt.hour) == (1, 0) and (nxt.year, nxt.month) > (NOW.year, NOW.month)
 
 

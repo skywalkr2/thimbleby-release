@@ -1,11 +1,11 @@
-"""What the assistant has cost so far, from the recorded runs: today's and this month's total (UTC) and whether either
-is near its limit. The totals are the spending boundary's own (`engine/ai/spending.py`): the recorded runs plus what
-the calls still running hold, so a status view shows what the limits count."""
+"""What the assistant has cost so far, from the recorded runs: today's and this month's total, in the person's own days,
+and whether either is near its limit. The totals are the spending boundary's own (`engine/ai/spending.py`): the recorded
+runs plus what the calls still running hold, so a status view shows what the limits count."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from engine.ai import spending
 from engine.config import Config
@@ -29,7 +29,7 @@ class Spend:
     #: One of normal, approaching, reached, exceeded.
     day_state: str = "normal"
     month_state: str = "normal"
-    #: When each budget starts over (UTC instants; the screen shows them in local time).
+    #: When each budget starts over (the person's next midnight and first of the month, as UTC times).
     day_resets_at: str = ""
     month_resets_at: str = ""
 
@@ -50,9 +50,10 @@ def budget_state(total: float, limit: float, warn_at: float) -> str:
 
 def spend(store: Store, cfg: Config, now: datetime | None = None) -> Spend:
     now = now or datetime.now(UTC)
-    day, month = spending.totals(store, now)
-    maybe_day, maybe_month = spending.may_have_been_charged(store, now)
-    equivalent_day, equivalent_month = spending.equivalent(store, now)
+    day, month = spending.totals(store, cfg, now)
+    maybe_day, maybe_month = spending.may_have_been_charged(store, cfg, now)
+    equivalent_day, equivalent_month = spending.equivalent(store, cfg, now)
+    span = spending.period(cfg, now)
     budgets = cfg.ai.budgets
     return Spend(
         today_usd=day,
@@ -67,10 +68,6 @@ def spend(store: Store, cfg: Config, now: datetime | None = None) -> Spend:
         equivalent_month_usd=equivalent_month,
         day_state=budget_state(day, budgets.per_day_usd, budgets.warn_at),
         month_state=budget_state(month, budgets.per_month_usd, budgets.warn_at),
-        day_resets_at=(now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat(),
-        month_resets_at=(
-            now.replace(year=now.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
-            if now.month == 12
-            else now.replace(month=now.month + 1, day=1, hour=0, minute=0, second=0, microsecond=0)
-        ).isoformat(),
+        day_resets_at=span.next_day.isoformat(),
+        month_resets_at=span.next_month.isoformat(),
     )

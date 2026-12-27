@@ -5,6 +5,7 @@ theirs to send."""
 from __future__ import annotations
 
 import os
+from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -31,6 +32,7 @@ from api.schemas import (
     ReadVersion,
     RecordRef,
     ReportView,
+    SaidRecordView,
     ScopedOriginalView,
     ScopedStayingOutView,
     ScopedStepView,
@@ -49,6 +51,7 @@ from engine import (
     conversation_sources,
     dispatcher,
     pointed_parts,
+    said_records,
     sides,
     submit_disclosure,
 )
@@ -198,6 +201,20 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         ]
         return found
 
+    def _cite_view(cite: dict[str, Any]) -> CiteView:
+        """The words an answer rests on with where they stand: a saved input opens at them, another record by its title.
+        A record that is gone since leaves no place to name."""
+        at = cite.get("record") or {}
+        if at.get("kind") == "source":
+            return CiteView(quote=cite["quote"], source=at["id"])
+        named = said_records.one(store, cfg, at["kind"], at["id"]) if at else None
+        return CiteView(
+            quote=cite["quote"],
+            source=cite.get("source"),
+            record=SaidRecordView(**asdict(named)) if named is not None else None,
+            place=cite.get("place"),
+        )
+
     def view_of(q: Any, *, follow: bool = True) -> AskView:
         from api.routes import _op_view
 
@@ -211,7 +228,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         if answers:
             found = answers[-1].data
             answer = AnswerView(
-                text=found["text"], cites=[CiteView(**c) for c in found.get("cites", [])], asks=found.get("asks")
+                text=found["text"], cites=[_cite_view(c) for c in found.get("cites", [])], asks=found.get("asks")
             )
         standing = answer_feedback.standing(view, answers[-1].id) if answers else None
         verdict = (

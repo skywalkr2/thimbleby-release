@@ -1,3 +1,4 @@
+import { PANE_QUERY } from "../lib/widths";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -102,7 +103,7 @@ test("the arrow keys never move the calendar while the cursor is on another cont
 
 test("an entry's page: its own page for the app's entries and kept ones, a read-only page for a connected event the app keeps none for", async () => {
   const user = userEvent.setup();
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: /min-width: 1024px/.test(query), addEventListener: () => undefined, removeEventListener: () => undefined }));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PANE_QUERY, addEventListener: () => undefined, removeEventListener: () => undefined }));
   fakeApi(
     scheduleRoutes((date) => (date === TODAY ? { timed: [...(WEEK(date).timed ?? []), entry({ title: "Linked", link: `${WEB}meet.example.com/room/42`, begins: `${date}T16:00:00+00:00` })] } : {})),
   );

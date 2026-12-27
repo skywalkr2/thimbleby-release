@@ -122,14 +122,15 @@ jobs:
         run: npm --prefix web test
       - run: npm --prefix web run build
         if: matrix.part == 1
-      - name: Copying in WebKit, the engine of the Mac app's window
+      - name: Copying, every main screen and its rows in WebKit, the engine of the Mac app's window
         if: matrix.part == 1
         env:
           # A hosted runner starts with less free space than a long run asks for on a person's computer.
           GATE_MIN_FREE_GB: "2"
         run: |
-          npx --prefix web playwright install webkit
-          npm --prefix web run e2e -- --project copy-webkit
+          npx --prefix web playwright install webkit chromium
+          npm --prefix web run e2e -- --project copy-webkit --project mac-screens --project mac-screens-chromium
+          npm --prefix web run walk:mac
 
   # What a tester on Windows runs: the Python suite, where text read or written without its encoding, a path with a
   # backslash, or a file still open when it is moved fails as it would on a person's computer.
@@ -196,9 +197,9 @@ jobs:
           # A hosted runner starts with less free space than a long run asks for on a person's computer.
           GATE_MIN_FREE_GB: "2"
           PART: ${{ matrix.part }}
-        # The copy checks in WebKit run on the Mac, whose app window is WebKit.
+        # The checks that open WebKit run on the Mac, whose app window is WebKit.
         run: |
-          files=$(cd web && ls e2e/*.spec.ts | grep -v copy-webkit | awk -v part="$PART" 'NR % 6 == part - 1')
+          files=$(cd web && ls e2e/*.spec.ts | grep -vE 'copy-webkit|e2e/mac-' | awk -v part="$PART" 'NR % 6 == part - 1')
           npm --prefix web run e2e -- $files
       - name: Keep the evidence of a failed browser test
         if: failure()

@@ -631,7 +631,7 @@ test("with nothing on any tab, By person, By project, To send, Later and Waiting
   fakeApi({ "GET followups": () => [], "GET people": () => [], "GET acts": () => [] });
   const empty = renderApp(<FollowUps />);
   // One line says what a follow-up is for and where to go: the people, whom a follow-up is for.
-  expect(await screen.findByText("A follow-up starts when you hand in a message or add a to-do for someone. It shows here until they answer.")).toBeInTheDocument();
+  expect(await screen.findByText("A follow-up starts when you ask someone for something in mail you send, hand in a message or add a to-do for someone. It shows here until they answer.")).toBeInTheDocument();
   // The button starts it: Hand in opens, from this page, with no trip to another screen.
   const opened = vi.fn();
   window.addEventListener("open-hand-in", opened);

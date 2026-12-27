@@ -89,19 +89,21 @@ def drew_on(
 ) -> list[Drew]:
     """Each saved input the conversation drew on, with its origin and side."""
     from engine import provenance
+    from engine.origin import whose_words
 
     view = store.read()
     listed = []
     for source_id in source_ids(view, kind, record_id, thread=thread):
         source = view.get("source", source_id)
         placed = provenance.sides_of_source(view, cfg, source_id)
+        head = _head(ws, source)
         listed.append(
             Drew(
                 source=source_id,
                 title=str(source.data.get("title") or source_id),
-                origin=origin_of(source, _head(ws, source)),
+                origin=origin_of(source, head),
                 side=next(iter(placed)) if placed and len(placed) == 1 else None,
-                outside=source.data.get("trust") != "trusted",
+                outside=whose_words(source.data, head) == "outside",
             )
         )
     return listed

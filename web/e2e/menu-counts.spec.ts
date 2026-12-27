@@ -26,15 +26,15 @@ for (const text of ["11", "100", "999+"]) {
     const total = text.endsWith("+") ? Number(text.slice(0, -1)) + 1 : Number(text);
     await classicScrollBars(page);
     const waiting = { total, sides: [] };
-    await page.route("**/api/waiting*", (route) => route.fulfill({ json: { changed: waiting, handled: { total: 0, sides: [] }, followups: waiting, open: waiting } }));
+    await page.route("**/api/waiting*", (route) => route.fulfill({ json: { changed: waiting, handled: { total: 0, sides: [] }, followups: waiting, open: waiting, people: waiting } }));
     // The menu of a person with stages and two add-ons, which is taller than this window.
     const panel = { tab: "work", kind: "demo/order", view: "table", columns: ["title"], primary_action: null, row_actions: [] };
     await page.route("**/api/panels", (route) => route.fulfill({ json: [{ ...panel, name: "demo/orders", title: "Orders" }, { ...panel, name: "demo/visits", title: "Visits" }] }));
     await page.setViewportSize({ width: 1024, height: 768 });
     await openScreen(page, "schedule");
     await expect(menu(page).getByRole("link", { name: "Visits" })).toHaveCount(1);
-    const counted = menu(page).locator("a[data-view='work/changed'], a[data-view='work/followups'], a[data-view='work/open']");
-    await expect(counted.locator("[data-nav-count]")).toHaveCount(3);
+    const counted = menu(page).locator("a[data-view='work/changed'], a[data-view='work/followups'], a[data-view='work/open'], a[data-view='records/people']");
+    await expect(counted.locator("[data-nav-count]")).toHaveCount(4);
     for (const spacing of ["", "0.08em"]) {
       await menu(page).evaluate((nav, s) => nav.querySelectorAll<HTMLElement>("*").forEach((e) => (e.style.letterSpacing = s)), spacing);
       const found = await menu(page).evaluate((nav) => {

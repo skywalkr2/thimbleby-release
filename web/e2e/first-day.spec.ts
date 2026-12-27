@@ -161,7 +161,7 @@ test.describe("the first day, read as a person reads it", () => {
   // F6: tabs over nothing are not drawn, and neither is the message style; the page is one line and where to go.
   test("Follow-ups with nothing to follow up draws no tabs and no message style, and says where follow-ups come from", async ({ page }) => {
     await openScreen(page, "work/followups", "Follow-ups");
-    await expect(page.getByText("A follow-up starts when you hand in a message or add a to-do for someone. It shows here until they answer.")).toBeVisible();
+    await expect(page.getByText("A follow-up starts when you ask someone for something in mail you send, hand in a message or add a to-do for someone. It shows here until they answer.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Hand something in" }).first()).toBeVisible();
     for (const name of ["By person", "By project", "To send", "Put off", "Waiting on them", "Change the wording style"]) await expect(page.getByRole("button", { name })).toHaveCount(0);
     await expect(page.locator("summary", { hasText: "How your messages start and end" })).toHaveCount(0);

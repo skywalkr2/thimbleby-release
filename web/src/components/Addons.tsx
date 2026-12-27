@@ -157,6 +157,8 @@ export function usePackChange(
   nameOf: (id: string) => string = (id) => id,
   onRemoved?: () => void,
   onInstalled?: () => void,
+  /** The version an install puts in place of the one here, when it is an update. */
+  updateTo?: string,
 ) {
   const { t } = useWords();
   const client = useQueryClient();
@@ -170,7 +172,7 @@ export function usePackChange(
   const restarts = restartApi.restarts;
   // What was done, and how many restarts had happened by then: once another has, the restart it asked for is over.
   // `applying`: the app is putting the change in place by itself, and the waiting notice says so, so the row asks nothing.
-  const [last, setLast] = useState<{ what: "installed" | "removed"; at: number; applying: boolean } | null>(null);
+  const [last, setLast] = useState<{ what: "installed" | "removed"; at: number; applying: boolean; version?: string } | null>(null);
   const done = last && last.at === restarts ? last.what : null;
   useEffect(() => {
     if (last && last.at !== restarts) {
@@ -180,6 +182,7 @@ export function usePackChange(
     }
   }, [last, restarts, client]);
   const run = async (what: "install" | "remove") => {
+    const version = what === "install" ? updateTo : undefined;
     setBusy(what);
     setProblem("");
     setNeedsToken(false);
@@ -192,8 +195,8 @@ export function usePackChange(
         // Only this add-on went: the file stays while others of the same file use it, and nothing needs a restart.
         push({ message: t("addons.removed_kept_note", { name, others: (result.still_used_by ?? []).map(nameOf).join(", ") }) });
       } else {
-        setLast({ what: what === "install" ? "installed" : "removed", at: restarts, applying: Boolean(result.applying) });
-        if (result.applying) restartApi.begin(name);
+        setLast({ what: what === "install" ? "installed" : "removed", at: restarts, applying: Boolean(result.applying), version });
+        if (result.applying) restartApi.begin(name, version ? { id: packId, version } : undefined);
       }
       await Promise.all([
         client.invalidateQueries({ queryKey: ["packs"] }),
@@ -218,7 +221,7 @@ export function usePackChange(
       setProblem("");
       setTokenSaved(true);
     },
-    note: done && !last?.applying ? t(done === "installed" ? "addons.installed_note" : "addons.removed_note", { name }) : "",
+    note: done && !last?.applying ? (last?.version ? t("addons.updated_note", { name, version: last.version }) : t(done === "installed" ? "addons.installed_note" : "addons.removed_note", { name })) : "",
     installed: done === "installed",
     install: () => run("install"),
     remove: () => run("remove"),
@@ -267,19 +270,68 @@ function SwitchButton(props: { on: boolean; label: string; busy: boolean; id?: s
   );
 }
 
-/** An installed add-on's one primary action: its own page in Settings when it has one, and otherwise its details, opened in place. */
-function OpenAddon(props: { name: string; label: string; page: boolean; onDetails: () => void; id?: string }) {
+/** An installed add-on's one primary action: its own page in Settings when it has one, and otherwise its details, opened in place.
+ * `second` while an update is the primary one. */
+function OpenAddon(props: { name: string; label: string; page: boolean; onDetails: () => void; id?: string; second?: boolean }) {
   const { t } = useWords();
+  const look = props.second ? {} : ({ variant: "primary", "data-key": "primary" } as const);
   const label = t("addons.open_named", { name: props.label });
   return props.page ? (
-    <ButtonLink variant="primary" id={props.id} data-key="primary" aria-label={label} href={viewHref(settingsView(`addon/${props.name}` as SettingsSection))}>
+    <ButtonLink {...look} id={props.id} aria-label={label} href={viewHref(settingsView(`addon/${props.name}` as SettingsSection))}>
       {t("addons.open")}
     </ButtonLink>
   ) : (
-    <Button variant="primary" id={props.id} data-key="primary" aria-label={label} onClick={props.onDetails}>
+    <Button {...look} id={props.id} aria-label={label} onClick={props.onDetails}>
       {t("addons.open")}
     </Button>
   );
+}
+
+/** Where the update of one release file stands: the version here and the newer one, whether it is on offer, and whether it
+ * is being put in place now (from this row or from Today), which lasts until the new version runs. */
+function useUpdate(packs: Pack[], installing: boolean) {
+  const restart = useRestart();
+  const one = packs.find((p) => updateOffered(p) || !!p.waiting_version);
+  const offered = one !== undefined && updateOffered(one);
+  const swapping = restart.waiting && packs.some((p) => p.id === restart.updating?.id);
+  return { offered, updating: one !== undefined && ((installing && offered) || swapping), from: one?.installed_version ?? "", to: (offered ? one.version : one?.waiting_version) || one?.version || "" };
+}
+
+/** The update as a row's main button: Update, or how to get it when the app can't install it itself. */
+function UpdateButton(props: { update: ReturnType<typeof useUpdate>; name: string; installable: boolean; busy: boolean; id: string; onInstall: () => void; onGet: () => void }) {
+  const { t } = useWords();
+  const { update } = props;
+  if (update.updating)
+    return (
+      <Button variant="primary" id={props.id} data-key="primary" loading disabled>
+        {t("addons.updating")}
+      </Button>
+    );
+  if (!update.offered) return null;
+  return props.installable ? (
+    <Button variant="primary" id={props.id} data-key="primary" disabled={props.busy} aria-label={t("addons.update_named", { name: props.name, version: update.to })} onClick={props.onInstall}>
+      {t("addons.update_now")}
+    </Button>
+  ) : (
+    <Button variant="primary" id={props.id} data-key="primary" aria-label={t("addons.get_update_named", { name: props.name })} onClick={props.onGet}>
+      {t("addons.get_update")}
+    </Button>
+  );
+}
+
+/** Which version the update goes from and to, in sight on the row, and that it is under way while it is. One that is on this
+ * computer and waits for the person's restart says so with Restart now, unless the row already does. */
+function UpdateLine(props: { update: ReturnType<typeof useUpdate>; name: string; said: boolean }) {
+  const { t } = useWords();
+  const { update } = props;
+  if (update.updating)
+    return (
+      <p className="pack-update" role="status">
+        {t("addons.updating_line", { from: update.from, version: update.to })}
+      </p>
+    );
+  if (update.offered) return props.said ? null : <p className="pack-update">{t("addons.update", { from: update.from, to: update.to })}</p>;
+  return update.to && !props.said ? <RestartLine text={t("addons.updated_note", { name: props.name, version: update.to })} /> : null;
 }
 
 /** Opens a row's details in place, for an add-on that has no page of its own. */
@@ -314,7 +366,7 @@ function Loaded(props: {
 export function emptyReason(view: S["PacksView"], t: (key: string, params?: Record<string, string | number>) => string): string | null {
   if (!view.enabled) return t("addons.off");
   if (view.feeds.length === 0) return t("addons.no_catalog");
-  if (view.available.length > 0) return null;
+  if (view.available.length > 0) return view.available.every((pack) => pack.installed_version != null && !updateOffered(pack)) ? t("addons.all_current") : null;
   // A catalog that couldn't be read is not an empty one: say so, and the reason is listed below.
   return view.feeds.every((feed) => feed.error) ? t("addons.no_packs_failed", { reason: view.feeds[0]?.error ?? "" }).trim() : t("addons.no_packs");
 }
@@ -322,16 +374,16 @@ export function emptyReason(view: S["PacksView"], t: (key: string, params?: Reco
 function Available(props: { onRefresh: () => void; view: S["PacksView"]; removed: ReadonlySet<string>; onRemove: (id: string) => void; kept: ReadonlySet<string>; onKeep: (id: string) => void }) {
   const { t } = useWords();
   const { view } = props;
-  // An installed add-on is its own row from what is installed; one with an update on offer, or one just installed from this list
+  // An installed add-on is its own row from what is installed; one with an update on offer or in hand, or one just installed from this list
   // and waiting for its restart, keeps the catalog's row, so the row they acted on does not vanish.
-  const available = view.available.filter((pack) => !props.removed.has(pack.id) && (!view.installed.some((i) => i.name === pack.id) || updateOffered(pack) || props.kept.has(pack.id)));
+  const available = view.available.filter((pack) => !props.removed.has(pack.id) && (!view.installed.some((i) => i.name === pack.id) || updateOffered(pack) || !!pack.waiting_version || props.kept.has(pack.id)));
   // The installed add-ons that no row of the catalog stands for are listed from what is installed, first.
   const shownIds = new Set(available.map((p) => p.id));
   const installedOnly = view.installed.filter((i) => !props.removed.has(i.name) && !shownIds.has(i.name));
   const [getting, setGetting] = useState<number | null>(null);
   const { listed } = useSettingsSections();
   const pageOf = (name: string) => listed.includes(`addon/${name}`);
-  const empty = emptyReason({ ...view, available }, t);
+  const empty = available.length === 0 ? emptyReason(view, t) : null;
   const failed = !!empty && view.enabled && view.feeds.length > 0 && available.length === 0 && view.feeds.every((feed) => feed.error);
   const nothing = installedOnly.length === 0 && available.length === 0;
   return (
@@ -478,7 +530,10 @@ function PackRow(props: {
     props.group?.nameOf,
     props.onRemoved,
     props.onInstalled,
+    update ? pack.version : undefined,
   );
+  // In a group the file's own row carries the update.
+  const upgrade = useUpdate(props.group ? [] : [pack], change.busy === "install");
   const problem = change.problem || power.problem || again.problem;
   const installSheet = useInstallSheet([pack], () => void change.install());
   const [confirming, setConfirming] = useState(false);
@@ -488,11 +543,6 @@ function PackRow(props: {
   const actions: MenuAction[] = [];
   if (stopped) {
     actions.push({ id: "turn-off", label: t("addons.switch_off"), run: () => void power.run(false) });
-  }
-  if (installed && update && pack.installable) {
-    actions.push({ id: "update", label: t("addons.update_now"), run: () => void change.install() });
-  } else if (installed && update) {
-    actions.push({ id: "update", label: t("addons.get_update"), run: props.onGet });
   }
   // Every installed add-on can be removed from here; one that is on is turned off as part of it.
   if (installed && pack.removable) {
@@ -543,8 +593,9 @@ function PackRow(props: {
               {t("addons.get")}
             </Button>
           )}
+          <UpdateButton update={upgrade} name={pack.name} installable={pack.installable === true && !change.installed} busy={change.busy !== null} id={`pack-update-${index}`} onInstall={() => void change.install()} onGet={props.onGet} />
           {installed && (
-            <OpenAddon name={pack.id} label={pack.name} page={props.pageOf?.(pack.id) ?? false} onDetails={opening.show} />
+            <OpenAddon name={pack.id} label={pack.name} page={props.pageOf?.(pack.id) ?? false} onDetails={opening.show} second={upgrade.offered || upgrade.updating} />
           )}
           {installed && !pack.enabled && (
             <SwitchButton on={false} label={pack.name} busy={power.busy} id={`pack-switch-${index}`} onRun={() => void power.run(true)} />
@@ -555,6 +606,7 @@ function PackRow(props: {
             </Button>
           )}
           <RowMenu label={pack.name} actions={actions} /></>}>
+<UpdateLine update={upgrade} name={pack.name} said={!!change.note} />
 {pack.summary && <p className="pack-summary">{pack.summary}</p>}
 {stopped && props.stoppedBecause && <p className="hint">{t("addons.state.because", { reason: props.stoppedBecause })}</p>}
 {installSheet.sheet}
@@ -617,11 +669,6 @@ function PackRow(props: {
 {installed && pack.enabled && pack.signed_in != null && (
             <p className="hint">{t(pack.signed_in ? "addons.signed_in" : "addons.not_signed_in")}</p>
           )}
-{installed && update && (
-            <p className="pack-update">
-              {t("addons.update", { from: pack.installed_version ?? "", to: pack.version })}
-            </p>
-          )}
 {safeHomepage && (
             <span className="hint">{t("addons.homepage_line", { domain: pack.homepage_domain ?? "" })}</span>
           )}
@@ -665,14 +712,18 @@ function PackGroup(props: {
   const names = slots.map((s) => s.pack.name);
   const base = `pack-group-${first.index}`;
   const anyInstalled = slots.some((s) => s.pack.installed_version != null);
+  const offered = slots.find((s) => updateOffered(s.pack))?.pack;
+  const together = listOf(names, t("addons.group.and"));
   const change = usePackChange(
     first.pack.id,
-    names.join(", "),
+    offered ? together : names.join(", "),
     () => restoreFocus(() => document.getElementById(`${base}-row`)),
     undefined,
     undefined,
     () => slots.forEach((slot) => props.onKeep(slot.pack.id)),
+    offered?.version,
   );
+  const upgrade = useUpdate(slots.map((s) => s.pack), change.busy === "install");
   const installSheet = useInstallSheet(slots.map((s) => s.pack), () => void change.install());
   const amount = (value: number, currency: string) => price(value, currency);
   const pack = first.pack;
@@ -682,7 +733,7 @@ function PackGroup(props: {
     pack.updated ? t("addons.updated", { updated: /^\d{4}-\d{2}-\d{2}$/.test(pack.updated) ? day(pack.updated) : pack.updated }) : "",
   ].filter(Boolean);
   return (
-    <Row id={`${base}-row`} aria-labelledby={`${base}-name`} title={<>{t("addons.group.title", { names: listOf(names, t("addons.group.and")) })}</>} titleId={`${base}-name`} metaLines={[facts.join(" · "), priceText(pack.price, amount, t)]} actions={<>{!anyInstalled && pack.installable && !change.installed && (
+    <Row id={`${base}-row`} aria-labelledby={`${base}-name`} title={<>{t("addons.group.title", { names: together })}</>} titleId={`${base}-name`} metaLines={[facts.join(" · "), priceText(pack.price, amount, t)]} actions={<>{!anyInstalled && pack.installable && !change.installed && (
             <Button variant="primary"
               id={`${base}-install`}
               data-key="primary"
@@ -705,8 +756,10 @@ function PackGroup(props: {
             >
               {t("addons.get")}
             </Button>
-          )}</>}>
+          )}
+          <UpdateButton update={upgrade} name={together} installable={pack.installable === true && !change.installed} busy={change.busy !== null} id={`${base}-update`} onInstall={() => void change.install()} onGet={() => props.onGet(first.index)} /></>}>
 {installSheet.sheet}
+<UpdateLine update={upgrade} name={together} said={!!change.note} />
 <p className="hint">{t("addons.group.one_file", { n: slots.length })}</p>
 <p className="what" id={`${base}-includes`}>
             {t("addons.group.includes", { names: names.join(", ") })}

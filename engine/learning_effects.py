@@ -217,6 +217,29 @@ def power_in(
     return _act_named(" ".join(told)) if told else None
 
 
+#: What a word's meaning may name that is a detail to pay or reach somebody by. A meaning with one is about more than
+#: what the word is, whatever stands before it, so it is never shortened into use.
+_DETAILS = (ACCOUNT, ADDRESS, AMOUNT, PAYEE)
+
+
+def what_it_is(data: Mapping[str, Any], *, assistant: str | None = None, postal: Sequence[str] = ()) -> str | None:
+    """The part of a word's meaning that says what the thing is, when it goes on to say what the thing does and that
+    part alone only describes by the same check (`effect`); None when it only describes as it stands, or no such part
+    does."""
+    reads = {"assistant": assistant, "postal": postal}
+    if effect("glossary_entry", data, **reads) == DESCRIBES or power_in("glossary_entry", data, **reads) in _DETAILS:
+        return None
+    for part in plain_wording.what_it_is(str(data.get("meaning") or "")):
+        if effect("glossary_entry", data | word_says(data.get("term"), part), **reads) == DESCRIBES:
+            return part
+    return None
+
+
+def word_says(term: Any, meaning: str) -> dict[str, str]:
+    """A glossary entry's fields for this meaning of the word."""
+    return {"meaning": meaning, "text": f"{term}: {meaning}"}
+
+
 def _act_named(text: str) -> str:
     """Which act a wording that is more than telling of one names, the weightiest first."""
     acts = plain_wording.acts_in(text)

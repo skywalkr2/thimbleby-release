@@ -13,3 +13,17 @@
 .rule > p { grid-column: 1 / -1; margin: 0; }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--space-2) var(--space-3); min-width: 0; }
 .field { margin: 0; align-content: start; }
+/* One line a kind of work: its name, the account that does it, and what was measured, folded. A narrow part stacks the three. */
+.kinds { width: 100%; border-collapse: collapse; }
+.kinds th, .kinds td { padding: var(--space-1) var(--space-3) var(--space-1) 0; border-bottom: 1px solid var(--border); text-align: start; vertical-align: middle; min-width: 0; overflow-wrap: anywhere; }
+.kinds thead th { color: var(--text-muted); font-size: var(--text-sm); font-weight: var(--weight-regular); }
+.kinds tbody th { font-size: var(--text-sm); font-weight: var(--weight-regular); }
+.kinds tbody th > :global(.setting-changed) { margin-inline-start: var(--space-2); }
+.kinds td > p { margin: var(--space-1) 0 0; }
+.kinds .measured { margin: 0; }
+@media (max-width: 800px) {
+  .kinds, .kinds tbody, .kinds tr, .kinds tbody th, .kinds td { display: block; width: 100%; }
+  .kinds thead { position: absolute; left: -9999px; }
+  .kinds tr { padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+  .kinds tbody th, .kinds td { border: 0; padding: 0 0 var(--space-1); }
+}

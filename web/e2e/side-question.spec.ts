@@ -62,3 +62,31 @@ test("a question on one side's to-do sends and answers nothing of the other side
     await expect(conversation.getByText(other), `answered: "${other}"`).toHaveCount(0);
   }
 });
+
+test("a question in Ask about no one thing is answered from what was read before, and says so before it is sent (S-2814)", async ({ page }, info) => {
+  const job = await sideNamed(page, "Quarry Lane Doors", "job");
+  const stamp = Date.now() % 100_000;
+  const letter = `The west store sells its last varnish in June ${stamp}.`;
+  const finished = `Order the varnish for the gate ${stamp}`;
+  const done = await todo(page, finished, job.id);
+  const closed = await page.request.post(`api/actions/${done}/status`, { headers: AUTH, data: { status: "done" } });
+  expect(closed.ok(), await closed.text()).toBe(true);
+  const handed = await page.request.post("api/handin", { headers: AUTH, data: { pasted: letter, project: job.id } });
+  expect(handed.ok(), await handed.text()).toBe(true);
+
+  await openScreen(page);
+  await page.getByRole("banner").getByRole("searchbox").click();
+  await page.getByRole("list", { name: "Results" }).getByRole("button", { name: /^Ask / }).click();
+  const ask = page.getByRole("dialog", { name: /^Ask / }).or(page.getByRole("complementary", { name: /^Ask / }));
+  await expect(ask).toBeVisible(LOADED);
+  await ask.getByLabel("Your question").fill("What varnish do we have?");
+  await ask.getByText("What is sent", { exact: true }).click();
+  await expect(ask.getByText(/^Up to \d+ older items from your work may be added\.$/)).toBeVisible(LOADED);
+  await page.screenshot({ path: info.outputPath("ask-says-what-is-sent.png") });
+  await ask.getByRole("button", { name: "Ask", exact: true }).click();
+  // The finished to-do is on no open list, so only the search can have brought it; the letter goes too, marked as from outside.
+  await expect(ask.getByText(finished).first()).toBeVisible(LOADED);
+  await page.screenshot({ path: info.outputPath("ask-answered.png") });
+  const { sent } = (await (await page.request.get("__e2e/sent-to-ai")).json()) as { sent: string[] };
+  expect(sent.at(-1)).toMatch(new RegExp(`<untrusted source="[^"]+">[^\\n]*${letter.replaceAll(".", "\\.")}</untrusted>`));
+});

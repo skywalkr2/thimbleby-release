@@ -22,7 +22,7 @@ from engine.written_dates import day_words
 #: The day and all that says where it came from: taken together, never apart.
 DAY = ("due", "due_words", "due_check", "due_event", "due_by_person", "proposed_event")
 #: The reply it owes: taken together.
-REPLY = ("reply_owed", "replies_to", "asker", "reply", "reply_reviewed")
+REPLY = ("reply_owed", "replies_to", "asker", "reply", "reply_reviewed", "reply_from", "reply_needs")
 #: What only one of the two can say, and the words the notes use for the other's.
 ONE = {
     "remind_at": ("merged_reminder", "when"),
@@ -31,7 +31,7 @@ ONE = {
     "said_by": ("merged_said_by", "name"),
 }
 #: What both can hold.
-JOINED = ("promised_to", "basis", "told", "followed_up", "news", "source", "evidence", "also_said")
+JOINED = ("promised_to", "basis", "told", "followed_up", "news", "source", "asked_by_mail", "evidence", "also_said")
 #: Handled on their own: the repeat with its chain, the entry or series, the project with why, the offered draft, the
 #: hold, and the work written for it, which goes along with its versions and requests (`action_work.carry_over`).
 OWN_RULE = (
@@ -68,6 +68,16 @@ STAYS = (
 WORDED = ("due_words", "reply", "repeat", "draft_offer", "evidence", "also_said", "news")
 
 
+def _draft_of(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The reply drafted on a to-do with what is said beside it: taken together, never apart."""
+    return {
+        "reply": data.get("reply"),
+        "reply_reviewed": bool(data.get("reply_reviewed")),
+        "reply_from": list(data.get("reply_from") or []),
+        "reply_needs": data.get("reply_needs"),
+    }
+
+
 def taken(view: Any, cfg: Any, people: Any, kept: Any, other: Any) -> dict[str, Any]:
     """The fields the kept to-do gets from the one merged into it, its new notes among them."""
     words = cfg.language.messages
@@ -101,11 +111,11 @@ def taken(view: Any, cfg: Any, people: Any, kept: Any, other: Any) -> dict[str, 
         if not mine.get("reply_owed"):
             out |= {name: theirs.get(name) for name in ("reply_owed", "replies_to", "asker")}
             if not mine.get("reply"):
-                out |= {"reply": theirs.get("reply"), "reply_reviewed": bool(theirs.get("reply_reviewed"))}
+                out |= _draft_of(theirs)
         elif theirs.get("asker") and theirs["asker"] != mine.get("asker"):
             said.append(words.merged_reply.format(name=people.name(theirs["asker"])))
     elif theirs.get("reply") and not mine.get("reply"):
-        out |= {"reply": theirs["reply"], "reply_reviewed": bool(theirs.get("reply_reviewed"))}
+        out |= _draft_of(theirs)
 
     for name, (key, slot) in ONE.items():
         value = theirs.get(name)
@@ -211,6 +221,8 @@ def _joined(mine: Mapping[str, Any], theirs: Mapping[str, Any]) -> dict[str, Any
         out["news"] = sorted([*(mine.get("news") or []), *theirs["news"]], key=lambda n: str(n["on"]))
     if theirs.get("source") and not mine.get("source"):
         out["source"] = theirs["source"]
+        if theirs.get("asked_by_mail"):
+            out["asked_by_mail"] = True  # what it says is of the message it came from
     quotes = [e for e in (theirs.get("evidence"), *(theirs.get("also_said") or [])) if e]
     if quotes and not mine.get("evidence"):
         out["evidence"] = quotes.pop(0)

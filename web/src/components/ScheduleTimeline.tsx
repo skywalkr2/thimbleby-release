@@ -7,6 +7,7 @@
 // state in its name, so nothing is told apart by color or shape alone.
 import { useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
 import type { S } from "../lib/api";
+import { deliveryStatusWord } from "../lib/deliveries";
 import { addDays, dayOfMonth, day, monthDay, monthDays, monthDayLong, weekday } from "../lib/dates";
 import { fitsTimeline, GROUP_ROWS, labelMaxFor, LABEL_W, packLane, PITCH_MIN, runsOf, textWidth, TOUCH, weekStarts, daysBetween, type LabelWords } from "../lib/timeline";
 import { useWidth } from "../lib/media";
@@ -33,6 +34,13 @@ export const itemView = (item: Item) => recordView(item.kind === "target" ? "pro
 
 const kindWord = (item: Item, t: T) => (item.kind === "fact" && item.detail ? t(`schedule.timeline.fact.${item.detail}`) : t(`schedule.timeline.kind.${item.kind}`));
 
+/** Whether an item is a delivery that has arrived: it is marked as every other view marks one, with a check and its word. */
+const hasArrived = (item: Item): boolean => item.entry?.delivery?.status === "arrived";
+
+/** How far an item has got, in words: a to-do's or a promise's state, or how far a delivery has got; empty for anything else. */
+const stateWord = (item: Item, t: T): string =>
+  item.kind === "todo" || item.kind === "promise" ? t(`schedule.timeline.state.${item.state}`) : ((item.entry && deliveryStatusWord(item.entry, t)) ?? "");
+
 /** When an item is, in words: its day, or its days, and for a calendar entry its time. */
 function whenOf(item: Item, t: T): string {
   if (item.entry && item.start === item.end) return fullWhen(item.entry, item.start, t);
@@ -57,8 +65,8 @@ function shownDay(item: Item, t: T, withWeekday = false): string {
 const inClash = (item: Item, clashing?: ReadonlySet<string>): boolean => !!item.entry && !!clashing?.has(`${item.entry.snapshot}#${item.entry.start}`);
 
 export function itemName(item: Item, t: T): string {
-  const vars = { kind: kindWord(item, t), title: item.title, when: whenOf(item, t), state: t(`schedule.timeline.state.${item.state}`) };
-  return item.kind === "todo" || item.kind === "promise" ? t("schedule.timeline.item", vars) : t("schedule.timeline.item_plain", vars);
+  const vars = { kind: kindWord(item, t), title: item.title, when: whenOf(item, t), state: stateWord(item, t) };
+  return vars.state ? t("schedule.timeline.item", vars) : t("schedule.timeline.item_plain", vars);
 }
 
 /** The key of an item among the others on the page (a calendar entry shares the key its details open under). */
@@ -66,10 +74,11 @@ export const itemKey = (lane: Lane, item: Item): string => (item.entry ? entryKe
 
 function Shape(props: { item: Item }) {
   const { item } = props;
+  const state = hasArrived(item) ? "done" : item.state;
   return (
-    <span className={styles.shape} data-shape={SHAPE[item.kind]} data-state={item.state} aria-hidden="true">
-      {item.state === "overdue" && <Icon name="alert" size={12} />}
-      {item.state === "done" && <Icon name="check" size={12} />}
+    <span className={styles.shape} data-shape={SHAPE[item.kind]} data-state={state} aria-hidden="true">
+      {state === "overdue" && <Icon name="alert" size={12} />}
+      {state === "done" && <Icon name="check" size={12} />}
     </span>
   );
 }
@@ -104,7 +113,7 @@ function Details(props: { active: { item: Item; lane: Lane } | null; off: Timeli
     [t("schedule.timeline.detail.when"), whenOf(item, t)],
     [t("schedule.timeline.detail.project"), lane.name || props.other],
     ...(owners ? [[t("schedule.timeline.detail.owner"), owners] as [string, string]] : []),
-    ...(item.kind === "todo" || item.kind === "promise" ? [[t("schedule.timeline.detail.state"), t(`schedule.timeline.state.${item.state}`)] as [string, string]] : []),
+    ...(stateWord(item, t) ? [[t("schedule.timeline.detail.state"), stateWord(item, t)] as [string, string]] : []),
     ...(offs.length > 0
       ? [[t("schedule.timeline.detail.off"), offs.map((o) => t("schedule.timeline.off_on", { day: day(o.day), reason: o.reason || t(`schedule.timeline.off.${o.kind}`) })).join("; ")] as [string, string]]
       : []),
@@ -135,6 +144,7 @@ function Legend(props: { lanes: Lane[]; offDays: boolean; colorOf?: (entry: Entr
     [t("schedule.timeline.legend.bar")]: has((i) => i.start !== i.end),
     [t("schedule.timeline.legend.overdue")]: has((i) => i.state === "overdue"),
     [t("schedule.timeline.legend.done")]: has((i) => i.state === "done"),
+    [t("today.agenda.delivery.arrived")]: has(hasArrived),
     [t("schedule.timeline.legend.off")]: props.offDays,
   };
   // A calendar's entries are drawn in its color, so each color in use is named by its calendar; entries with no calendar color stay "Calendar entry".
@@ -164,6 +174,7 @@ function Legend(props: { lanes: Lane[]; offDays: boolean; colorOf?: (entry: Entr
     ["bar", t("schedule.timeline.legend.bar")],
     ["square", t("schedule.timeline.legend.overdue"), "overdue"],
     ["square", t("schedule.timeline.legend.done"), "done"],
+    ["circle", t("today.agenda.delivery.arrived"), "done"],
     ["off", t("schedule.timeline.legend.off")],
   ] as [string, string, string?, string?][]).filter(([, label, state, color]) => (color || state === "own" || state?.startsWith("side-") ? true : shown[label] || label === t("schedule.timeline.legend.entry") && has((i) => i.kind === "entry")));
   if (entries.length === 0) return null;
@@ -476,7 +487,7 @@ function WeekList(props: { clashing?: ReadonlySet<string>; slotOf?: (entry: Entr
                       {shownDay(item, t, true)}
                     </span>
                     {props.showLane !== false && <span className={styles.rowLane}>{laneTitle(lane, props.other, t)}</span>}
-                    {(item.kind === "todo" || item.kind === "promise") && <span className="sr">. {t(`schedule.timeline.state.${item.state}`)}</span>}
+                    {stateWord(item, t) && <span className="sr">. {stateWord(item, t)}</span>}
                   </button>
                 </li>
               );

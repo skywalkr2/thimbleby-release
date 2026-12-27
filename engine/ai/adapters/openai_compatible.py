@@ -124,6 +124,7 @@ class OpenAICompatibleAdapter:
             refused=bool(refusal and refusal.strip()) or finish in REFUSAL_STOPS,
             refusal=(refusal or "").strip() or (REFUSAL_STOPS.get(finish) if finish else None),
             cached_input_tokens=details.get("cached_tokens") if isinstance(details, dict) else None,
+            cache_write_tokens=_int(details.get("cache_write_tokens")) if isinstance(details, dict) else None,
             left_out=left_out,
         )
 
@@ -196,6 +197,7 @@ class OpenAICompatibleAdapter:
                     input_per_million=_per_million(pricing.get("prompt")),
                     output_per_million=_per_million(pricing.get("completion")),
                     cached_input_per_million=_per_million(pricing.get("input_cache_read")),
+                    cache_write_per_million=_per_million(pricing.get("input_cache_write")),
                     released=_released(item.get("created")),
                     retired=_listed_retired(item),
                     chat=_listed_chat(item),

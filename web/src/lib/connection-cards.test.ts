@@ -8,18 +8,19 @@ const source = (id: string, over: Partial<Source> = {}): Source =>
 const ALEX = "alex@example.com";
 const BLAKE = "blake@example.com";
 
-test("one card for each account, its connections as its parts: mail, then mail the person sent, then calendars", () => {
+test("one card for each account, its connections as its parts: mail, then mail the person sent, then mail they deleted, then calendars", () => {
   const cards = connectionCards([
     source("cal", { account: ALEX, reads: ["calendar"] }),
+    source("deleted", { account: ALEX, role: "deleted" }),
     source("sent", { account: ALEX, author: "PER-1" }),
     source("in", { account: ALEX }),
     source("other", { account: BLAKE }),
   ]);
   expect(cards.map((c) => c.key)).toEqual([ALEX, BLAKE]);
-  expect(cards[0].sources.map((s) => s.id)).toEqual(["in", "sent", "cal"]);
+  expect(cards[0].sources.map((s) => s.id)).toEqual(["in", "sent", "deleted", "cal"]);
   expect(cards[0].service).toBe("Example mail");
   expect(cards[0].address).toBe(ALEX);
-  expect(partRank(source("x", { reads: ["calendar"] }))).toBe(2);
+  expect(partRank(source("x", { reads: ["calendar"] }))).toBe(3);
 });
 
 test("an account that needs the person is the first card, the others keep their order", () => {

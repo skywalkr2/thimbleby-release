@@ -1803,7 +1803,7 @@ describe("each screen", () => {
     await user.type(within(row).getByLabelText("Name"), "Pat Kin");
     await user.selectOptions(within(row).getByLabelText("Who they are"), "sister");
     await user.click(within(row).getByRole("button", { name: "Add" }));
-    expect(await screen.findByRole("region", { name: "The people in your life" })).toHaveTextContent(/Pat Kin\s*my sister/);
+    expect(await screen.findByRole("region", { name: "The people in your life" })).toHaveTextContent(/Pat Kin\s*your sister/);
     expect(calls.find((c) => c.route === "POST people")!.body).toEqual({ full_name: "Pat Kin", aliases: [], sides: [PERSONAL], relation: "my sister" });
     // Paste a list is a link under the row, in the ink with an underline (the secondary path is not the loudest thing on the page).
     expect(screen.getByRole("button", { name: "Paste a list" }).className).toMatch(/pasteLink/);
@@ -2065,8 +2065,8 @@ describe("each screen", () => {
       personalOnly();
       open();
       const options = within(await snapshotOf(await relationBox())).getAllByRole("option").map((o) => o.textContent);
-      expect(options).toEqual(expect.arrayContaining(["my sister", "my brother", "our landlord", "our school", "a tradesperson"]));
-      expect(options).not.toContain("my sister or brother");
+      expect(options).toEqual(expect.arrayContaining(["your sister", "your brother", "your landlord", "your school", "a tradesperson"]));
+      expect(options).not.toContain("your sister or brother");
     });
 
     test("Someone else needs the person's own words before it can be added", async () => {
@@ -2447,13 +2447,13 @@ describe("each screen", () => {
       expect(preview).toHaveTextContent("These will be put on Personal too: Casey Kin.");
       expect(preview).toHaveTextContent("What's new will go on their entry: Lee Kin.");
       expect(preview).toHaveTextContent("Already on your list: Pat Kin.");
-      expect(preview).toHaveTextContent("What they are to you stays as it is on your list: Pat Kin (my aunt).");
+      expect(preview).toHaveTextContent("What they are to you stays as it is on your list: Pat Kin (your aunt).");
       expect(preview).not.toHaveTextContent("No new names to add.");
       expect(screen.getByRole("button", { name: "Skip for now" })).toBeDisabled();
       await user.click(within(preview).getByRole("button", { name: "Update 2 people" }));
       await waitFor(() => expect(calls.some((c) => c.route === "POST setup/people-paste")).toBe(true));
       const said = await screen.findByRole("status");
-      expect(said).toHaveTextContent("Already on your list, and what's new is on their entry: Casey Kin, Lee Kin. Already on your list: Pat Kin. What they are to you stays as it is on your list: Pat Kin (my aunt).");
+      expect(said).toHaveTextContent("Already on your list, and what's new is on their entry: Casey Kin, Lee Kin. Already on your list: Pat Kin. What they are to you stays as it is on your list: Pat Kin (your aunt).");
       await waitFor(() => expect(screen.getByRole("button", { name: "Skip for now" })).toBeEnabled());
     });
 
@@ -2492,7 +2492,7 @@ describe("each screen", () => {
       await user.type(screen.getByLabelText(/^One name per line/), "x");
       await user.click(screen.getByRole("button", { name: "Show who will be added" }));
       const preview = await screen.findByRole("region", { name: "These will be added" });
-      expect(within(preview).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Jody Kin · my sister", "Drew Kin · my accountant"]);
+      expect(within(preview).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Jody Kin · your sister", "Drew Kin · your accountant"]);
       expect(preview).toHaveTextContent(`Skipped 3 lines that aren't names: 12345, !!!, ${WEB}example.com`);
       // The preview stands above the form that adds one name (S-1337), and the skipped lines are counted and not ended with a stray stop.
       expect(preview.compareDocumentPosition(screen.getByRole("form", { name: "Add someone" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

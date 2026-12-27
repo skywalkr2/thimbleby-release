@@ -1,4 +1,5 @@
 // Rendering components against a fake API: routes map "METHOD path" to a handler that returns the JSON body.
+import { PANE_QUERY } from "./lib/widths";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -208,7 +209,7 @@ export function setupView(
   };
 }
 
-/** The window is wide enough (1024px or more) for a list's detail to stand beside it, as the list | detail views lay it out.
+/** The window is wide enough (PANE_QUERY) for a list's detail to stand beside it, as the list | detail views lay it out.
  * Stubs the media queries; call `vi.unstubAllGlobals()` after the test (the views' tests do it in `afterEach`). */
 export function besidePane(options: { room?: boolean } = {}): void {
   // jsdom has no layout: with `room`, the split is wide and the pane 420px, so a list that chooses its first row only where the
@@ -217,7 +218,7 @@ export function besidePane(options: { room?: boolean } = {}): void {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => 1200);
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(() => 420);
   }
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: /min-width:\s*1024px/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PANE_QUERY, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 }
 
 /**

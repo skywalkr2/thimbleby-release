@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 from engine.ai import check_cost, learning_check, read_size, sent_fields, spending
 from engine.ai.adapters import make_adapter
 from engine.ai.calibration import SAMPLE_INSTRUCTIONS, SAMPLE_REQUEST, estimate_tokens, lookup
-from engine.ai.pricing import is_flat, own_price, rates_of
+from engine.ai.pricing import Rates, is_flat, own_price, rates_of
 from engine.ai.task import (
     CERTIFICATE_ADVICE,
     CERTIFICATE_PLAIN,
@@ -108,8 +108,8 @@ class _Spending:
         self.hold: spending.Hold | None = None
         self._catalogs: Any = None
 
-    def prices(self, provider: str, settings: Any, model_key: str, model_id: str) -> tuple[float, float] | None:
-        """The model's price per million tokens read and written: the settings', then the kept catalog's (nothing is
+    def prices(self, provider: str, settings: Any, model_key: str, model_id: str) -> Rates | None:
+        """The model's price per million tokens: the settings', then the kept catalog's (nothing is
         fetched), then the price the app ships for its kind of service. None when none is known."""
         listed = None
         if own_price(self.cfg, provider, model_key) is None:
@@ -119,7 +119,7 @@ class _Spending:
                 self._catalogs = Catalogs(self._private() / "ai-catalog.json", self.cfg.ai.catalog_refresh_hours)
             listed = self._catalogs.model(provider, model_id, lambda: {})
         rates = rates_of(self.cfg, provider, model_key, model_id, listed)
-        return (rates.input, rates.output) if rates.input is not None and rates.output is not None else None
+        return rates if rates.known else None
 
     def of_call(self, provider: str, settings: Any, model_key: str, model_id: str, calls: int = 1) -> float | None:
         """About what `calls` of the check's small calls cost on this model, as the estimate shown before a check
@@ -129,8 +129,7 @@ class _Spending:
         found = self.prices(provider, settings, model_key, model_id)
         if found is None:
             return None
-        read, write = found
-        return calls * (check_cost.CALL_INPUT_TOKENS * read + check_cost.CALL_OUTPUT_TOKENS * write) / 1e6
+        return calls * (found.cost(check_cost.CALL_INPUT_TOKENS, check_cost.CALL_OUTPUT_TOKENS) or 0.0)
 
     def admit(self, refs: list[tuple[str, int]]) -> None:
         """Admit the whole check: `refs` is every "account/model" it calls with how many small calls it makes there.
@@ -142,7 +141,7 @@ class _Spending:
             provider, _, model_key = ref.partition("/")
             settings = self.cfg.ai.providers[provider]
             total += self.of_call(provider, settings, model_key, settings.models.get(model_key, model_key), calls) or 0
-        self.hold = spending.admit(self.store, self.cfg.ai.budgets, CHECK_TASK, total, self.now())
+        self.hold = spending.admit(self.store, self.cfg, CHECK_TASK, total, self.now())
 
     def close(self) -> None:
         spending.release(self.hold)
@@ -186,7 +185,12 @@ class _Spending:
         cost, basis = reply.cost_usd, None
         found = self.prices(provider, settings, model_key, model_id)
         if cost is None and found is not None and reply.input_tokens is not None and reply.output_tokens is not None:
-            cost = (reply.input_tokens * found[0] + reply.output_tokens * found[1]) / 1e6
+            cost = found.cost(
+                reply.input_tokens,
+                reply.output_tokens,
+                cached=reply.cached_input_tokens or 0,
+                cache_write=reply.cache_write_tokens or 0,
+            )
         if cost is None and estimate:
             cost, basis = estimate, spending.ESTIMATED
         self._record(provider, model_id, task, started, clock, estimate, reply, None, cost, basis)
@@ -216,6 +220,7 @@ class _Spending:
             "input_tokens": reply.input_tokens if reply is not None else None,
             "output_tokens": reply.output_tokens if reply is not None else None,
             "cached_input_tokens": reply.cached_input_tokens if reply is not None else None,
+            "cache_write_tokens": reply.cache_write_tokens if reply is not None else None,
             "cost_usd": cost,
             "cost_basis": basis,
             "seconds": round(time.monotonic() - clock, 3),
@@ -681,12 +686,13 @@ _LONG_END = (
 )
 
 
-def _costs_nothing(cfg: Config, provider: str, settings: Any, prices: tuple[float, float] | None) -> bool:
+def _costs_nothing(cfg: Config, provider: str, settings: Any, prices: Rates | None) -> bool:
     """Whether a long request may be sent to find out how much the model holds: never one the person pays for. A hosted
     model whose price isn't known may charge, and one on a flat plan uses up its allowance, so both count as paid."""
+    free = prices is not None and not prices.input and not prices.output
     if read_size.on_own_machine(settings):
-        return not any(prices or ())
-    return prices is not None and not any(prices) and not is_flat(cfg, provider)
+        return prices is None or free
+    return free and not is_flat(cfg, provider)
 
 
 def _context(

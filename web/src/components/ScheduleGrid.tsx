@@ -548,7 +548,7 @@ export function TimeGrid(props: {
       {anyAllDay && <div className={styles.stripLabel}>{t("schedule.all_day")}</div>}
       {anyAllDay &&
         props.days.map((d, i) => (
-          <AllDayStrip key={d.date} date={d.date} label={`${t("schedule.all_day")}, ${label(d.date)}`} today={d.date === props.today} items={strips[i]} off={props.off?.has(d.date) ? offWords(props.off.get(d.date) ?? "", t) : undefined} calendars={props.calendars} selected={props.selected} onOpen={props.onOpen} onMore={props.onOpenGroup} />
+          <AllDayStrip key={d.date} date={d.date} label={`${t("schedule.all_day")}, ${label(d.date)}`} today={d.date === props.today} tight={props.days.length > 1} items={strips[i]} off={props.off?.has(d.date) ? offWords(props.off.get(d.date) ?? "", t) : undefined} calendars={props.calendars} selected={props.selected} onOpen={props.onOpen} onMore={props.onOpenGroup} />
         ))}
       <div className={styles.hours} aria-hidden="true" data-hours-col="">
         {hours.map((h) => (

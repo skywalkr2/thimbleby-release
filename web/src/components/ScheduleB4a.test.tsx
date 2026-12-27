@@ -1,3 +1,4 @@
+import { PANE_QUERY } from "../lib/widths";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,7 +14,7 @@ import { Schedule } from "./Schedule";
 const WIDTH = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
 beforeEach(() => {
   window.localStorage.clear();
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: /min-width: 1024px/.test(query), addEventListener: () => undefined, removeEventListener: () => undefined }));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PANE_QUERY, addEventListener: () => undefined, removeEventListener: () => undefined }));
 });
 afterEach(() => {
   vi.unstubAllGlobals();

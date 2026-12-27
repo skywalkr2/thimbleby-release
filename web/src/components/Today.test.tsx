@@ -1,3 +1,4 @@
+import { PANE_QUERY } from "../lib/widths";
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
@@ -113,7 +114,7 @@ const emptyWeek: S["ThisWeekView"] = { first: "2026-10-19", last: "2026-10-23", 
 
 function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; beside?: boolean; unnamed?: boolean } = {}) {
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: (!!over.wide && /min-width: 1680px/.test(query)) || (!!(over.wide || over.beside) && /min-width: 1280px/.test(query)),
+    matches: (!!over.wide && /min-width: 1680px/.test(query)) || (!!(over.wide || over.beside) && query === PANE_QUERY),
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   }));
@@ -127,7 +128,7 @@ function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; beside?
     "GET stages/ready": () => [],
     "GET stages/requests": () => [],
     "GET today/agenda": () => [],
-    "GET today/arrived": () => ({ items: [], left_out: 0, set_aside: 0 }),
+    "GET today/arrived": () => ({ items: [], left_out: 0, set_aside: 0, quiet: 0 }),
     "GET today/week": () => emptyWeek,
     "GET setup": () => ({ finished: false, steps: [], settled: 0, total: 3 }),
     "GET watch": () => [],
@@ -1360,7 +1361,7 @@ const briefing: S["BriefView"] = {
   sections: [{ key: "changed", more: 0, lines: [{ key: "since:1", kind: "moved", text: "Send the draft", change: "said", day: "2026-10-22", ready: false, you: false, on_today_line: false, statement: "confirmed" }] }],
 };
 const meeting = (): S["AgendaItemView"] => ({ snapshot: "EVT-1", source: "", title: "Print sync", start: todayIso(), all_day: true, cancelled: false, own: true, open_items: 0, days: [todayIso()] });
-const mail = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0 });
+const mail = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0, quiet: 0 });
 
 test("the rail is at most three cards, Schedule and Came in first, then the Briefing, and has no Top priorities or Your to-dos", async () => {
   show([decision], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail(), "GET today/week": () => busyWeek });
@@ -1381,7 +1382,7 @@ const BESIDE = "Briefing, this week and setup";
 const setupSteps = () => setupView(["workspace", "work", "ai"].map((id) => setupStep(id, id === "workspace" ? { done: true } : {})));
 const after = (first: Element, second: Element) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
 
-test("from 1280px the Schedule and Came in stand under the list, and the right column holds the briefing first, then This week and setup (S-2745)", async () => {
+test("where two columns fit the Schedule and Came in stand under the list, and the right column holds the briefing first, then This week and setup (S-2745)", async () => {
   show([decision], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail(), "GET week-ahead": weekWithDayOff, "GET setup": setupSteps }, { beside: true });
   const day = await screen.findByRole("group", { name: "Schedule and mail" });
   const side = await screen.findByRole("group", { name: BESIDE });
@@ -1404,7 +1405,7 @@ test("from 1280px the Schedule and Came in stand under the list, and the right c
   expect(within(side).queryByRole("region", { name: "Schedule" })).toBeNull();
 });
 
-test("a line opened from 1280px takes the place of the right column's cards, and the list, the Schedule and Came in stay (S-2745)", async () => {
+test("a line opened where two columns fit takes the place of the right column's cards, and the list, the Schedule and Came in stay (S-2745)", async () => {
   const user = userEvent.setup();
   show([review], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail() }, { beside: true });
   const side = await screen.findByRole("group", { name: BESIDE });
@@ -1419,7 +1420,7 @@ test("a line opened from 1280px takes the place of the right column's cards, and
 
 test("a message in the rail from an address nobody known has shows the address beside the name", async () => {
   const address = "robin.sample@example.net";
-  const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, sender_known: false, received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0 });
+  const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, sender_known: false, received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0, quiet: 0 });
   show([decision], { "GET today/arrived": () => sent() });
   const rail = await screen.findByRole("group", { name: RAIL });
   const line = (await within(rail).findByText("Proof is ready")).closest("li")!;
@@ -1428,7 +1429,7 @@ test("a message in the rail from an address nobody known has shows the address b
 
 test("a message in the rail shows the sender's name only, with the address in the tooltip, and a meeting's title has the row under its time", async () => {
   const address = "robin.sample@example.com";
-  const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, sender_known: true, received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0 });
+  const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, sender_known: true, received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0, quiet: 0 });
   show([decision], { "GET today/arrived": () => sent(), "GET today/agenda": () => [meeting()], "GET today/week": () => busyWeek });
   const rail = await screen.findByRole("group", { name: RAIL });
   await within(rail).findByText("Proof is ready");
@@ -1559,7 +1560,7 @@ test("the Schedule card and Came in write a time on the person's own clock, not 
     const start = new Date(Date.now() + 2 * 3_600_000);
     const heard: S["AgendaItemView"] = { ...meeting(), snapshot: "EVT-9", title: "Venue walk", own: false, all_day: false, start: start.toISOString(), end: null, days: [todayOn(new Date())] };
     const arrived = new Date();
-    const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", received: arrived.toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0 });
+    const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", received: arrived.toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0, quiet: 0 });
     show([decision], { "GET today/agenda": () => [heard], "GET today/arrived": () => sent(), "GET today/week": () => busyWeek });
     const rail = await screen.findByRole("group", { name: RAIL });
     const schedule = await within(rail).findByRole("region", { name: "Schedule" });

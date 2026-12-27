@@ -155,6 +155,12 @@ export function useRoutingSave() {
   );
 }
 
+/** What a kind of work is called: the core's own words, else the add-on's label. */
+export function useKindName() {
+  const { t, has } = useWords();
+  return useCallback((k: { name: string; label: string }) => (has(`ai_routing.kind.${k.name}`) ? t(`ai_routing.kind.${k.name}`) : k.label), [t, has]);
+}
+
 /** A tier's name in plain words: the sheet's for the two the app starts with, otherwise its own name made readable. */
 export function useTierName() {
   const { t, has } = useWords();

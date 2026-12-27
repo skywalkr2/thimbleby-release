@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { person, project } from "../lib/records-fixtures";
+import en from "../wording/en.json";
 import { onSide, setSideChoice, viewChoice } from "../lib/sides";
 import { useSideCounts } from "../lib/side-counts";
 import { useTabCounts, waitingUnder } from "../lib/waiting";
@@ -310,7 +311,7 @@ test("removing a view acts at once and Undo brings it back", async () => {
 test("with no view yet the section is one quiet line with Add view, not a card with an empty state", async () => {
   fakeApi({ ...routes, "GET views": () => [] });
   const { container } = renderApp(<Views />);
-  expect(await screen.findByText(/^No views yet\./)).toBeInTheDocument();
+  expect(await screen.findByText(en["views.empty"])).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "Add view" })).toHaveLength(1);
   expect(container.querySelector("[data-empty]")).toBeNull();
   expect(screen.queryByRole("list", { name: "Your views" })).toBeNull();

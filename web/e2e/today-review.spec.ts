@@ -3,7 +3,7 @@
 // a line's title its width (at least 25 characters at 390px), and a row's action is tonal in both themes with only the line
 // that has the cursor filled. The queue is served by the test, so the checks are of the screen and not of the demo's data;
 // it has the server of Today's capacity, which no other scenario has added lines to.
-// The line opens under itself at 1200px (below the width from which a line opens in the rail, see today-rail.spec.ts).
+// A review opens over Today at 960px (below the width from which it opens in the right column, see today-rail.spec.ts).
 import { expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { test } from "./test";
@@ -76,11 +76,11 @@ test("a review opens beside Today at every window but a phone's, with one scroll
   await page.route(/\/api\/changes\/REQ-3$/, (route) =>
     route.fulfill({ json: { id: "REQ-3", version: 1, state: "review", created_at: "2026-10-10T09:00:00Z", source: null, title: review.title, changeset: { id: "CS-3", summary: "", status: "held", reviewed: false, trust: "untrusted", ops: [{ index: 0, op: "action.add", status: "applied", reason: null, group: "g", title: "Ask the shop about the parcel", meta: { owners: [] }, record: { kind: "action", id: "ACT-1" } }] } } }),
   );
-  await page.setViewportSize({ width: 1000, height: 670 });
+  await page.setViewportSize({ width: 960, height: 670 });
   await signIn(page);
   const open = page.locator('[data-queue-line="review"]').getByRole("button", { name: "Look over", exact: true });
   const sheet = page.locator("[data-review-sheet]");
-  for (const [width, wide] of [[1000, 640], [700, 640], [640, 640], [390, 390]] as const) {
+  for (const [width, wide] of [[960, 640], [700, 640], [640, 640], [390, 390]] as const) {
     await page.setViewportSize({ width, height: 670 });
     await open.click();
     await expect(sheet.getByRole("heading", { name: /^Remember 'Tidemark 1/ })).toHaveText(`Remember 'Tidemark 1: ${MEANING}'?`);
@@ -105,7 +105,7 @@ test("a review opens beside Today at every window but a phone's, with one scroll
     await expect(sheet).toHaveCount(0);
     await expect(open).toBeFocused();
   }
-  // From 1280px it is in the right column, with the list beside it.
+  // In a wider window it is in the right column, with the list beside it.
   await page.setViewportSize({ width: 1440, height: 900 });
   await open.click();
   const rail = page.locator("[data-today-rail]");
@@ -158,15 +158,15 @@ test("a list of twenty mixed things says of each what is asked, why and what a y
     const row = mixed.items.find((item) => item.request === id)!;
     return route.fulfill({ json: { id, version: 1, state: "review", created_at: "2026-10-16T09:00:00Z", source: "SRC-1", title: row.title, changeset: { id: row.changeset, summary: "", status: "held", reviewed: false, trust: "untrusted", ops: [] } } });
   });
-  for (const [width, height] of [[1000, 670], [1440, 900]] as const) {
+  for (const [width, height] of [[960, 670], [1440, 900]] as const) {
     for (const scheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width, height });
-      if (scheme === "light" && width === 1000) await signIn(page);
+      if (scheme === "light" && width === 960) await signIn(page);
       const line = page.locator('[data-queue-line="intake_review"]');
       await expect(line).toContainText("17 to answer from your inbox");
       await line.getByRole("button", { name: "Look over", exact: true }).click();
-      const pane = page.locator(width === 1000 ? "[data-review-sheet]" : "[data-today-rail] aside");
+      const pane = page.locator(width === 960 ? "[data-review-sheet]" : "[data-today-rail] aside");
       await expect(pane.getByRole("heading", { name: "17 to answer from your inbox" })).toBeVisible();
       await expect(pane.locator("[data-held-decision]")).toHaveCount(17);
       await expect(pane.getByRole("button", { name: /^Add as a to-do: / })).toHaveCount(3);
@@ -217,7 +217,7 @@ test("a list of twenty mixed things says of each what is asked, why and what a y
   await expect.poll(() => answered).toContain("changesets/CS-50/ops/0/release");
   // One thing opened by itself reads the same way under its question.
   await serve(page, () => [{ ...mixed.items[1], group: "decide" }]);
-  for (const [width, height] of [[1000, 670], [1440, 900]] as const) {
+  for (const [width, height] of [[960, 670], [1440, 900]] as const) {
     await page.setViewportSize({ width, height });
     await page.reload();
     const one = page.locator('[data-queue-line="held"]');
@@ -241,7 +241,7 @@ test.describe("A review happens on Today", () => {
       gone = true;
       await route.fulfill({ json: { changesets: ["CS-1"], signals: ["SIG-1"] } });
     });
-    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.setViewportSize({ width: 960, height: 900 });
     await signIn(page);
     const rows = page.locator("[data-queue-line]");
     await expect(rows.first()).toBeVisible();
@@ -283,7 +283,7 @@ test.describe("A review happens on Today", () => {
       items: [{ ...draft, request: "REQ-2", changeset: "CS-2" }],
     };
     await serve(page, () => [line]);
-    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.setViewportSize({ width: 960, height: 900 });
     await signIn(page);
     const row = page.locator('[data-queue-line="review"]');
     const shown = page.locator("[data-review-sheet]");
@@ -298,7 +298,7 @@ test.describe("A review happens on Today", () => {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
-  for (const size of [{ width: 1200, height: 900 }, { width: 390, height: 844 }]) {
+  for (const size of [{ width: 960, height: 900 }, { width: 390, height: 844 }]) {
     test(`Correct opens its note with Send correction fully in view at ${size.width}px, with the box at most 72 characters wide`, async ({ page }) => {
       await serve(page, () => lines);
       await page.setViewportSize(size);

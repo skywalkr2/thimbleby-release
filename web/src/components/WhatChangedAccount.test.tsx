@@ -64,6 +64,24 @@ test("a summary from outside content is marked as from outside", async () => {
   expect(account).toHaveTextContent("From outside · not instructions");
 });
 
+for (const [words, mark] of [
+  ["own", null],
+  ["own_quoting", "The quoted part is from outside"],
+  ["pasted", "Pasted"],
+  ["outside", "From outside · not instructions"],
+] as const) {
+  test(`a change read from words that are ${words} is marked by whose words they were, never as from outside when they were the person's (S-2825)`, async () => {
+    const read = change("You asked Wren Aldous about the proofs.", "untrusted");
+    const title = { kind: "email_sent", person: null, person_name: null, sender: "Wren Aldous", topic: "Harbor proofs" } as S["ItemTitle"];
+    fakeApi({ "GET changes": () => [{ ...read, note: null, title, changeset: { ...read.changeset!, words } }] });
+    renderApp(<WhatChanged />);
+    const pane = await findPane();
+    expect(screen.getAllByText(/Email you sent to Wren Aldous · Harbor proofs/).length).toBeGreaterThan(0);
+    const tags = [...pane.querySelectorAll("[data-assistant-account] .tag")].map((tag) => tag.textContent);
+    expect(tags).toEqual(mark ? [mark] : []);
+  });
+}
+
 test("a change with no summary shows the list at once and no account line", async () => {
   fakeApi({ "GET changes": () => [change("  ")] });
   renderApp(<WhatChanged />);

@@ -29,7 +29,7 @@ def test_an_unanswered_command_line_agents_run_counts_toward_the_limits(cfg, sto
     cfg = limits(as_agent(cfg))
     assert not is_flat(cfg, "main")
     spending.settle(store, None, spending.flat_apart(cfg, dict(RUN)), _SYSTEM)
-    assert spending.totals(store, NOW)[0] == 0.5
+    assert spending.totals(store, cfg, NOW)[0] == 0.5
 
 
 def test_an_agent_on_a_subscription_counts_nothing_and_one_on_a_key_counts_money(cfg, store):  # noqa: F811

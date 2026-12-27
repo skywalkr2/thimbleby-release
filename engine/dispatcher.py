@@ -484,6 +484,8 @@ def _process(
         trust,
         cites=packet.cites,
         parts=packet.pointed.texts() if packet.pointed is not None else (),
+        places=packet.places,
+        found=packet.found,
     )
     allowed = provenance.offered_ops(
         store, cfg, req.data, req.data["task"], store.plugins.task_kind(req.data["task"]).ops
@@ -1416,7 +1418,7 @@ def _call(
             # A daily or monthly limit is a wait for its period to roll over or for the limit to be raised: no
             # failure and no try is counted.
             out.stop = str(err)
-            out.cause = {"kind": "budget", "period": err.period, "until": _period_end(err.period).isoformat()}
+            out.cause = {"kind": "budget", "period": err.period, "until": _period_end(router, err.period).isoformat()}
         else:
             out.stop = str(err)
             out.cause = _identity_cause(err) or _data_level_cause(err) or _no_account_cause(err)
@@ -1743,6 +1745,7 @@ def _rounds(
             # Linked before the checks, so what the answer wrote there never costs a fix round.
             request = store.read().get("request", request_id)
             changeset = learn.link_signal(changeset, learn.signal_of(request.data) if request is not None else None)
+            changeset = learn.keep_to_message(ws, store, cfg, changeset)
         if previous_ops is not None and _ops_of(changeset) == previous_ops:
             trail.turned_down([SAME_ANSWER], ["same-answer"])
             if not last:
@@ -2384,12 +2387,10 @@ def wait_after_no_work(
     return None
 
 
-def _period_end(period: str) -> datetime:
-    """When the daily or monthly spending period that refused a run ends (UTC)."""
-    now = datetime.now(UTC)
-    if period == "month":
-        return (now.replace(day=1, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=32)).replace(day=1)
-    return now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+def _period_end(router: Router, period: str) -> datetime:
+    """When the daily or monthly spending period that refused a run ends: the person's next midnight or month."""
+    span = spending.period(router.cfg, router.now())
+    return span.next_month if period == "month" else span.next_day
 
 
 def stop_or_retry(store: Store, cfg: Config, request_id: str, outcome: _Outcome, now: datetime) -> None:

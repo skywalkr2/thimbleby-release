@@ -8,14 +8,14 @@ afterEach(() => setSideChoice("all"));
 test("Today leads to what the assistant did, with how many since the person last looked", async () => {
   fakeApi({ "GET handled/work/new": () => ({ new: 4 }) });
   renderApp(<WhatWasDone />);
-  const link = await screen.findByRole("link", { name: "What Helper did (4 new)" });
+  const link = await screen.findByRole("link", { name: "4 taken care of" });
   expect(link.getAttribute("href")).toMatch(/work\/handled$/);
 });
 
 test("with nothing new the way there stays, with no number", async () => {
   fakeApi({ "GET handled/work/new": () => ({ new: 0 }) });
   renderApp(<WhatWasDone />);
-  expect(await screen.findByRole("link", { name: "What Helper did" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Taken care of" })).toBeInTheDocument();
 });
 
 test("the number follows the side the person chose", async () => {
@@ -27,5 +27,5 @@ test("the number follows the side the person chose", async () => {
     "GET handled/work/new?side=PRJ-shop": () => ({ new: 2 }),
   });
   renderApp(<WhatWasDone />);
-  expect(await screen.findByRole("link", { name: "What Helper did (2 new)" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "2 taken care of" })).toBeInTheDocument();
 });

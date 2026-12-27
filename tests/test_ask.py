@@ -136,7 +136,9 @@ def test_an_answer_rests_on_quoted_words_and_suggests_a_setting(app):
     assert "## Backups" in packet.stable and "<question>" in packet.request and "LOWCOST_AI_KEY" not in packet.stable
     found = next(a for a in c.get(f"{api}/asks").json() if a["id"] == asked)
     assert found["answer"]["text"] == "Choose a backup folder in Settings."
-    assert found["answer"]["cites"] == [{"quote": BACKUP_WORDS, "source": "help"}]
+    assert found["answer"]["cites"] == [{"quote": BACKUP_WORDS, "source": "help", "record": None, "place": "guide"}], (
+        "the words stand in the guide, and the line says so"
+    )
     proposal = found["proposals"][0]
     assert proposal["key"] == "storage.backups.keep" and proposal["status"] == "open"  # kept as the resolved key
     fingerprint = c.get(f"{api}/settings").json()["fingerprint"]
@@ -230,6 +232,7 @@ def test_an_answer_that_cites_a_settings_line_shows_no_settings_key(app):
     assert response.status_code == 200, response.text
     found = next(a for a in response.json() if a["id"] == asked)
     assert found["answer"]["cites"][0]["quote"] == quoted
+    assert found["answer"]["cites"][0]["place"] == "settings"
     shown = json.dumps([found["answer"], [p["why"] for p in found["proposals"]]])
     assert item.key not in shown
 

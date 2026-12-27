@@ -9,14 +9,15 @@ from datetime import UTC, date, datetime
 from typing import Any, Literal, get_args, get_origin
 from zoneinfo import ZoneInfo
 
+from engine import activity as activity_lines
 from engine import agenda as agenda_module
 from engine import closes, entry_ties, person_facts, question_sent, repeats, sides
 from engine.entry_state import stands
+from engine.facts import told_by_person, told_words
 from engine.followups import ABOUT_THE_APP, ROUTING
 from engine.history import changes_for_person
 from engine.local_day import day_text
 from engine.names import render_owner
-from engine.organizations import LINK_OP
 from engine.origin import origins
 from engine.records import path_field, ref_fields, soft_ref_paths, values_at
 from engine.texts import long_text_fields
@@ -55,6 +56,8 @@ _HOW_KNOWN = {
     "filed_by",
     "more_evidence",
     "name_verified",
+    "reply_from",
+    "reply_needs",
     "reply_reviewed",
     "source",
 }
@@ -176,7 +179,7 @@ def page(
         "kind": kind,
         "id": record.id,
         "version": record.version,
-        "name": display_name(data),
+        "name": told_words(view, cfg, data, pm) if kind == "fact" else display_name(data),
         "details": details,
         "open_actions": [
             {
@@ -216,15 +219,13 @@ def page(
         "earlier_occurrences": repeats.earlier_occurrences(view, record)
         if kind == "action" and (data.get("repeat") or data.get("occurrence_of"))
         else [],
-        "activity": _activity(view, kind, record_id, actions, questions, name_of, pm, second_move_days, here),
+        "activity": _activity(view, kind, record_id, actions, questions, name_of, pm, second_move_days, here, place),
     }
 
 
 def facts_about(view: Any, kind: str, record_id: str, pm: str | None = None, cfg: Any = None) -> list[dict[str, Any]]:
     """The facts recorded about this record (a fact's `about` names it), that no newer fact replaces: the ones that
-    matter most first, then the newest. One the person told is marked as theirs and said back to them."""
-    from engine.facts import told_by_person, told_words
-
+    matter most first, then the newest. One the person told is marked as theirs, and all are said to them."""
     # The record's own facts, and for each the facts that replace it, matched in the database: the other facts are
     # never parsed.
     mine = [f for f in view.find("fact", {"about": record_id}) if not view.find("fact", {"supersedes": f.id})]
@@ -343,7 +344,6 @@ def fact_source(view: Any, record: Any, here: Any = None, pm: str | None = None)
     was (never the input's own title), and the day. The day is the one the person confirmed it when they did, else the
     day it was true as of, else the day it was filed. `by_you` when it is the person's own word, and `from_you` when
     the input it came from was theirs (mail they sent), so neither is said under their name."""
-    from engine.facts import told_by_person
     from engine.origin import origins
     from engine.titles import source_kind
     from engine.today_queue import watched_kind
@@ -435,31 +435,34 @@ def _activity(
     pm: str | None,
     second_move_days: int = 14,
     here: Any = None,
+    place: Any = None,
 ) -> list[dict[str, Any]]:
     """What happened to the record and to what is open with it: one entry per change (its changeset, or the version it
     made when it has none), newest first, naming every field it changed. A change that only
     moves a date on an existing item is left out (it is not news; the ledger keeps it), except a second move of the
     same date within `second_move_days`, which says it moved again and since when. The making of a record is one entry
     (`made`), with every value written in the change that made it folded in: "added", or "setup" for what the workspace
-    was started with. The link the app keeps between a side and its people is bookkeeping, and so is a person's own
-    organization set to one their same change just made; neither is an entry."""
+    was started with. The app's own work on what it holds is bookkeeping, and so is a person's own organization set to
+    one their same change just made; neither is an entry. The same change made twice within a minute is one."""
     entries: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     related = [("action", a.id) for a in actions] + [("question", q.id) for q in questions]
     if kind == "project":
         related += [("note", n.id) for n in view.list("note") if n.data.get("project") == record_id]
     made_in: dict[str, set[str]] = {}
 
-    asked: dict[str, bool] = {}
+    asked: dict[str, tuple[bool, str | None]] = {}
 
-    def persons(changeset: str | None) -> bool:
-        # A change the person asked for (the ask box, a reply, a to-do) is theirs, though the assistant wrote it.
+    def whose(changeset: str | None) -> tuple[bool, str | None]:
+        # A change the person asked for (the ask box, a to-do) is theirs, though the assistant wrote it.
         if not changeset:
-            return False
+            return False, None
         if changeset not in asked:
-            from engine.closes import change_is_persons
-
-            asked[changeset] = change_is_persons(view, changeset)
+            asked[changeset] = activity_lines.whose(view, changeset)
         return asked[changeset]
+
+    def side_name(project: str) -> str:
+        name, side = place(project) if place is not None else (name_of("project", project), None)
+        return side or name or ""
 
     def made_with(changeset: str) -> set[str]:
         if changeset not in made_in:
@@ -482,6 +485,7 @@ def _activity(
                 continue
             made = made or part_of_making
             op = row["op"].split("#")[0]
+            asked_for, from_yours = whose(row.get("changeset")) if row["actor"] != "pm" else (True, None)
             key = (ref_kind, ref_id, row.get("changeset") or f"v{row['version']}", "" if op in _WRITES else op)
             entry = entries.setdefault(
                 key,
@@ -494,29 +498,33 @@ def _activity(
                     "fields": [],
                     "made": ("setup" if op == SETUP_OP else "added") if part_of_making else None,
                     "actor": row["actor"],
-                    "by_assistant": row["actor"] not in ("pm",) and not persons(row.get("changeset")),
+                    "details": [],
+                    "by_assistant": not asked_for,
+                    "from_yours": from_yours,
                     "moved_again": None,
                     "moved_since": None,
                     "unsent": unsent_of(ref_id) if ref_kind == "question" and part_of_making else None,
                 },
             )
             entry["seq"] = row["seq"]
+            entry.setdefault("rows", [])
             if row.get("moved_again"):
                 entry |= {"moved_again": row["moved_again"], "moved_since": row.get("moved_since")}
-            if not part_of_making and row.get("field") and row["field"] not in entry["fields"]:
-                entry["fields"].append(row["field"])
-    newest = sorted(entries.values(), key=lambda e: e["seq"], reverse=True)[:ACTIVITY_MAX]
+            if not part_of_making:
+                entry["rows"].append(row)
+    newest = sorted(entries.values(), key=lambda e: e["seq"], reverse=True)
     for entry in newest:
         del entry["seq"]
-        entry["fields"] = [f for f in entry["fields"] if f not in _HOW_KNOWN] or entry["fields"]
-    return newest
+        fields, entry["details"] = activity_lines.told(entry.pop("rows"), side_name)
+        plain = [f for f in fields if f not in _HOW_KNOWN]
+        entry["fields"] = plain if plain or entry["details"] else fields
+    return activity_lines.once(newest)[:ACTIVITY_MAX]
 
 
 def _bookkeeping(row: dict[str, Any], made_with: Any) -> bool:
-    """Whether a ledger row is no news to the person: the link the app keeps between a side and its people, or the
-    person's own change that sets someone's organization to one made in the same change (they work for the business
-    they just added)."""
-    if row["op"].split("#")[0] == LINK_OP:
+    """Whether a ledger row is no news to the person: the app's own work on what it holds, or the person's own change
+    that sets someone's organization to one made in the same change (they work for the business they just added)."""
+    if activity_lines.upkeep(row["op"]):
         return True
     if row["version"] == 1 or row["actor"] != "pm" or not row.get("changeset") or row.get("field") != "org":
         return False

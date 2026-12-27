@@ -4,8 +4,9 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { project } from "../lib/records-fixtures";
 import { fakeApi, renderApp } from "../test-utils";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { vi } from "vitest";
+import { MENU_FROM } from "../lib/widths";
 import { Sidebar, useSidebarMode } from "./Sidebar";
 
 const panel = (name: string, tab: string, title: string): S["PanelView"] => ({
@@ -305,18 +306,62 @@ test("Stages is in the menu when a kind of record has stages", async () => {
   expect(await screen.findByRole("link", { name: "Stages" })).toBeInTheDocument();
 });
 
-// Design 7.13: the labels come from 1280px; from 1024px to 1279px the side menu is the icon rail, which gives a list its width back.
-test("the side menu is the icon rail below 1280px, the labels from 1280px, and the person's own choice wins at any width", () => {
-  const at = (width: number) =>
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("min-width") && width >= Number(/(\d+)px/.exec(query)?.[1]), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
-  try {
+// Design 7.13: the menu gives way before a second column does, and comes back by itself.
+describe("where the page has no room for the menu's words and two columns, the menu turns to icons (S-2824)", () => {
+  let width = 1440;
+  const listeners = new Set<() => void>();
+  const resize = (to: number) => act(() => { width = to; for (const fn of listeners) fn(); });
+  beforeEach(() => {
     window.localStorage.removeItem("cockpit:sidebar");
-  } catch {
-    // Storage can be blocked: the width alone decides.
-  }
-  for (const [width, expanded] of [[1440, true], [1280, true], [1279, false], [1024, false], [900, false]] as const) {
-    at(width);
-    expect(renderHook(() => useSidebarMode()).result.current.expanded, `${width}px`).toBe(expanded);
-  }
-  vi.unstubAllGlobals();
+    listeners.clear();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() { return query.includes("min-width") && width >= Number(/(\d+)px/.exec(query)?.[1]); },
+      media: query,
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+    }));
+  });
+  afterEach(() => {
+    window.localStorage.removeItem("cockpit:sidebar");
+    vi.unstubAllGlobals();
+  });
+
+  // The title is the one its story cites; the widths themselves are those of lib/widths.ts.
+  test("the side menu is the icon rail where the window has no room for its labels, and shows them where it has, and the person's own choice wins at any width", () => {
+    for (const [at, expanded] of [[1440, true], [1280, true], [MENU_FROM, true], [MENU_FROM - 1, false], [1024, false], [900, false]] as const) {
+      width = at;
+      expect(renderHook(() => useSidebarMode()).result.current.expanded, `${at}px`).toBe(expanded);
+    }
+  });
+
+  test("also when the person had it open, and it opens again by itself", () => {
+    window.localStorage.setItem("cockpit:sidebar", "expanded");
+    width = 1440;
+    const { result } = renderHook(() => useSidebarMode());
+    expect(result.current.expanded).toBe(true);
+    resize(MENU_FROM - 1);
+    expect(result.current.expanded).toBe(false);
+    resize(MENU_FROM);
+    expect(result.current.expanded).toBe(true);
+  });
+
+  test("the toggle in a narrow window opens it there, and changes nothing for a wide one", () => {
+    width = 1000;
+    const { result } = renderHook(() => useSidebarMode());
+    act(() => result.current.toggle());
+    expect(result.current.expanded).toBe(true);
+    expect(window.localStorage.getItem("cockpit:sidebar")).toBeNull();
+    resize(1440);
+    resize(1000);
+    expect(result.current.expanded).toBe(false);
+  });
+
+  test("a menu the person closed stays closed in a wide window", () => {
+    width = 1440;
+    const { result } = renderHook(() => useSidebarMode());
+    act(() => result.current.toggle());
+    resize(1000);
+    resize(1440);
+    expect(result.current.expanded).toBe(false);
+  });
 });

@@ -44,6 +44,11 @@ test("one writer serves every formatter: totals, estimates, small prices, amount
   expect(r.spent(0.5, null, 0)).toBe("Cost $0.50");
   // A cost under a cent is not followed by an estimate that only repeats it.
   expect(r.spent(0.001, [0.0004, 0.01])).toBe("Cost less than a cent");
+  // An estimate that reached far above what the finished work cost is not said; one near it is.
+  expect(r.spent(0.002, [0.002, 0.37])).toBe("Cost less than a cent");
+  expect(r.spent(0.05, [0.05, 0.9])).toBe("Cost $0.05");
+  expect(r.spent(0.03, [0.02, 0.08])).toBe("Cost $0.03, estimated at $0.02 to $0.08");
+  expect(r.spent(0.9, [0.2, 0.4])).toBe("Cost $0.90, estimated at $0.20 to $0.40");
   expect(r.spent(0.5, null, null)).toBe("Cost $0.50");
 });
 

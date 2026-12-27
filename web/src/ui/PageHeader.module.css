@@ -4,6 +4,8 @@
 .top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-2) var(--space-4); min-width: 0; }
 .titles { flex: 1 1 16rem; min-width: 0; display: grid; gap: var(--space-2); }
 .titleLine { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); min-width: 0; }
+/* A long kind ("Project in …") goes onto more lines in a narrow window; it never makes the page wider than the window. */
+.titleLine [data-pill] { height: auto; min-height: var(--pill-h); max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .title { margin: 0; min-width: 0; font-size: var(--text-xl); line-height: var(--lh-xl); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 h2.title, h3.title { font-size: var(--text-section); line-height: var(--lh-section); }
 /* A page's title (the h1) is the one place the display face is used besides the brand: 30px, 28px on a phone. */

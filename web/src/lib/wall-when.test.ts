@@ -23,6 +23,7 @@ const DRAWN: Record<string, [field: string, kind: Kind]> = {
   "s.last_read_at": ["ReadingStandingView.last_read_at", "moment"],
   "group.until": ["HeldSide.until", "moment"],
   "held.data.until": ["HeldWork.until", "moment"],
+  until: ["HeldWork.until", "moment"],
   "a.last_run_at": ["AssistantStatus.last_run_at", "moment"],
   "a.loop_stuck_since": ["AssistantStatus.loop_stuck_since", "moment"],
   "a.loop_restarted_at": ["AssistantStatus.loop_restarted_at", "moment"],

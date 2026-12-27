@@ -51,7 +51,8 @@ class Disclosure:
     level: str
     #: When no account takes the work only because none that would may see its level: those accounts, by id.
     blocked: tuple[str, ...]
-    #: How many older items from the workspace may be added to a conversation's message; zero for the others.
+    #: How many older items from the workspace may be added to a question or a conversation's message; zero for the
+    #: others.
     history_results: int
     #: Why the work counts as that level (`chosen`, `side` or `record`), and for `side` the side's name; none when the
     #: level is only the kind of work's own.
@@ -153,7 +154,10 @@ def disclose(
         go_needed=go,
         level=level,
         blocked=router.blocked_for(run_as, level) if first is None else (),
-        history_results=cfg.steward.conversation.history_results if kind == "conversation" else 0,
+        history_results={
+            "conversation": cfg.steward.conversation.history_results,
+            "ask": cfg.dispatch.ask.older_results,
+        }.get(kind, 0),
         level_because=because,
         level_side_name=because_side,
     )

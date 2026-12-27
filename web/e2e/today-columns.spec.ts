@@ -1,18 +1,20 @@
-// Today's columns (design 7.7; S-2745): from 1280px the list, and under it the schedule and Came in side by side, with the briefing
-// first in the right column, so the evening wrap-up is on the first screen; under 1280px one column in the same order. A line the
+// Today's columns (design 7.7; S-2745): from the width that holds both the list, and under it the schedule and Came in side by side, with the briefing
+// first in the right column, so the evening wrap-up is on the first screen; under it one column in the same order. A line the
 // person opens takes the right column and nothing in the middle moves, and no part is pushed down while the page loads. The page's
 // answers are served by the test (`today-columns.ts`), and the same places are checked in WebKit (`layout-copy-webkit.spec.ts`).
 import { expect } from "@playwright/test";
 import { openScreen } from "./open-screen";
 import { test } from "./test";
+import { MENU_FROM, PANE_FROM } from "../src/lib/widths";
 import { places, serveEvening, wrongColumns } from "./today-columns";
 
 const shot = (name: string) => (process.env.SHOT_DIR ? `${process.env.SHOT_DIR}/${name}.png` : null);
 
-test("from 1280px the schedule and Came in stand side by side under the list with the wrap-up first on the right, and below it they are one column, with no sideways scroll at any width", async ({ page, baseURL }) => {
+// The title is the one its story cites; the widths are the ones the layout changes at now (src/lib/widths.ts).
+test("where two columns fit the schedule and Came in stand side by side under the list with the wrap-up first on the right, and below it they are one column, with no sideways scroll at any width", async ({ page, baseURL }) => {
   await serveEvening(page, baseURL);
   await openScreen(page, "today");
-  for (const width of [320, 390, 768, 1024, 1100, 1279, 1280, 1440, 1679, 1680, 1920]) {
+  for (const width of [320, 390, 768, PANE_FROM - 1, PANE_FROM, 1024, MENU_FROM - 1, MENU_FROM, 1280, 1440, 1679, 1680, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(async () => {
       const p = await places(page);
@@ -24,7 +26,7 @@ test("from 1280px the schedule and Came in stand side by side under the list wit
   }
 });
 
-test("with one line in the list and four messages in, the whole evening wrap-up is inside a window 900px high from 1280px", async ({ page, baseURL }) => {
+test("with one line in the list and four messages in, the whole evening wrap-up is inside a window 900px high where two columns fit", async ({ page, baseURL }) => {
   await serveEvening(page, baseURL);
   await openScreen(page, "today");
   for (const width of [1280, 1440, 1680]) {
@@ -35,7 +37,7 @@ test("with one line in the list and four messages in, the whole evening wrap-up 
   }
 });
 
-test("a line opened from 1280px takes the right column, and the list, the schedule and Came in hold still", async ({ page, baseURL }) => {
+test("a line opened where two columns fit takes the right column, and the list, the schedule and Came in hold still", async ({ page, baseURL }) => {
   await serveEvening(page, baseURL);
   await page.setViewportSize({ width: 1440, height: 900 });
   await openScreen(page, "today");

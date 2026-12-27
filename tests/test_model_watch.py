@@ -184,14 +184,14 @@ def test_a_newer_model_of_the_same_family_gives_one_line_with_the_cost_change_an
     tmp_path, monkeypatch
 ):
     ws, client = start(tmp_path, monkeypatch, follow=False)
-    runs(ws)  # 3 runs of a million tokens in and 200,000 out over 7 days
+    runs(ws)  # 3 runs of a million tokens in and 200,000 out, on one day of the window
     watch = Watch(ws, listing({NEWER: DEAR}, extra=[NEWER, f"x-{LARGE}-0"]))
     assert watch.run() == []
     (line,) = today(client, ws)
     assert (line["group"], line["account"], line["state"], line["names"]) == ("decide", "acct", "newer", ["routine"])
     assert line["candidates"] == {"routine": NEWER} and line["reason"] == "costs_more"
-    # 3 runs over 7 days: (3M * 3.0 + 0.6M * 9.0) / 7 against (3M * 1.0 + 0.6M * 5.0) / 7, per day
-    assert line["usd_per_day"] == pytest.approx(((3 * 3.0 + 0.6 * 9.0) - (3 * 1.0 + 0.6 * 5.0)) / 7, abs=1e-3)
+    # The day there was work: 3M * 3.0 + 0.6M * 9.0 against 3M * 1.0 + 0.6M * 5.0, never spread over the whole window
+    assert line["usd_per_day"] == pytest.approx((3 * 3.0 + 0.6 * 9.0) - (3 * 1.0 + 0.6 * 5.0), abs=1e-3)
     assert used(ws)["routine"] == "acct/default", "nothing switches without the person"
 
 
@@ -470,7 +470,7 @@ def test_a_price_rise_on_the_current_model_is_reported_and_a_fall_is_not(tmp_pat
     Watch(ws, listing({CURRENT: (1.5, 5.0)})).run(NOW + timedelta(days=7))
     (line,) = today(client, ws)
     assert line["state"] == "price" and line["names"] == ["routine"] and line["candidates"] == {}
-    assert line["usd_per_day"] == pytest.approx((3 * 0.5) / 7, abs=1e-3)
+    assert line["usd_per_day"] == pytest.approx(3 * 0.5, abs=1e-3)
     assert used(ws)["routine"] == "acct/default", "a price rise involves no switch"
     assert client.post(f"{api(client, ws)}/ai/model-watch/acct/price/not-now").status_code == 200
     assert today(client, ws) == []

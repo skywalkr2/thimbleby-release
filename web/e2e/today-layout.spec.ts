@@ -32,7 +32,7 @@ const measure = (page: Page) =>
     const decideRow = document.querySelector('[data-row-type="decide"]')?.closest("[data-queue-line]") ?? null;
     const decide = box(decideRow);
     const day = document.querySelector("[data-today-day]");
-    // The day's cards: many entries make them taller than the queue. From 1280px the right column stands apart from them.
+    // The day's cards: many entries make them taller than the queue. Where the window holds both the right column stands apart from them.
     const rail = box(day);
     const side = box(document.querySelector("[data-today-rail]"));
     return {

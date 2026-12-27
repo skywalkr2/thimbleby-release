@@ -7,6 +7,7 @@ booking or order code) that both messages hold. The messages are outside data, n
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -94,10 +95,19 @@ def _moment(value: Any) -> datetime | None:
     return when if when.tzinfo else when.replace(tzinfo=UTC)
 
 
-def related(ws: Workspace, store: Store, cfg: Config, saved: Stored | None) -> list[tuple[Stored, str]]:
+def related(
+    ws: Workspace,
+    store: Store,
+    cfg: Config,
+    saved: Stored | None,
+    only: Callable[[Stored], bool] | None = None,
+    among: list[Stored] | None = None,
+) -> list[tuple[Stored, str]]:
     """The mail snapshots (any folder) that arrived after the watched message `saved` and come from its sender
-    address or name a reference it holds, newest first, each with its saved text; at most the configured number."""
-    if saved is None:
+    address or name a reference it holds, newest first, each with its saved text; at most the configured number.
+    With `only`, just the messages it accepts, asked before any text is read. `among` is
+    the snapshots to look through, for a caller that found the likely ones; every one when it isn't given."""
+    if saved is None or among == []:
         return []
     view = store.read()
     watched = saved.data.get("watched") or {}
@@ -112,7 +122,7 @@ def related(ws: Workspace, store: Store, cfg: Config, saved: Stored | None) -> l
     own = ((this.data.get("message") or {}).get("received")) if this is not None else None
     since = _moment(own or saved.data.get("received_at"))
     found: list[tuple[datetime, Stored, str]] = []
-    for snap in view.list("snapshot"):
+    for snap in view.shared_list("snapshot") if among is None else among:
         if (
             (this is not None and snap.id == this.id)
             or not snap.data.get("message")
@@ -122,6 +132,8 @@ def related(ws: Workspace, store: Store, cfg: Config, saved: Stored | None) -> l
             continue
         when = _moment(snap.data["message"].get("received") or snap.data.get("seen_at"))
         if since is not None and when is not None and when <= since:
+            continue
+        if only is not None and not only(snap):
             continue
         body = ws.sources_dir / f"{snap.data['content_hash']}.txt"
         body_text = body.read_text(encoding="utf-8") if body.exists() else ""
@@ -137,13 +149,22 @@ def related(ws: Workspace, store: Store, cfg: Config, saved: Stored | None) -> l
     return [(snap, body) for _when, snap, body in found[: cfg.dispatch.knowledge.related_mail_items]]
 
 
-def packet_section(ws: Workspace, store: Store, cfg: Config, saved: Stored | None) -> str:
-    """The related messages as outside blocks, each with its subject, sender, date, folder and first lines; empty
-    when none is related or the setting is 0."""
+def packet_section(
+    ws: Workspace,
+    store: Store,
+    cfg: Config,
+    saved: Stored | None,
+    *,
+    only: Callable[[Stored], bool] | None = None,
+    head: str | None = None,
+    among: list[Stored] | None = None,
+) -> str:
+    """The related messages (those `only` accepts, out of `among` when given) as outside blocks, each with its
+    subject, sender, date, folder and first lines, under `head`; empty when none is related or the setting is 0."""
     if cfg.dispatch.knowledge.related_mail_items <= 0:
         return ""
     blocks = []
-    for snap, body in related(ws, store, cfg, saved):
+    for snap, body in related(ws, store, cfg, saved, only, among):
         message = snap.data["message"]
         marks = f' folder="{quoted_attribute(message.get("where") or "inbox")}"'
         if message.get("received"):
@@ -156,7 +177,7 @@ def packet_section(ws: Workspace, store: Store, cfg: Config, saved: Stored | Non
         )
     if not blocks:
         return ""
-    head = (
+    head = head or (
         "Later mail, in any folder, from the same sender or naming the same reference as this message. Read it to "
         "see whether it called off the booking, appointment or delivery this message confirms:"
     )

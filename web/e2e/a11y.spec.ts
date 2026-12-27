@@ -11,6 +11,8 @@ async function openAsk(page: Page) {
   const open = page.getByRole("dialog").or(page.getByRole("complementary", { name: /^Ask / }));
   for (let i = 0; i < 3 && (await open.count()) > 0; i++) await page.keyboard.press("Escape");
   await expect(open).toHaveCount(0);
+  // The header as it is drawn at the window's own width, a frame after a change of it.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   const field = page.getByRole("banner").getByRole("searchbox");
   const phone = page.getByRole("button", { name: "Search", exact: true }).first();
   await expect(field.or(phone)).toBeVisible();

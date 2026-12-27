@@ -14,6 +14,8 @@ from api.schemas import (
     CatchUpStarted,
     KnowledgeGuesses,
     KnowledgeNarrow,
+    KnowledgeRight,
+    KnowledgeRightAnswer,
     KnowledgeTermAdd,
     KnowledgeView,
     LearnedLine,
@@ -30,13 +32,26 @@ from api.schemas import (
     RuleView,
 )
 from api.scoped import read_scoped
-from engine import catch_up, knowledge, knowledge_use, people_to_add, person_look, proposals, sides
+from engine import (
+    catch_up,
+    knowledge,
+    knowledge_use,
+    learn,
+    people_to_add,
+    person_look,
+    plain_wording,
+    proposals,
+    right_instead,
+    sides,
+    to_you,
+)
 from engine import learned as card_learning
 from engine.applier import apply_as_person
 from engine.config import Config
+from engine.contacts import all_values
 from engine.dispatcher import SAY_WHO_FIRST, signal
 from engine.id_words import title_of
-from engine.origin import origins
+from engine.origin import origins, whose_words
 from engine.records import Rule, Scope
 from engine.route_words import refusal_words, said
 from engine.rule_review import due, review, take_back_not_now
@@ -45,8 +60,6 @@ from engine.storage.store import CONFLICT_WORDS
 from engine.today import local_day, zone
 from engine.worker import Events, Worker
 
-#: The reason kept on an entry the person said was wrong.
-WRONG_REASON = "Said to be wrong"
 Kind = Literal["lesson", "glossary_entry", "routing_entry", "style_note"]
 Status = Literal["proposed", "active", "discarded", "expired", "retired"]
 
@@ -61,16 +74,22 @@ def _view(
 ) -> KnowledgeView:
     data = dict(stored.data)
     side = knowledge.default_reach(view, cfg, stored)
-    own = {name: data.get(name) for names in knowledge.OWN_FIELDS.values() for name in names}
+    shown = KnowledgeView.model_fields
+    own = {name: data.get(name) for names in knowledge.OWN_FIELDS.values() for name in names if name in shown}
+    source_id = (data.get("evidence") or {}).get("source")
+    cited = view.get("source", source_id) if source_id else None
+    # What the person wrote keeps their own words; what the assistant learned is said to them.
+    to_them = str if data["origin"] == "person" else to_you.speaker(view, cfg)
     return KnowledgeView(
         id=stored.id,
         kind=stored.kind,
         version=stored.version,
-        text=data["text"],
+        text=to_them(data["text"]),
         status=data["status"],
         learned_from=data["origin"],
         pack=data.get("pack"),
         trust=data["trust"],
+        words=whose_words(cited.data if cited is not None else None),
         learned_at=data["learned_at"],
         kept_by=data.get("kept_by"),
         kept_at=data.get("kept_at"),
@@ -82,6 +101,8 @@ def _view(
         messages=proposals.corroboration(view, data, cfg),
         reach_side=side,
         reach_side_name=sides.side_name_of(view, cfg, side),
+        handling=_handling(view, stored),
+        **_whose(view, data.get("mail")),
         **_use(uses, stored.id),
         **{
             name: value
@@ -89,6 +110,28 @@ def _view(
             if name in knowledge.OWN_FIELDS[stored.kind] and (value is not None or name == "negative")
         },
     )
+
+
+def _handling(view: Any, stored: Any) -> bool:
+    """Whether a lesson says what to do with things (which mail is work, what to make of it) rather than what is so."""
+    if stored.kind != "lesson":
+        return False
+    if stored.data.get("mail") or plain_wording.says_what_to_do(stored.data["text"]):
+        return True
+    signal = view.get("signal", stored.data["signal"]) if stored.data.get("signal") else None
+    return signal is not None and learn.says_work(view, signal.data) is not None
+
+
+def _whose(view: Any, mail: dict[str, Any] | None) -> dict[str, Any]:
+    """Whose mail an entry is only for: the sender by the name on file, else by their address."""
+    sender = (mail or {}).get("sender")
+    if not sender:
+        return {"only_conversation": True} if mail else {}
+    named = (
+        p for p in view.list("person") if sender in {str(a).lower() for a in all_values(p.data.get("how_to_reach"))}
+    )
+    person = next(named, None)
+    return {"only_mail_from": person.data["full_name"] if person is not None else sender}
 
 
 def _rule(stored: Any, origin: dict[str, Any] | None, uses: dict[str, knowledge_use.Use]) -> RuleView:
@@ -127,14 +170,21 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         return found
 
     def act(
-        found: Any, op: dict[str, Any], summary: str, kind: str, first: list[dict[str, Any]] | None = None
+        found: Any,
+        op: dict[str, Any],
+        summary: str,
+        kind: str,
+        first: list[dict[str, Any]] | None = None,
+        *,
+        wrong: bool = False,
     ) -> Applied:
-        """One change with one Undo: what has to go `first`, then the op itself."""
+        """One change with one Undo: what has to go `first`, then the op itself. The correction "That's wrong"
+        (`wrong`) names the change, so its Undo takes back what the person said is right instead too."""
         try:
             changeset = apply_as_person(store, cfg, [*(first or []), op], summary)
         except (StoreError, ValueError) as err:
             raise HTTPException(status_code=409, detail=refusal_words(err)) from None
-        signal(store, kind, [found.id])
+        signal(store, kind, [found.id], changeset=changeset if wrong else None)
         events.wrote()
         return Applied(changeset=changeset)
 
@@ -261,13 +311,14 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         return act(found, {"op": op, "id": found.id}, titled("stopped", found), "retired")
 
     def person_offers() -> list[PersonOfferView]:
+        to_them = to_you.speaker(store.read(), cfg)
         return [
             PersonOfferView(
                 id=row.id,
                 version=row.version,
                 name=row.name,
                 address=row.address,
-                why=row.why,
+                why=to_them(row.why),
                 relation=row.relation,
                 sides=row.sides,
                 count=row.count,
@@ -350,9 +401,31 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
         if found.data["status"] != "active":
             raise HTTPException(status_code=409, detail=said("routes.that_isnt_in_use"))
         if found.kind == "rule":
-            return act(found, {"op": "rule.retire", "id": found.id}, titled("wrong", found), "retired")
-        fields = {"status": "discarded", "discard_reason": WRONG_REASON}
-        return act(found, edit(found, fields), titled("wrong", found), "discarded")
+            return act(found, {"op": "rule.retire", "id": found.id}, titled("wrong", found), "retired", wrong=True)
+        fields = {"status": "discarded", "discard_reason": right_instead.WRONG_REASON}
+        return act(found, edit(found, fields), titled("wrong", found), "discarded", wrong=True)
+
+    @r.post("/knowledge/{entry_id}/right")
+    def right(entry_id: str, body: KnowledgeRight) -> KnowledgeRightAnswer:
+        """What is right instead, after "That's wrong": the person's words are kept as theirs in the entry's place, for
+        the sender, project or side they name, else for the entry's own. Words that would give power come back with why
+        and where they would apply, and are used once sent again with `confirmed`. Undoing "That's wrong" takes them
+        back too."""
+        try:
+            done = right_instead.say(store, cfg, entry_id, body.words, confirmed=body.confirmed)
+        except (StoreError, ValueError) as err:
+            raise HTTPException(status_code=409, detail=refusal_words(err)) from None
+        view = store.read()
+        made = view.get(knowledge.kind_of(done.entry) or "", done.entry) if done.entry else None
+        if made is not None:
+            events.wrote()
+        return KnowledgeRightAnswer(
+            changeset=done.changeset,
+            entry=_view(view, cfg, made, None, {}) if made is not None else None,
+            why=done.why,
+            applies_to=Scope.model_validate(done.reach.applies_to),
+            **_whose(view, done.reach.mail),
+        )
 
     @r.get("/knowledge/learned")
     def learned_lines() -> LearnedView:

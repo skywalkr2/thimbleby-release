@@ -81,15 +81,15 @@ test("activity says who changed which field of what, by the field's label and th
   const first = renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
   const activity = await screen.findByRole("region", { name: "Activity" });
   const rows = entriesOf(activity);
-  expect(rows[0]).toHaveTextContent("Helper changed due date on Send two spine options");
+  expect(rows[0]).toHaveTextContent("Helper changed the due date on Send two spine options");
   expect(within(rows[0]).getByText("Send two spine options").tagName).toBe("STRONG");
   expect(rows[1]).toHaveTextContent("You changed why they matter on Harbor");
-  expect(rows[2]).toHaveTextContent("Helper changed target date on Harbor");
+  expect(rows[2]).toHaveTextContent("Helper changed the target date on Harbor");
   expect(activity.textContent).not.toMatch(/·\s*(due|target|Why)/i);
   first.unmount();
   api("project", "PRJ-1", { name: "Harbor" }, shown);
   renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />, {}, { unnamed: true });
-  expect(entriesOf(await screen.findByRole("region", { name: "Activity" }))[0]).toHaveTextContent("Your assistant changed due date on Send two spine options");
+  expect(entriesOf(await screen.findByRole("region", { name: "Activity" }))[0]).toHaveTextContent("Your assistant changed the due date on Send two spine options");
 });
 
 test("the making of a record is one line that says added, or added in setup, and never a change of one of its fields", async () => {
@@ -412,6 +412,34 @@ test("an item the assistant filed by its own judgment says so on its page, and W
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-40/undo")).toBe(true));
 });
 
+test("an item filed with the project its message is about says so, and Wrong side? moves it", async () => {
+  const user = userEvent.setup();
+  const about = { ...FILED, by: "message" as const, word: "The Lighthouse", project: "PRJ-3", project_name: "The Lighthouse", side_name: "Business", move_to: null, move_to_name: null, move_options: [{ project: "PRJ-2", name: "Personal" }] };
+  const calls = api("action", "ACT-9", { text: "Send the proof", project: "PRJ-3" }, page({ kind: "action", id: "ACT-9", name: "Send the proof", filed: about }), {
+    "POST filing/wrong-side": () => ({ changeset: "CS-41", count: 1, lesson: null }),
+  });
+  renderApp(<RecordPage kind="action" id="ACT-9" onBack={() => {}} />);
+  expect(await screen.findByText("Filed under The Lighthouse: its message is about The Lighthouse")).toBeInTheDocument();
+  await user.selectOptions(screen.getByRole("combobox", { name: "Wrong side?" }), "It belongs on Personal");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST filing/wrong-side")?.body).toEqual({ kind: "action", id: "ACT-9", side: "PRJ-2", read_version: 3, with_message: false }));
+});
+
+test("the project a stranger's message seems to be about is offered, and moves the item there only when I say so, with Undo", async () => {
+  const user = userEvent.setup();
+  const offered = { ...FILED, by: "judgment" as const, word: null, side_name: "Personal", move_to: null, move_to_name: null, move_options: [], suggested: { project: "PRJ-3", name: "The Lighthouse", side: "PRJ-1" } };
+  const calls = api("action", "ACT-10", { text: "Send the proof", project: "PRJ-2" }, page({ kind: "action", id: "ACT-10", name: "Send the proof", filed: offered }), {
+    "POST filing/wrong-side": () => ({ changeset: "CS-42", count: 1, lesson: null }),
+    "POST changesets/CS-42/undo": () => ({ restored: ["ACT-10"], skipped: [] }),
+  });
+  renderApp(<RecordPage kind="action" id="ACT-10" onBack={() => {}} />);
+  expect(await screen.findByText("Its message seems to be about The Lighthouse.")).toBeInTheDocument();
+  expect(calls.some((c) => c.route === "POST filing/wrong-side")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Move to The Lighthouse" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST filing/wrong-side")?.body).toEqual({ kind: "action", id: "ACT-10", side: "PRJ-1", project: "PRJ-3", read_version: 3, with_message: false }));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-42/undo")).toBe(true));
+});
+
 test("an item the assistant filed by words says why on its page, and Move to the other side edits its project with Undo", async () => {
   const user = userEvent.setup();
   const calls = api(
@@ -678,7 +706,7 @@ test("someone else's page keeps its own words, their details and who they are to
   expect(screen.queryByText("Name verified")).toBeNull();
   // Who they are is said once, under the heading, and not again as a row of the card.
   expect(screen.queryByText("Who they are")).toBeNull();
-  expect(screen.getAllByText("my sister")).toHaveLength(1);
+  expect(screen.getAllByText("your sister")).toHaveLength(1);
   // How the person works with them is a question about people at work, and a sister isn't one.
   expect(screen.queryByText("How you work with them")).toBeNull();
 });

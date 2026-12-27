@@ -1,11 +1,12 @@
 // The sidebar (design 7.1, 7.13): Today with its count, then Work, then Records, then Sources, Add-ons and Settings at the
 // bottom. Every entry is a real link, so it can be bookmarked, opened in a new tab and reached with Back. It is 232px with
-// labels from 1280px (below that the list would lose its width to the menu) and a 64px icon rail below that, where each icon has a
-// tooltip with its whole name (on hover and on keyboard focus); the person can collapse or pin it at any width, remembered on this
-// device. It holds no side: the side the screens show is the header's "Filter by side", and each side's page is reached from Projects.
+// labels while the page has room for two columns beside it (lib/widths.ts), and a 64px icon rail below that, where each icon has a
+// tooltip with its whole name (on hover and on keyboard focus). The person can collapse it, remembered on this device; in a narrow
+// window it gives way first, also when they had it open, and opens again by itself; there the toggle opens it for as long as the window is narrow. It holds no side: the side the screens show is the header's "Filter by side", and each side's page is reached from Projects.
 import { useState } from "react";
 import { Link } from "react-aria-components";
 import { useMediaQuery } from "../lib/media";
+import { MENU_QUERY } from "../lib/widths";
 import { viewHref, type View } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { GroupLabel } from "../ui/GroupLabel";
@@ -27,12 +28,16 @@ function saved(): "collapsed" | "expanded" | null {
   }
 }
 
-/** Whether the sidebar shows labels: the person's choice for this device, or else by width (labels from 1280px, the icon rail from 1024px to 1279px: design 7.13). */
+/** Whether the sidebar shows labels: with room for it, unless the person collapsed it on this device; without, only while they have it open. */
 export function useSidebarMode(): { expanded: boolean; toggle: () => void } {
-  const wide = useMediaQuery("(min-width: 1280px)");
+  const wide = useMediaQuery(MENU_QUERY);
   const [pref, setPref] = useState(saved);
-  const expanded = pref ? pref === "expanded" : wide;
+  // Opened in a window with no room for it, until the window has room again.
+  const [openHere, setOpenHere] = useState(false);
+  if (wide && openHere) setOpenHere(false);
+  const expanded = wide ? pref !== "collapsed" : openHere;
   const toggle = () => {
+    if (!wide) return setOpenHere(!openHere);
     const next = expanded ? "collapsed" : "expanded";
     setPref(next);
     try {

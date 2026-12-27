@@ -20,10 +20,13 @@ from engine import (
     answer_pointed,
     areas,
     audience,
+    correspondents,
     days_off,
     document_author,
     ended_questions,
+    late_cancellation,
     long_input,
+    mail_reach,
     new_terms,
     pointed_parts,
     provenance,
@@ -55,6 +58,7 @@ from engine.prompts import render
 from engine.records import PackSearch, Rule, RunKnowledge, SectionBound
 from engine.refusals import seed_section
 from engine.scan_limits import scanned
+from engine.search import FoundWords
 from engine.storage import Store, Stored, StoreError
 from engine.tasks import TaskKind, settings
 from engine.texts import text_presence
@@ -91,6 +95,7 @@ class Packet:
     too_long: bool
     untrusted_material: bool = False  # a plugin's packet carried content that isn't the person's own words
     cites: str | None = None  # what quotes from raw_input are cited as, when it isn't a saved source
+    places: tuple[tuple[str, str], ...] = ()  # for an ask, raw_input's parts by what they hold (`cite_places`)
     about: tuple[str, str] | None = None  # (kind, id) of the record the work is about
     draft_base: int | None = None  # for a draft, the number of the field's version it is made from
     anchor_units: list | None = None  # for an anchored draft, the base text's units the ids number
@@ -98,6 +103,7 @@ class Packet:
     knowledge: RunKnowledge | None = None  # what the packet gave the run from what was learned (design 6.22)
     provenance: provenance.Provenance | None = None  # the sides and level of what it carries, known by the server
     pointed: pointed_parts.Resolved | None = None  # the saved links and files the person's own words pointed at
+    found: tuple[FoundWords, ...] = ()  # the words a search showed beside the request, and where each is from
     read_part: long_input.Part | None = None  # for a watched item past the largest input: the part of it that is read
     written_for: provenance.Scope | None = None  # the sides it was written from, when its builder chose them itself
 
@@ -325,6 +331,13 @@ def _build(ws: Workspace, store: Store, cfg: Config, req: Stored, today: date) -
             request_parts.append(related)
     elif kind.name == "notes" and req.data.get("intake_older"):
         request_parts.append(render("notes-older", {}, ws.root))
+    if kind.name == "notes" and saved is not None and saved.data.get("watched"):
+        if over := late_cancellation.over_entries(store.read(), cfg, raw, today):
+            request_parts.append(over)
+        if req.data.get("source_role") != "deleted" and (later := late_cancellation.later_mail(ws, store, cfg, saved)):
+            request_parts.append(later)
+        if since := correspondents.later_section(store, cfg, saved, raw):
+            request_parts.append(since)
     if kind.name == "notes" and req.data.get("older_item"):
         request_parts.append(render("notes-older-item", {}, ws.root))
     place = PLACE_LINES.get(_place_of(store, saved))
@@ -500,6 +513,8 @@ def _learned(
     bound to one item's side but is about `sides` brings in only the lessons, rules and terms that are general or tied
     to those sides."""
     settings = budgets or cfg.dispatch.knowledge
+    from engine import sides as side_rules
+
     view = store.read()
     named = [*projects, *(source.data.get("projects", []) if source is not None else [])]
     if learns:
@@ -521,6 +536,10 @@ def _learned(
 
     seeds = seed_section(view, kind.name, settings, today=today, here=zone(cfg))
     named_people = people.mentioned_in(text) if learns else frozenset()
+    # A side's own project says where the mailbox is, not what a message is about.
+    subjects = set(in_input) - set(side_rules.side_ids(view, cfg))
+    about_projects = with_ancestors(view, subjects)
+    mail = mail_reach.of_item(view, cfg, {"source": source.id}, about_projects) if source is not None else None
     per_input = per_input_section(
         view,
         kind.name,
@@ -535,6 +554,7 @@ def _learned(
         hide=hide,
         about=about,
         keep=keep,
+        mail=mail,
     )
     stable_text = "\n\n".join(part for part in (stable.text, seeds.text) if part)
 
@@ -804,7 +824,7 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
     """An ask (design 6.25): the stable part holds the op reference, what this install can do, the settings and the
     records; the request holds the guide sections chosen for the question, then the question. All of the material
     may be quoted, and an answer's quotes must come from it."""
-    from engine import conversation
+    from engine import cite_places, conversation
     from engine.help import capability_lines, guide_for, settings_lines
 
     question = req.data.get("note") or ""
@@ -817,7 +837,12 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
     # Older history the message needs, found by the core's own search at the level the answering accounts may see.
     from engine.dispatcher import _data_level
 
-    older = conversation.history(ws, store, cfg, req, *place, _data_level(store, req.data)) if place else None
+    level = _data_level(store, req.data)
+    older = (
+        conversation.history(ws, store, cfg, req, *place, level)
+        if place
+        else conversation.matching(ws, store, cfg, req, level)
+    )
     saved, saved_outside = conversation.saved_text(ws, store, cfg, *place) if place else ("", False)
     if saved:
         # A saved input's own words are shown as what they are: outside text when it came from outside, never guidance.
@@ -914,9 +939,17 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
         or has_marked_words(earlier_block)
         or pointed.untrusted,
         cites="help",
+        places=(
+            (cite_places.RECORDS, records),
+            (cite_places.RECORDS, older_block),
+            *(((f"{cite_places.ONE_RECORD}{place[1]}", record_block),) if place else ()),
+            (cite_places.SETTINGS, configured),
+            (cite_places.GUIDE, sections),
+        ),
         knowledge=log,
         data_level=pointed.level(),
         pointed=pointed,
+        found=older.found if older is not None else (),
     )
 
 
@@ -1850,7 +1883,7 @@ def _people(store: Store, cfg: Config, only: frozenset[str] | None = None, *, bo
         if d.get("relation") and p.id != pm and scope is not None and personal_side in scope.sides:
             bits.append("relation: " + _person_words(reader, p, str(d["relation"]), "relation"))
         if p.id == pm:
-            bits.append("this is the user")
+            bits.append('this is the user: "you" and "your" in what is recorded mean them')
         else:
             bits.append(_STANCE_WORDS[stance_of(store.read(), cfg.steward, p.id, side)] if facts else "")
             if not bits[-1]:
@@ -1893,6 +1926,43 @@ def _value_lists(store: Store) -> str:
     )
 
 
+#: The most of a side's summary shown where the sides are listed, in characters.
+_SIDE_SUMMARY = 160
+#: What each kind of side is to the person.
+_SIDE_IS = {"business": "the user's own business", "job": "a job the user has", None: "the user's own life"}
+
+
+def _side_line(view: Any, cfg: Config, side: str, name: str, pm: str | None, stops: list[Any]) -> str:
+    """One side as the assistant is told of it: its number and name, what it is to the person, their part in it when
+    they don't run it, and its summary, short and marked when it came from outside."""
+    from engine import project_stop, sides
+    from engine.scope import DEFAULT_ROLE, role_of
+
+    kind = next((s.kind for s in sides.side_list(view, cfg) if s.project == side), None)
+    record = view.get("project", side)
+    role = role_of(view, side, pm)
+    summary = project_stop.shown(record.data.get("summary") if record is not None else None, _SIDE_SUMMARY, *stops)
+    return (
+        f"- {side} | {name} | {_SIDE_IS[kind]}"
+        + (f" | the person's part: {role}" if role != DEFAULT_ROLE else "")
+        + (f" | {_marked_if_outside(view, record, summary, 'summary')}" if summary else "")
+    )
+
+
+#: The fields that say where a project stands, beside its summary, as the projects list names them.
+_STANDING = {"status": "status", "phase": "stage", "target": "target"}
+
+
+def _stands(view: Any, project: Any) -> str:
+    """Where a project stands now, beside its summary: each of these it has, marked when its words came from outside."""
+    d = project.data
+    return "".join(
+        f" | {name} now: {_marked_if_outside(view, project, str(d[field]), field)}"
+        for field, name in _STANDING.items()
+        if d.get(field)
+    )
+
+
 def _projects(
     store: Store,
     cfg: Config,
@@ -1902,10 +1972,10 @@ def _projects(
     summaries: bool = False,
 ) -> str:
     """The projects, each with its links and, when it isn't one the person runs, the person's part in it, so a project
-    they only watch gets facts, not actions or questions to others, from the first answer. With `summaries`, for a run
-    that may write a new one, each project's present summary is there too, short. The sides are listed apart,
-    as groups that hold projects, never as projects (design 6.32). With a `reach` (the projects a draft about an area
-    may draw on), only those are listed."""
+    they only watch gets facts, not actions or questions to others, from the first answer. With `summaries`,
+    for a run that may change where one stands, each project's present status, stage, target and summary (short) are
+    there too. The sides are listed apart, as groups that hold projects, never as projects (design 6.32). With a
+    `reach` (the projects a draft about an area may draw on), only those are listed."""
     from engine import project_stop, sides
     from engine.scope import DEFAULT_ROLE, role_of
 
@@ -1934,11 +2004,12 @@ def _projects(
             + (f" | side: {groups[side]}" if side in groups else "")
             + (f" | links: {_person_words(view, p, links, 'links')}" if links else "")
             + (part if role != DEFAULT_ROLE else "")
+            + (_stands(view, p) if summaries else "")
             + (f" | summary now: {_marked_if_outside(view, p, now, 'summary')}" if now else "")
         )
     shown = "\n".join(lines) or "(none)"
     kept = [
-        f"- {i} | {name}"
+        _side_line(view, cfg, i, name, pm, stops)
         for i, name in groups.items()
         if (reach is None or i in reach) and (scope is None or not scope.hides_project(i))
     ]

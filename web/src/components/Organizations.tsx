@@ -28,8 +28,6 @@ import { SearchField } from "../ui/SearchField";
 import { matchesTyped, textFilterShown } from "../lib/filterbar";
 import { undone } from "../lib/undo-outcome";
 
-/** The width the priority columns (name, people, side and the menu) need beside the pane. */
-const ORGS_FIT = 420;
 
 /** One labelled fact of the detail; nothing when there is none. */
 const fact = (label: string, value: React.ReactNode) =>
@@ -78,7 +76,6 @@ export function Organizations(props: { adding: boolean; onAddClose: () => void }
       <ListDetail
         title={selected?.name ?? ""}
         onClose={() => setChosen(null)}
-        fit={ORGS_FIT}
         detail={
           selected ? (
             <>

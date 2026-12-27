@@ -476,6 +476,8 @@ def test_a_message_another_mailbox_holds_is_taken_in_once_without_reading_that_m
             store.read().get("source", r.data["source"]).data["watched"]["key"] for r in made if r.data.get("source")
         }
         assert handed == {"own-b"}  # the copy the first mailbox already took in is not handed in again
-        assert parsed == []  # none of the first mailbox's saved messages was read to find that out
+        # Of the first mailbox's saved messages only the copy itself was read, to see that the same person sent it.
+        (saved,) = [s for s in store.read().list("snapshot") if s.data["source"] == "a" and s.data["key"] == "same-a"]
+        assert set(parsed) == {saved.id}
     finally:
         store.close()

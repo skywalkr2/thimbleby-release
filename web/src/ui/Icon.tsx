@@ -79,6 +79,13 @@ const SHAPES = {
   chat: <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />,
   close: <path d="M6 6l12 12 M18 6L6 18" />,
   alert: <path d="M12 3l10 18H2z M12 10v5 M12 18h.01" />,
+  truck: (
+    <>
+      <path d="M3 6h11v10H3z M14 10h4l3 3v3h-7" />
+      <circle cx="7.5" cy="17.5" r="1.5" />
+      <circle cx="17.5" cy="17.5" r="1.5" />
+    </>
+  ),
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   refresh: <path d="M20 11a8 8 0 0 0-14.5-4.2 M4 5v4h4 M4 13a8 8 0 0 0 14.5 4.2 M20 19v-4h-4" />,
   sun: (

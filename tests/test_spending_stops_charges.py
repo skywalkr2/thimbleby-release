@@ -25,7 +25,7 @@ def test_after_the_limit_a_flat_account_is_admitted_and_counts_no_money(cfg, sto
     router, seen = router_with(setup(cfg, store, main_flat=True), store, {"main": answer})
     router.call(task(0.08), request_id="REQ-1")  # the review's probe: paid spent the day, then flat rate
     assert len(seen) == 1 and len(runs(store)) == 2
-    assert spending.totals(store, NOW)[0] == pytest.approx(LIMIT), "a flat run adds no spending"
+    assert spending.totals(store, cfg, NOW)[0] == pytest.approx(LIMIT), "a flat run adds no spending"
     assert spending.held(store) == []
 
 

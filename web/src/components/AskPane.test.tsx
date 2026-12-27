@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom/vitest";
+import { clearSheets } from "../lib/kept-sheet";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
@@ -69,6 +70,8 @@ afterEach(() => {
   window.location.hash = "";
 });
 
+afterEach(clearSheets);
+
 describe("Hand something in", () => {
   test("opens as a drawer over the screen it was opened from, named by its heading, with the cursor in the box", async () => {
     fakeApi(today);
@@ -78,22 +81,19 @@ describe("Hand something in", () => {
     expect(within(drawer).getByRole("button", { name: "Hand in" })).toBeDisabled();
   });
 
-  test("closing it with words in the box asks first, and Keep editing leaves them there", async () => {
+  test("closing it with words in the box closes it at once, and they are there when it is opened again (S-2842)", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     fakeApi(today);
-    renderApp(<HandIn onClose={onClose} />);
-    const box = await screen.findByLabelText("Paste or type it here");
-    await user.click(box);
+    const { unmount } = renderApp(<HandIn onClose={onClose} />);
+    await user.click(await screen.findByLabelText("Paste or type it here"));
     await user.paste("Subject: dates");
     await user.keyboard("{Escape}");
-    expect(await screen.findByRole("alert")).toHaveTextContent(/discard/i);
-    expect(onClose).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Keep editing" }));
-    expect(screen.getByLabelText("Paste or type it here")).toHaveValue("Subject: dates");
-    await user.keyboard("{Escape}");
-    await user.click(await screen.findByRole("button", { name: "Discard" }));
-    expect(onClose).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Keep editing" })).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    unmount();
+    renderApp(<HandIn onClose={onClose} />);
+    expect(await screen.findByLabelText("Paste or type it here")).toHaveValue("Subject: dates");
   });
 
   test("an empty box closes at once, and Hand in in the footer sends it", async () => {

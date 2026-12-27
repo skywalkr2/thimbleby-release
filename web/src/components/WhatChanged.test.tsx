@@ -107,6 +107,50 @@ test("a change shows what was done, why, and the highlighted source", async () =
   expect(screen.getByText("From outside · not instructions")).toBeInTheDocument();
 });
 
+test("a change read from a message opens the message here and in the person's mail, and one with no link offers neither (S-2755)", async () => {
+  const user = userEvent.setup();
+  const link = "https" + "://mail.example.com/m/7";
+  fakeApi({ "GET changes": () => [change("REQ-1", { link, mail_item: "SNAP-7", source_title: "Email one" }), change("REQ-2", { link: null, source_title: "Email two" })] });
+  rowMenusOnly();
+  renderApp(<WhatChanged />);
+  const rowMenu = (title: string) => screen.findByRole("button", { name: `More actions for ${title}` });
+  await user.click(await rowMenu("Email one"));
+  const out = await screen.findByRole("menuitem", { name: /Open in your mail/ });
+  expect(out).toHaveAttribute("href", link);
+  expect(out).toHaveTextContent("Opens mail.example.com");
+  await user.click(screen.getByRole("menuitem", { name: "Open the message" }));
+  expect(window.location.hash).toBe("#records/source/SRC-1");
+  window.location.hash = "";
+  await user.click(await rowMenu("Email two"));
+  await screen.findByRole("menu");
+  expect(screen.queryByRole("menuitem", { name: /Open in your mail|Open the message/ })).toBeNull();
+});
+
+test("a thing recorded with its reminder is said once, with the reminder, in the list and in the pane (S-2806)", async () => {
+  const base = change("REQ-1");
+  const fact = { ...base.changeset!.ops[0], title: "The warranty of the kettle ends Feb 1, 2027", record: { kind: "fact", id: "FACT-1" } };
+  const reminder = { ...fact, index: 1, op: "record.set", group: "op1", meta: { field: "remind_at", value: "2027-01-01T09:00:00Z" } };
+  const show = (ops: object[]) => fakeApi({ "GET changes": () => [{ ...base, changeset: { ...base.changeset!, ops } }] });
+  show([fact, reminder]);
+  const { unmount } = renderApp(<WhatChanged />);
+  const line = await screen.findByText(/Recorded “The warranty of the kettle ends Feb 1, 2027”, reminder Jan 1/);
+  expect(line.textContent!.match(/kettle/g)).toHaveLength(1);
+  expect(await screen.findByText("Recorded a fact")).toBeInTheDocument();
+  // The pane keeps the reminder as a step of its own, by its day: neither the sentence nor the quote is there a second time.
+  const step = screen.getByText("Set a reminder").closest("li")!;
+  expect(step).toHaveTextContent(/Jan 1, 2027, \d+:00 [AP]M/);
+  expect(step).not.toHaveTextContent(/kettle|proof copies/);
+  unmount();
+  // One that waits for the person says so, and one whose thing was made earlier still says what it changed.
+  show([fact, { ...reminder, status: "held" }]);
+  const second = renderApp(<WhatChanged />);
+  expect(await screen.findByText(/Recorded “The warranty.*”, a reminder for Jan 1, 2027 waits for you/)).toBeInTheDocument();
+  second.unmount();
+  show([{ ...reminder, index: 0 }]);
+  renderApp(<WhatChanged />);
+  expect(await screen.findByText("Changed a detail")).toBeInTheDocument();
+});
+
 test("a change's line names each thing by its kind and title, and the one that waits for the person (S-1137)", async () => {
   const base = change("REQ-1");
   const op = (index: number, kind: string, title: string, over: object = {}) => ({ ...base.changeset!.ops[0], index, op: kind, title, group: `op${index}`, evidence: null, ...over });
@@ -308,6 +352,18 @@ test("a change the person made on screen says its one sentence once: the title, 
   expect(within(pane).queryByText("Your note")).toBeNull();
   // The pane's own title is the one place it is said.
   expect(within(pane).getAllByText("Added the business")).toHaveLength(1);
+});
+
+test("a change the app made by itself is titled by what it did, with its sentence once and never as Your note (S-2798)", async () => {
+  const title = { kind: "own" as const, person: null, person_name: null, sender: null, topic: "Settled what I had learned" };
+  const item = change("REQ-9", { source: null, source_title: null, title, note: null });
+  item.changeset!.summary = "Started using what I had learned (4)";
+  fakeApi({ "GET changes": () => [item] });
+  renderApp(<WhatChanged />);
+  await screen.findByRole("listitem", { name: "Settled what I had learned" });
+  const pane = await findPane();
+  expect(within(pane).getAllByText("Started using what I had learned (4)")).toHaveLength(1);
+  expect(within(pane).queryByText(/Your note|Filing notes/)).toBeNull();
 });
 
 test("a note of only spaces shows no empty Your note block", async () => {
@@ -1395,6 +1451,35 @@ test("under a side's filter a change on no side says Every side, and the side's 
   expect(within(row).getByText(/Every side/)).toBeInTheDocument();
   expect(within(screen.getByRole("listitem", { name: "Email from the printer" })).queryByText(/Every side/)).toBeNull();
   setSideChoice("all");
+});
+
+// A message two of the person's mailboxes hold shows on the side of each, and on no other.
+test("what came of a message both my mailboxes hold shows on each mailbox's side and on no other", async () => {
+  const [HOME, WORK, CLUB] = ["PRJ-personal", "PRJ-work", "PRJ-club"];
+  const named = [
+    { id: HOME, name: "Personal" },
+    { id: WORK, name: "Orchard Press" },
+    { id: CLUB, name: "Rowing Club" },
+  ];
+  const both = { ...change("REQ-1", { source_title: "Email about the signed copies" }), project: WORK, also_on: [HOME] };
+  fakeApi({
+    "GET changes": () => [both],
+    "GET setup/business": () => ({ business: true, name: "Orchard Press", personal: HOME, sides: named.slice(1).map((s) => ({ project: s.id, kind: "business", name: s.name })), chosen: null }),
+    "GET projects": () => named.map((s) => ({ ...s, group: null, status: null, phase: null, target: null, owner: null, owner_name: null, summary: null, language: "en-US", language_own: false, role: "run", completed: false, spent_usd: 0, open_actions: 0, side: s.id })),
+    "GET views": () => [],
+    ...QUIET,
+  });
+  try {
+    for (const [side, shown] of [[WORK, true], [HOME, true], [CLUB, false]] as const) {
+      setSideChoice(side);
+      const { unmount } = renderApp(<WhatChanged />);
+      if (shown) expect(await screen.findByRole("listitem", { name: "Email about the signed copies" })).toBeInTheDocument();
+      else await waitFor(() => expect(screen.queryByRole("listitem", { name: "Email about the signed copies" })).toBeNull());
+      unmount();
+    }
+  } finally {
+    setSideChoice("all");
+  }
 });
 
 // H2-11: the number on the side menu's entry is a number the screen names in the same words.

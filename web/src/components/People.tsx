@@ -10,7 +10,7 @@ import { useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAgo } from "../lib/ago";
 import { day } from "../lib/dates";
-import { whoTheyAre } from "../lib/people-who";
+import { relationToYou, whoTheyAre } from "../lib/people-who";
 import { onSides, useSideFilter, useSides } from "../lib/sides";
 import { viewHref, recordView } from "../lib/views";
 import { useWords } from "../lib/wording";
@@ -28,6 +28,7 @@ import { SearchField } from "../ui/SearchField";
 import { useSideSlot } from "../lib/marks";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ListState } from "../ui/ListState";
+import { AddedLine, useAddedWords, useSeen } from "./AddedBy";
 import { Organizations } from "./Organizations";
 import { Teams } from "./Teams";
 import styles from "./People.module.css";
@@ -46,8 +47,6 @@ import { DefinitionList, Definition } from "../ui/DefinitionList";
 const ALL = "";
 const NONE = "\u0001none";
 
-/** The width the priority columns (name, role, organization, open items and the menu) need beside the pane. */
-const PEOPLE_FIT = 520;
 
 export function People() {
   const { t, tn } = useWords();
@@ -64,7 +63,7 @@ export function People() {
   const [chosen, setChosen] = useState<string | null>(null);
   const [org, setOrg] = useState(ALL);
   const all = [...(people.data ?? [])]
-    .filter((p) => p.is_pm || onSides(p.sides, side.choice))
+    .filter((p) => !p.unlisted && (p.is_pm || onSides(p.sides, side.choice)))
     .sort((a, b) => (a.is_pm === b.is_pm ? a.name.localeCompare(b.name) : a.is_pm ? -1 : 1));
   const rows = all.filter((p) => (org === ALL || (org === NONE ? !p.org : p.org === org)) && matchesTyped(typed, p.name, p.aliases.join(" ")));
   const selected = all.find((p) => p.id === chosen) ?? null;
@@ -77,6 +76,7 @@ export function People() {
   const tags = (p: S["PersonView"]) => (
     <>
       {p.is_pm && <Pill tone="neutral">{t("setup.you")}</Pill>}
+      {p.is_new && <Pill tone="ok">{t("people.new")}</Pill>}
       {p.status === "left" && <Pill tone="neutral">{t("setup.left")}</Pill>}
       {p.track_only && <Pill tone="neutral">{t("people.watching")}</Pill>}
     </>
@@ -121,7 +121,7 @@ export function People() {
     </FormField>
   ) : null;
   // What the page holds, said once under the title: how many people and, beside sides, how many organizations.
-  const summary = people.data && !people.isError ? [tn("people.count", people.data.length), !justMe && orgs.data && !orgs.isError ? tn("orgs.count", orgs.data.length) : ""].filter(Boolean).join(", ") : undefined;
+  const summary = people.data && !people.isError ? [tn("people.count", people.data.filter((p) => !p.unlisted).length), !justMe && orgs.data && !orgs.isError ? tn("orgs.count", orgs.data.length) : ""].filter(Boolean).join(", ") : undefined;
 
   return (
     <section className="panel-section" aria-labelledby="people-title">
@@ -157,7 +157,6 @@ export function People() {
       <ListDetail
         title={selected?.name ?? ""}
         onClose={() => setChosen(null)}
-        fit={PEOPLE_FIT}
         detail={selected ? <PersonDetail person={selected} justMe={justMe} tags={tags(selected)} reach={reach(selected)} onEdit={() => setEditing(selected)} /> : null}
       >
         <ListState query={people} failed={t("people.load_failed")} rows={4} shape="table">
@@ -180,13 +179,16 @@ export function People() {
                       header: t("people.col.name"),
                       title: (p) => p.name,
                       cell: (p) => (
-                        <span className={styles.who}>
-                          <PersonAvatar name={p.name} slot={slotOf((p.sides ?? [])[0])} size="md" />
-                          <a href={viewHref(recordView("person", p.id))}>
-                            {p.name}
-                          </a>
-                          {tags(p)}
-                        </span>
+                        <>
+                          <span className={styles.who}>
+                            <PersonAvatar name={p.name} slot={slotOf((p.sides ?? [])[0])} size="md" />
+                            <a href={viewHref(recordView("person", p.id))}>
+                              {p.name}
+                            </a>
+                            {tags(p)}
+                          </span>
+                          <AddedLine person={p} />
+                        </>
                       ),
                     }}
                     columns={columns}
@@ -226,6 +228,8 @@ function waitingWords(p: S["PersonView"], tn: (key: string, n: number, vars?: Re
 function PersonDetail(props: { person: S["PersonView"]; justMe: boolean; tags: React.ReactNode; reach: string[]; onEdit: () => void }) {
   const { t, tn } = useWords();
   const p = props.person;
+  const added = useAddedWords()(p);
+  useSeen(p);
   const fact = (label: string, value: React.ReactNode) =>
     value ? (
       <Definition>
@@ -237,7 +241,7 @@ function PersonDetail(props: { person: S["PersonView"]; justMe: boolean; tags: R
     <>
       <Actions align="end">{props.tags}</Actions>
       <DefinitionList>
-        {fact(t("people.col.relation"), p.relation)}
+        {fact(t("people.col.relation"), p.relation && relationToYou(p.relation, t))}
         {!props.justMe && fact(t("people.col.role"), p.role)}
         {!props.justMe && fact(t("people.col.org"), p.org_name)}
         {fact(t("setup.first_name"), p.first_name)}
@@ -246,6 +250,7 @@ function PersonDetail(props: { person: S["PersonView"]; justMe: boolean; tags: R
         {fact(t("people.col.open"), p.open_items > 0 ? tn("people.open_with", p.open_items) : null)}
         {fact(t("people.col.waiting"), p.waiting_on_them > 0 ? waitingWords(p, tn) : null)}
         {fact(t("people.col.last"), p.last_contact ? day(p.last_contact) : null)}
+        {fact(t("people.added_by.label"), added)}
       </DefinitionList>
       <Actions align="end">
         <ButtonLink href={viewHref(recordView("person", p.id))}>

@@ -9,4 +9,5 @@
 .danger { background: var(--danger-soft); color: var(--danger); }
 .ok { background: var(--ok-soft); color: var(--ok); }
 .inferred { background: transparent; color: var(--text-muted); border: 1px dashed var(--border-strong); gap: var(--space-1); }
-.wraps { height: auto; min-height: var(--pill-h); white-space: normal; overflow-wrap: anywhere; text-align: left; }
+/* A long one goes onto more lines inside its row. Its words and any link among them are one run of text, so the spaces between them are kept. */
+.wraps { display: inline-block; height: auto; min-height: var(--pill-h); max-width: 100%; padding-block: var(--pill-py); white-space: normal; overflow-wrap: anywhere; text-align: left; vertical-align: middle; }

@@ -4,6 +4,7 @@
 import type { ReactNode } from "react";
 import { ApiError, api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { relationToYou } from "../lib/people-who";
 import { useWords } from "../lib/wording";
 import { Actions } from "../ui/Actions";
 import { Button } from "../ui/Button";
@@ -55,7 +56,7 @@ export function useThatsThem(): (person: { id: string; name: string }, typed: S[
 export function OnFile(props: { found: OnFilePerson; busy?: boolean; onThem?: () => void; onElse?: () => void; children?: ReactNode }) {
   const { t } = useWords();
   const { person, by } = props.found;
-  const about = person.role || person.relation || reached(person)[0] || "";
+  const about = person.role || (person.relation && relationToYou(person.relation, t)) || reached(person)[0] || "";
   return (
     <div role="status" data-on-file={person.id}>
       <p>{about ? t(`person.on_file.${by}_about`, { name: person.name, about }) : t(`person.on_file.${by}`, { name: person.name })}</p>

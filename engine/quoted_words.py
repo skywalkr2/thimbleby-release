@@ -116,6 +116,11 @@ def brief_answer(quote: str, text: str) -> bool:
 _SAYS = re.compile(r"[^\W\d_]+|\d+")
 
 
+def says(text: str, plain: Collection[str]) -> set[str]:
+    """The words of a text that say something: its words and numbers without the `plain` ones."""
+    return {w for w in _SAYS.findall(normalize(text)) if w not in plain}
+
+
 def shares_nothing(quote: str, text: str, plain: Collection[str]) -> bool:
     """Whether no word, number or stem is in both a quote and the text drawn from it, the `plain` words left out. Two
     words share a stem when they start with the same four letters. A quote in another language than the text can't be

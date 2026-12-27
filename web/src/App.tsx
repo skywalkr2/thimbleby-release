@@ -15,7 +15,7 @@ import { showNewLines } from "./lib/queue-hold";
 import { backUndoes, useBackCloses } from "./lib/back-closes";
 import { useKeepsPageInView } from "./lib/page-foot";
 import { usePaneEscape } from "./lib/pane-escape";
-import { moved, settle, trackPlace } from "./lib/origin-place";
+import { behind, moved, openedFrom, settle, trackPlace } from "./lib/origin-place";
 import { onRevealNote, preferControl, reveal, revealOrKeep } from "./lib/reveal";
 import { setSideChoice, stored, useSides } from "./lib/sides";
 import { useMediaQuery, useNarrow } from "./lib/media";
@@ -27,7 +27,7 @@ import { useToasts } from "./lib/toasts";
 import { useUpdateLooked } from "./lib/update-look";
 import { EVENT_PAGE, canonical, entryAndDate, fromHash, movedTo, parseView, recordView, settingsView, guideView, toHash, viewHref, type SettingsSection, type View } from "./lib/views";
 import { screenOf, type Screen } from "./lib/walkthrough";
-import { wayBack } from "./lib/view-names";
+import { backNameKey, wayBack } from "./lib/view-names";
 import { useWords } from "./lib/wording";
 import { Addons } from "./components/Addons";
 import { Briefing } from "./components/Briefing";
@@ -40,11 +40,13 @@ import { ReportProblem, type ToMakers } from "./components/ReportProblem";
 import { FeedbackKinds } from "./components/FeedbackKinds";
 import { OpenReportProvider, type OpenReport } from "./lib/open-report";
 import { FollowUps } from "./components/FollowUps";
+import { HandedNews } from "./components/HandedNews";
 import { HandIn } from "./components/HandIn";
 import { usePagePaste, type PastedThing } from "./lib/paste";
 import { onPasteIt, type PasteIt } from "./lib/paste-it";
 import { onHandInRequest, type HandInAbout } from "./lib/open-hand-in";
 import { NotAvailable } from "./components/NotAvailable";
+import { OpenedFrom } from "./ui/PageHeader";
 import { NotFound } from "./ui/NotFound";
 import { MissedOneProvider } from "./components/MissedOne";
 import { Panel } from "./components/Panel";
@@ -174,7 +176,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
   const [report, setReport] = useState<{ kind: ToMakers; words?: string } | null>(null);
   const [alpha, setAlpha] = useState(false);
   // The Ask box, with the question it opens on when a screen suggests one.
-  const [ask, setAsk] = useState<{ question?: string; reveal?: string; from?: S["RecordRef"] | null; n?: number } | null>(null);
+  const [ask, setAsk] = useState<{ question?: string; /** Enter was pressed on the question: it is sent as Ask opens. */ send?: boolean; reveal?: string; from?: S["RecordRef"] | null; n?: number } | null>(null);
   // A screen that offers a fix opens Ask with the request already written; the person sends or changes it.
   useEffect(() => onAskRequest((question) => setAsk({ question, n: Date.now() })), []);
   const [view, setView] = useView();
@@ -216,15 +218,14 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     if (kind === "setting") return setView(settingsView(id as SettingsSection));
     // A section of the user guide found by the search opens the guide there.
     if (kind === "guide") return setView(guideView(id));
-    if (parseView(view).type !== "record") origin.current = view;
     setView(recordView(kind, id));
   };
   // Where a record's page goes back to is the screen it was reached from, however it was reached (a link, a button, the menu); the
   // place the person left there (its row, scroll and control) is kept for the way back.
   const arrivedAt = useRef(view);
   if (arrivedAt.current !== view) {
-    if (parseView(view).type === "record" && parseView(arrivedAt.current).type !== "record") origin.current = arrivedAt.current;
     moved(arrivedAt.current, view);
+    if (parseView(view).type === "record") origin.current = (behind((v) => parseView(v as View).type !== "record")?.view as View | undefined) ?? null;
     arrivedAt.current = view;
   }
   const opened = parseView(view);
@@ -425,6 +426,11 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     const back = wayBack(origin.current, kind, id, sides);
     return { onBack: () => setView(back.view), backView: back.view, backLabel: t(back.key) };
   };
+  // The way back from any other screen a button or a link on another page opened: that page, by its name in the menu or its own title.
+  const from = shown.type === "record" || (shown.type === "core" && (shown.view === "today" || shown.view === "not-here")) ? null : openedFrom();
+  const fromKey = from && backNameKey(from.view as View, sides);
+  const fromName = fromKey ? t(fromKey) : (from?.title ?? t("nav.home"));
+  const screenBack = from ? { label: fromName, name: t("record.back_named", { where: fromName }), href: viewHref(from.view as View), onClick: () => setView(from.view as View) } : null;
   const body = (() => {
     if (shown.type === "panel") return <Panel key={shown.name} name={shown.name} onOpenRecord={openRecord} />;
     if (shown.type === "record" && shown.kind === "series") {
@@ -592,10 +598,12 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     <>
       <RestartAnnouncer what={what} />
       <GoAskHost />
+      <HandedNews />
       {ask && !askPane && (
         <Ask
           key={ask.n}
           initial={ask.question}
+          send={ask.send}
           reveal={ask.reveal}
           from={ask.from}
           onOpenRecord={openRecord}
@@ -713,7 +721,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
           shortcuts={keys}
           onHandIn={() => setHandIn(true)}
           onOpenRecord={openRecord}
-          onAsk={(question, from) => setAsk({ ...(question ? { question } : {}), ...(from ? { from } : {}) })}
+          onAsk={(question, from, send) => setAsk({ ...(question ? { question } : {}), ...(from ? { from } : {}), ...(send ? { send, n: Date.now() } : {}) })}
           askFrom={askFrom}
           onHelp={() => setHelp(true)}
           onFeedback={openFeedback}
@@ -763,7 +771,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
         )}
           <ScreenBoundary key={toHash(view)}>
             <Suspense fallback={<Skeleton shape="form" rows={3} />}>
-              {body}
+              <OpenedFrom.Provider value={screenBack}>{body}</OpenedFrom.Provider>
               <ReadyMark />
             </Suspense>
           </ScreenBoundary>
@@ -774,6 +782,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
             pane
             key={ask?.n}
             initial={ask?.question}
+            send={ask?.send}
             reveal={ask?.reveal}
             from={ask?.from}
             onOpenRecord={openRecord}

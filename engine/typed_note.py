@@ -83,6 +83,7 @@ HARMLESS_FLAGS = frozenset(
     {
         *(f"{op}.past" for op in ("fact", "event.add", "event.set", "action.add", "action.unhold", "action.move")),
         *("person.away.past", "fact.key", "event.add.window", "action.add.due_at_event", "action.add.reply_owed"),
+        "action.add.asked",
         *("action.news.reply", "project.add.area", "routing.add.negative", "event.set.moves_earlier"),
     }
 )

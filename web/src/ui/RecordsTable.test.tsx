@@ -52,7 +52,7 @@ test("a group heading with nothing under it shows no number", () => {
     { id: "a", title: "Has rows", rows },
     { id: "b", title: "Has none", rows: [] },
   ]);
-  expect(screen.getByRole("rowgroup", { name: "Has rows" })).toHaveTextContent("Has rows · 2");
+  expect(screen.getByRole("rowgroup", { name: "Has rows" })).toHaveTextContent("Has rows 2");
   expect(screen.getByRole("rowgroup", { name: "Has none" })).toHaveTextContent(/^Has none$/);
 });
 

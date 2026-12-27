@@ -34,7 +34,7 @@ import { useNow } from "./RailSources";
 import { AddMeeting, MeetingDrawer } from "./ScheduleCard";
 import { NewEvent } from "./NewEvent";
 import { ScheduleMenu } from "./ScheduleMenu";
-import { EntryButton, entryKey, entryTitle, type Calendars, type Entry } from "./ScheduleEntry";
+import { EntryButton, entryKey, entryTitle, heldWords, type Calendars, type Entry } from "./ScheduleEntry";
 import { ScheduleLegend, useHiddenCalendars } from "./ScheduleLegend";
 import { ScheduleShowing } from "./ScheduleShowing";
 import { EntryDetails } from "./ScheduleEntryPane";
@@ -379,16 +379,9 @@ export function Schedule() {
   const clashes = found_clashes.map((c) => c.date);
   // The line that names the clashes jumps to the first one on the grid (or its mark in a month).
   const toClash = () => region.current?.querySelector<HTMLElement>("[data-clash],[data-clash-mark]")?.scrollIntoView?.({ block: "nearest" });
-  // The week's "so what" in one line: the clashes and how many meetings there are (the days of the month, in a month). A meeting is
-  // what has a time; the all-day entries are counted apart.
+  // The week's "so what" in one line: the clashes and what the days hold, each kind by its name (the days of the month, in a month).
   const inRange = days.filter((d) => view !== "month" || d.date.slice(0, 7) === date.slice(0, 7));
-  const isMeeting = (e: Entry) => !e.cancelled && e.kind !== "due" && e.kind !== "delivery";
-  // An entry is counted once however many days it is drawn on (a three-day entry is one, not three).
-  const once = (list: Entry[]) => new Set(list.map((e) => [e.kind, e.snapshot, e.start].join("|"))).size;
-  const meetings = once(inRange.flatMap((d) => d.timed.filter(isMeeting)));
-  const allDay = once(inRange.flatMap((d) => d.all_day.filter(isMeeting)));
-  // The to-dos drawn on their due days are counted apart from the meetings.
-  const due = once(inRange.flatMap((d) => [...d.all_day, ...d.timed].filter((e) => !e.cancelled && e.kind === "due")));
+  const held = heldWords(inRange, tn);
   // Nothing at all is listed in the days shown: a parcel on its way, a called-off meeting or a project's target day is something.
   const bare = inRange.every((d) => d.all_day.length === 0 && d.timed.length === 0 && !targets.some((x) => x.day === d.date));
   // The Timeline's line is how many items it shows, so the title block is as tall on it as on the other views.
@@ -420,7 +413,7 @@ export function Schedule() {
         {timelineClashes.length > 0 && timelineCount > 0 && " · "}
         {timelineCount > 0 && <span data-timeline-count="">{tn("schedule.timeline.count", timelineCount, { span: t(`schedule.timeline.span.${tl?.range ?? rangeName}`) })}</span>}
       </>
-    ) : undefined) : clashes.length === 0 && meetings === 0 && allDay === 0 && due === 0 ? (!page.isSuccess || page.isPlaceholderData || !bare ? undefined : (
+    ) : undefined) : clashes.length === 0 && held.length === 0 ? (!page.isSuccess || page.isPlaceholderData || !bare ? undefined : (
       <span className={styles.summary} data-summary=""><span className={styles.summaryPart} data-meetings="">{t("schedule.summary.none")}</span></span>
     )) : (
       <span className={styles.summary} data-summary="">
@@ -432,9 +425,9 @@ export function Schedule() {
             </button>}
           </span>
         )}
-        {(meetings > 0 || allDay > 0 || due > 0) && (
+        {held.length > 0 && (
           <span className={styles.summaryPart} data-meetings="">
-            {[meetings > 0 ? tn("schedule.meetings", meetings) : "", allDay > 0 ? tn("schedule.all_day_count", allDay) : "", due > 0 ? tn("schedule.due_count", due) : ""].filter(Boolean).join(" · ")}
+            {held.join(" · ")}
           </span>
         )}
       </span>

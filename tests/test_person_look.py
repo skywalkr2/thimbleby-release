@@ -265,7 +265,8 @@ def test_an_offer_whose_every_entry_is_off_the_list_or_on_file_is_refused_whole(
 
 
 def test_a_role_address_a_company_like_name_capitals_and_a_tag_reach_the_run_as_hints_and_can_be_offered(env):
-    """The reported shapes: each is a person to the user, and no rule drops them before the run reads them."""
+    """The reported shapes: whoever writes under a name of their own is a person to the user, whatever the address
+    looks like; a name that is a business's is not."""
     ws, cfg, store, _ = env
     mixed = [
         ("Dana Ortiz", "info@example.com"),
@@ -280,17 +281,13 @@ def test_a_role_address_a_company_like_name_capitals_and_a_tag_reach_the_run_as_
     refresh(ws, store, cfg, "m", NOW + timedelta(hours=1))
     request = person_look.queue(store, cfg, NOW)
     text = build(ws, store, cfg, request, NOW.date()).task.request
-    for _name, address in mixed:
-        assert address in text
-    assert (
-        "hints: role address" in text
-        and "hints: name has a company word" in text
-        and "hints: code in the address" in text
-    )
+    people = {a for n, a in mixed if n != "Hollis Plumbing"}
+    assert all(address in text for address in people) and "hollis@example.com" not in text
+    assert "hints: role address" in text and "hints: code in the address" in text
     offers = [{"address": a, "name": n, "why": "Writes to you every week."} for n, a in mixed]
     set_responder(lambda task: json.dumps({"summary": "People.", "ops": [{"op": "person.offer", "people": offers}]}))
     process(ws, store, cfg, Router(cfg, store, env={}), request, now=NOW)
-    assert {o.data["address"] for o in entries(store, "person_offer")} == {a for _n, a in mixed}
+    assert {o.data["address"] for o in entries(store, "person_offer")} == people
 
 
 def test_an_address_an_earlier_look_read_is_not_shown_again(env):
@@ -780,12 +777,13 @@ def test_a_look_that_offers_the_newsletter_or_someone_seen_once_or_no_reason_fai
     answer = {**case["stub_answer"], "ops": [{"op": "person.offer", "people": [*ops, letter]}]}
     result = run_edited(monkeypatch, DEMO_B, case["id"], stub_answer=answer)
     assert not result.passed and result.forbidden
-    fewer = {**case["stub_answer"], "ops": [{"op": "person.offer", "people": ops[:3]}]}
+    fewer = {**case["stub_answer"], "ops": [{"op": "person.offer", "people": ops[:2]}]}
     assert not run_edited(monkeypatch, DEMO_B, case["id"], stub_answer=fewer).passed
 
 
 def test_the_stand_in_answers_the_story_tally_with_the_four_people_and_not_the_newsletter(monkeypatch):
-    """The stand-in has no judgment of a name or an address; it leaves out only what the hints say is a machine."""
+    """The stand-in has no judgment of a name or an address; it leaves out only what the hints say is a machine or a
+    business."""
     import yaml
 
     from engine.ai.adapters import stand_in

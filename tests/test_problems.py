@@ -204,13 +204,14 @@ def test_the_days_and_the_most_bound_the_list(home):
 
 def test_nothing_is_reported_when_there_were_no_problems(api):
     client, store, worker, ws, cfg, account = api
-    assert client.get("/api/feedback/problems").json() == {"problems": []}
+    nothing = {"problems": [], "days": cfg.ui.feedback_problem_days, "answers": []}
+    assert client.get("/api/feedback/problems").json() == nothing
     make_run(
         store, datetime.now(UTC), provider=account, task=next(iter(cfg.ai.tasks)), detail="", outcome="ok", kind=None
     )
     make_run(store, datetime.now(UTC), provider=account, task=next(iter(cfg.ai.tasks)), detail="", kind="offline")
     make_read(store, datetime.now(UTC), source="inbox", error="", outcome="offline", kind=None)
-    assert client.get("/api/feedback/problems").json() == {"problems": []}  # ok, no network and offline are no failure
+    assert client.get("/api/feedback/problems").json() == nothing  # ok, no network and offline are no failure
 
 
 def test_an_agents_error_carrying_the_assistants_answer_leaves_only_its_kind_in_the_report(api):
@@ -315,6 +316,31 @@ def test_hiding_many_names_does_not_cost_a_pass_per_name():
     done = problems.mask(text, names=names)
     assert time.perf_counter() - started < 2.0  # one name at a time took about 7 seconds here
     assert "person00001" not in done and done.count(problems.NAME) == 250
+
+
+def test_the_reasons_a_round_was_sent_back_for_name_records_by_their_words_and_never_by_a_number(api):
+    client, store, worker, ws, cfg, account = api
+    assert client.post("/api/handin", json={"note": PACKET_TEXT, "pasted": ""}).status_code == 200
+    [request] = store.read().find("request", {})
+    with store.transaction() as tx:
+        said = "The harbor proofs went out on December 1."
+        fact = tx.create("fact", {"text": said}, WRITE).id
+        reasons = [
+            f"{fact} looks like the answer: {said} Draft the reply from it.",
+            f"it repeats {fact}.",
+            "there is no fact FACT-900, and the shop calls it REQ-912.",
+        ]
+        rounds = [{"attempt": 1, "round": 1, "reasons": reasons, "checks": ["already-known"]}]
+        cur = tx.get("request", request.id)
+        changes = {"state": "needs_you", "waiting": "Stopped.", "stopped_rounds": rounds}
+        tx.update("request", request.id, changes, WRITE, read_version=cur.version)
+    [shown] = [c for c in client.get("/api/changes").json() if c["id"] == request.id]
+    (one,) = shown["stopped_rounds"]
+    assert one["reasons"] == [
+        f"The fact looks like the answer: {said} Draft the reply from it.",
+        f"it repeats '{said}'.",
+        "there is no fact by that number, and the shop calls it REQ-912.",
+    ]
 
 
 def test_a_stopped_request_shows_its_rounds_reasons_and_the_report_names_only_the_checks(api):

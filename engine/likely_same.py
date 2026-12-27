@@ -198,7 +198,11 @@ def asks(store: Any, cfg: Any, view: Any = None) -> list[Ask]:
 
     view = view if view is not None else store.read()
     you = cfg.workspace.user.person
-    records = {p.id: p.data for p in view.shared_list("person") if p.id != you and not p.data.get("forgotten_on")}
+    records = {
+        p.id: p.data
+        for p in view.shared_list("person")
+        if p.id != you and not p.data.get("forgotten_on") and not p.data.get("unlisted")
+    }
     apart = _apart(records)
     offers = view.list("person_offer")
     # Someone the person said is not who they may be was added as someone else: that pair is answered.

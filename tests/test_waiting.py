@@ -134,7 +134,7 @@ def test_handled_counts_what_is_new_since_the_person_opened_it_and_the_route_mar
             "tab": "set_aside",
             "tabs": {"set_aside": 2},
         }
-        assert set(first) == {"changed", "followups", "open", "handled"}
+        assert set(first) == {"changed", "followups", "open", "handled", "people"}
         marked = client.post(f"{base}/waiting/looked", json={"screen": "handled"})
         assert marked.status_code == 200, marked.text
         assert client.get(f"{base}/waiting").json()["handled"]["total"] == 0

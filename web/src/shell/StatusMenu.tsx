@@ -104,6 +104,7 @@ const CHIP_WORD: Record<StatusKind, string> = {
   reading_choice: "status.chip_reading_choice",
   reading_behind: "status.chip_reading_behind",
   reading_older: "status.chip_reading_older",
+  reading_gap: "status.chip_reading_gap",
   backup: "backup.word.failed",
   spend: "status.chip_spend",
   live: "status.chip_live",
@@ -169,6 +170,8 @@ export function StatusMenu(props: {
     if (reads) void check.run();
   };
   const backupNow = () => void act(() => api.backup(), () => ({ message: t("toast.backup_ran") }));
+  // One answer for the dot and the words beside it, so they never disagree.
+  const updatesWarn = props.live.state === "offline" || !!props.live.failed;
   const refreshedAt = props.live.lastUpdate ? time(props.live.lastUpdate) : null;
   const updates = props.live.failed
     ? refreshedAt
@@ -197,7 +200,7 @@ export function StatusMenu(props: {
     return words ? [words] : [];
   });
   // Older mail still being read is progress, not a fault: the reading line says how far it is, and the connections stay as they are.
-  const connectionsWarn = ["connection_failed", "connection_signed_out", "connection_retrying", "reading_choice", "reading_older"].includes(kind);
+  const connectionsWarn = ["connection_failed", "connection_signed_out", "connection_retrying", "reading_choice", "reading_older", "reading_gap"].includes(kind);
   // Mail that is held (for a restart, a choice, a limit) is a state that needs a look, so its dot and words agree.
   // Older mail held for a restart is said once, in the restart's own row, with its one button; the reading row keeps the rest.
   const restartReading = restartShown ? readingLines.find((line) => line.why === "restart") : undefined;
@@ -318,7 +321,7 @@ export function StatusMenu(props: {
               </li>
             )}
             {found && !(folded && fineConnections) && (
-              <li className={[styles.state, styles.wide, connectionsWarn ? styles.warn : ""].join(" ")} data-state="connections">
+              <li className={[styles.state, styles.wide, connectionsWarn || unreadForAccount ? styles.warn : ""].join(" ")} data-state="connections">
                 <StateName name={t("status.connections")} warn={connectionsWarn || unreadForAccount} />
                 {unreadForAccount && (
                   <p className={`${styles.text} ${styles.full}`} data-unread-no-account="">
@@ -363,8 +366,8 @@ export function StatusMenu(props: {
             )}
           </ul>
       </div>
-      <div className={[styles.state, props.live.state === "offline" ? styles.warn : ""].join(" ")} data-state="updates">
-            <StateName name={t("status.updates")} warn={props.live.state === "offline" || !!props.live.failed} />
+      <div className={[styles.state, updatesWarn ? styles.warn : ""].join(" ")} data-state="updates">
+            <StateName name={t("status.updates")} warn={updatesWarn} />
             <p className={styles.text}>{updates}</p>
             <Button size="sm" icon="refresh" loading={!!props.live.refreshing || check.checking} onClick={refreshAndCheck} data-refresh="">
               {t(props.live.refreshing || check.checking ? "status.refreshing" : reads ? "status.refresh_reads" : "status.refresh")}

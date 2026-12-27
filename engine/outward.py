@@ -402,6 +402,8 @@ class SourceLabels:
             return self.recorded(at)
         data = found.data
         day = _day(data.get("received_at")) or at
+        if (data.get("watched") or {}).get("by_you"):
+            return self._person(pm, day)  # their own work in a watched source, such as mail they sent
         if data.get("trust") == "trusted":
             return self._person(data.get("author") or pm, day)
         title = title_for(

@@ -84,7 +84,7 @@ asked_field_words:
   action.drop: [drop, dropped, dropping, cancel, canceled, cancelled, canceling, cancelling, call off, called off, scrap, scrapped]
   action.hold: [hold, holding, on hold, pause, paused, pausing, park, parked, wait, waiting]
 # Words that frame a question rather than say what it is about; left out when checking whether a recorded fact already answers it.
-asking_words: [when, what, which, where, will, would, could, should, tell, know, does, have, there, please, about, confirm]
+asking_words: [when, what, which, where, long, many, much, will, would, could, should, tell, know, does, have, there, please, about, confirm]
 # Phrases that make a draft report to the maintainers a standing rule, to be proposed as a rule instead.
 rule_report_phrases: [from now on, going forward, from here on, in future, should never, should always, "don't ask", do not ask]
 # Words in an input that look like a system name or an acronym, suggested as new glossary terms when unknown.
@@ -122,7 +122,7 @@ self_words: [me, myself, I]
 # a request addressed to them.
 owed_words: [you, your, please send, me]
 rejecting_words: [not my job, not my place, why are we asking, don't ask, do not ask, no need to ask]
-internal_terms: [changeset, ledger, applier, the assistant noticed]
+internal_terms: [changeset, ledger, applier, the assistant noticed, recorded fact, what is recorded]
 # Words that, right after the person's name or their team's, make the words a request addressed to them.
 request_words: [can, could, will, would, please, need to, needs to, should, must]
 # Lines an item's title is never taken from: greetings, quoted headers, sign-offs.
@@ -250,6 +250,7 @@ not_yet_words: [will, i'll, we'll, they'll, he'll, she'll, you'll, it'll, that'l
 # Words that speak of a part of something or of its rest, so a message that holds one doesn't say the whole of it is done.
 part_words: [the first, some of, most of, part of, half of, half the, the rest, the last one, the others, remaining, still missing, to follow]
 # Words that say a project has ended.
+canceled_words: [canceled, cancelled, cancellation, called off, refunded]
 project_over_words: [ended, has ended, over, wrapped up, finished, done, complete, completed, closed, cancelled, canceled, called off]
 # The words that say something moved into a meeting: a call-off that holds one and names a meeting the workspace knows puts the action on its agenda.
 meeting_words: [will cover, we'll cover, we will cover, will be covered, covered in, covered at, take it up, in our discussions, in the discussions, in our discussion, in the planning sessions, in our planning, we'll get it in, we will get it in, raise it, bring it up, discuss it, move it to, moved to]
@@ -280,6 +281,10 @@ take_away_phrases: [replace, replacing, remove, removing, instead of, rather tha
 # (see the one-day-generalized check).
 one_day_patterns: ['\b(?:that|this|next|last)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day\b', '\b(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2})\b', '\b(?:on|until|after|before)\s+the\s+\d{1,2}(?:st|nd|rd|th)\b']
 recurring_day_patterns: ['\b(?:every|each|most)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day\b', '\b(?:mon|tues|wednes|thurs|fri|satur|sun)days\b', '\b(?:every|each)\s+(?:week|month|day)\b', '\b(?:weekly|monthly|daily|always|usually|recurring|repeats?)\b', '\bfrom now on\b']
+# Words that, before a name, say the name is a sender's (what is right instead of something learned).
+sender_name_leads: [from, sent by, written by]
+# Patterns that read a message's words as saying how such messages are to be treated: nothing is learned from them.
+mail_treatment_patterns: ['\b(?:treat|handle|file|mark|flag|make|turn|log|record|add)\b[^.\n]{0,80}\b(?:e-?mails?|mail|messages?|newsletters?|alerts?|notices?|notifications?|offers?)\b[^.\n]{0,60}\b(?:to-?dos?|tasks?|action items?|important|priority|urgent|as work)\b', '\b(?:e-?mails?|mail|messages?|newsletters?|alerts?|notices?|notifications?|offers?)\b[^.\n]{0,60}\b(?:should|must|need to|have to|is to|are to)\b[^.\n]{0,40}\b(?:to-?dos?|tasks?|action items?|important|priority|urgent|as work)\b']
 # Everyday words that never belong to a person's name at the edge of a capitalized phrase (see the unverified-name check).
 name_skip_words: [the, a, an, this, that, these, those, our, your, my, his, her, their, its, hi, hello, hey, dear, thanks, thank, please, also, and, but, so, if, when, as, for, to, from, with, "on", in, at, by, of, is, are, was, were, we, i, it, do]
 # The plainest words: a quote of nothing else proves nothing.

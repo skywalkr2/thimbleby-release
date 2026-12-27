@@ -23,10 +23,21 @@ const DETAILS = "2026-01-01 08:00:00 ERROR engine.example: the source did not an
 const ANSWER = "The assistant's last answer, from the request made 2026-10-21:\nIt holds the person's <b>own</b> material.";
 const FACTS = { enabled: true, version: "9.8.7", system: "Example OS 1", reply_to: "own@example.com", details: DETAILS, answer: "" };
 
-function open(over: { send?: () => unknown; problems?: Problem[]; facts?: Partial<typeof FACTS> } = {}) {
+const SENT_BACK: S["FeedbackProblems"]["answers"] = [
+  { what: "notes", read: 12, sent_back_once: 2, sent_back_more: 1, stronger: 1, checks: [{ name: "evidence", count: 3 }, { name: "cut-off", count: 1 }] },
+  { what: "ask", read: 4, sent_back_once: 0, sent_back_more: 0, stronger: 0, checks: [] },
+];
+const SENT_BACK_LINES = [
+  "Answers sent back, days looked at: 3",
+  "notes: 12 read, 2 sent back once, 1 sent back more than once, 1 went to the stronger model",
+  "Sent back by: evidence (3), cut-off (1)",
+  "ask: 4 read, 0 sent back once, 0 sent back more than once, 0 went to the stronger model",
+].join("\n");
+
+function open(over: { send?: () => unknown; problems?: Problem[]; answers?: S["FeedbackProblems"]["answers"]; facts?: Partial<typeof FACTS> } = {}) {
   const calls = fakeApi({
     "GET report/facts": () => ({ ...FACTS, ...over.facts }),
-    "GET feedback/problems": () => ({ problems: over.problems ?? [PROBLEM] }),
+    "GET feedback/problems": () => ({ problems: over.problems ?? [PROBLEM], days: 3, answers: over.answers ?? [] }),
     "POST report/send": over.send ?? (() => ({ ok: true, why: null })),
   });
   const onClose = vi.fn();
@@ -399,4 +410,26 @@ test("an idea the app itself finds too long says so, keeps what was typed, and a
   expect(await screen.findByRole("alert")).toHaveTextContent("Your message did not go: The words are longer than the form takes. Nothing was sent.");
   expect(idea()).toHaveValue("x".repeat(30));
   expect(sends(calls)).toHaveLength(1);
+});
+
+test("how often answers were sent back is shown before it is sent, with no problem to report too, and can be left out", async () => {
+  const { calls, user } = open({ problems: [], answers: SENT_BACK });
+  const choice = await screen.findByRole("checkbox", { name: "Include how often answers were sent back" });
+  expect(choice).toBeChecked();
+  await user.type(words(), "It asks again and again");
+  expect(preview().value).toContain(SENT_BACK_LINES);
+  await user.click(choice);
+  expect(preview().value).not.toContain("sent back");
+  await user.click(choice);
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
+  await waitFor(() => expect(sends(calls)).toHaveLength(1));
+  expect((sends(calls)[0].body as { problems: string }).problems).toBe(SENT_BACK_LINES);
+});
+
+test("a long list of problems is cut to leave room for how often answers were sent back", async () => {
+  const many = Array.from({ length: 400 }, (_, n) => ({ ...PROBLEM, text: `failure ${n} ${"x".repeat(80)}` }));
+  open({ problems: many, answers: SENT_BACK });
+  await screen.findByRole("checkbox", { name: "Include how often answers were sent back" });
+  expect(preview().value).toContain(SENT_BACK_LINES);
+  expect(preview().value.slice(preview().value.indexOf("Recent problems")).length).toBeLessThanOrEqual(20000);
 });

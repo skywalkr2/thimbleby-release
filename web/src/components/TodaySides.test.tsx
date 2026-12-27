@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
@@ -289,4 +289,20 @@ test("a side with nothing says Nothing for that side, never that setup isn't fin
   // The header says the same: the side, not the next step of setup.
   expect(screen.getByText(/Nothing on the Orchard Press side needs you/)).toBeInTheDocument();
   expect(screen.queryByText(/Next in setup/)).toBeNull();
+});
+
+test("an area suggested from Personal's items shows under Personal and every side, and under another side it is neither drawn nor counted", async () => {
+  const area: Line = { key: "area:AREA-1", group: "review", kind: "area", text: "Garden", subject: "AREA-1", reason: "They are about the garden.", count: 2, names: ["One", "Two"], side: PERSONAL.id, project: PERSONAL.id, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {} };
+  const drawn = () => document.querySelector('[data-queue-line="area"]');
+  setSideChoice(FIRST.project);
+  show(area, [FIRST, SECOND], { "GET acts": () => ({ acts: [], next: null }) });
+  await waitFor(() => expect(document.querySelector('[data-queue-empty="side"]')).toHaveTextContent("Orchard Press"));
+  expect(drawn()).toBeNull();
+  expect(screen.queryByText(/on your other sides/)).toBeNull();
+  expect(document.querySelector("[data-not-on-side]")).toBeNull();
+  act(() => setSideChoice(PERSONAL.id));
+  await waitFor(() => expect(drawn()).not.toBeNull());
+  expect(document.querySelector("[data-not-on-side]")).toBeNull();
+  act(() => setSideChoice("all"));
+  await waitFor(() => expect(drawn()).not.toBeNull());
 });

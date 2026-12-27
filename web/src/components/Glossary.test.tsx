@@ -32,14 +32,18 @@ function entry(over: Partial<Item> = {}): Item {
     term: "folio",
     meaning: "a page number",
     activated: null,
+    wasUsed: true,
     messages: 0,
     ...over,
   };
 }
 
+/** Nothing was just taken out: every word stands in its own row. */
+const PLACE = { wrong: vi.fn(), instead: () => null };
+
 function show(entries: Item[], known: string[] = [], extra: Routes = {}, onActed = vi.fn()) {
   const calls = fakeSettings(items(known), extra);
-  renderApp(<Glossary entries={entries} now={new Date("2026-10-28T09:00:00Z")} onActed={onActed} />);
+  renderApp(<Glossary {...PLACE} entries={entries} now={new Date("2026-10-28T09:00:00Z")} onActed={onActed} />);
   return { calls, onActed };
 }
 
@@ -136,7 +140,7 @@ test("Stop using on a word retires it with the version that was read", async () 
 test("when the plain words can't be edited, a word needs its meaning", async () => {
   const user = userEvent.setup();
   fakeSettings([settingItem(KEY, { type: "list", value: [], default: [], editable: false })]);
-  renderApp(<Glossary entries={[]} now={new Date()} onActed={vi.fn()} />);
+  renderApp(<Glossary {...PLACE} entries={[]} now={new Date()} onActed={vi.fn()} />);
   await user.type(await screen.findByLabelText("A word"), "zed");
   expect(screen.getByRole("button", { name: "Add word" })).toBeDisabled();
   await user.type(screen.getByLabelText("What it means"), "a name");
@@ -148,7 +152,7 @@ describe("the list of plain words is changed, never sent whole from what was dra
     let answer: () => void = () => undefined;
     const held = new Promise<void>((resolve) => (answer = resolve));
     const calls = fakeSettings(items(["alpha", "beta", "gamma"]), {}, () => held);
-    renderApp(<Glossary entries={[]} now={new Date()} onActed={vi.fn()} />);
+    renderApp(<Glossary {...PLACE} entries={[]} now={new Date()} onActed={vi.fn()} />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Remove alpha" }));
     // The first is still on its way, so the list on screen still holds both.
@@ -160,7 +164,7 @@ describe("the list of plain words is changed, never sent whole from what was dra
 
   test("Undo brings back the word that was removed, and leaves a word added since where it is", async () => {
     const calls = fakeSettings(items(["alpha", "beta"]));
-    renderApp(<Glossary entries={[]} now={new Date()} onActed={vi.fn()} />);
+    renderApp(<Glossary {...PLACE} entries={[]} now={new Date()} onActed={vi.fn()} />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Remove alpha" }));
     await screen.findByText("Took alpha out of your words.");
@@ -171,7 +175,7 @@ describe("the list of plain words is changed, never sent whole from what was dra
 
   test("a word added in another window meanwhile stays, whether one is added or removed here", async () => {
     const calls = fakeSettings(items(["alpha", "beta"]));
-    renderApp(<Glossary entries={[]} now={new Date()} onActed={vi.fn()} />);
+    renderApp(<Glossary {...PLACE} entries={[]} now={new Date()} onActed={vi.fn()} />);
     const user = userEvent.setup();
     const remove = await screen.findByRole("button", { name: "Remove alpha" });
     calls.elsewhere(KEY, ["alpha", "beta", "delta"]);
@@ -187,7 +191,7 @@ describe("the list of plain words is changed, never sent whole from what was dra
     let answer: () => void = () => undefined;
     const held = new Promise<void>((resolve) => (answer = resolve));
     const calls = fakeSettings(items(), {}, () => held);
-    renderApp(<Glossary entries={[]} now={new Date()} onActed={vi.fn()} />);
+    renderApp(<Glossary {...PLACE} entries={[]} now={new Date()} onActed={vi.fn()} />);
     const user = userEvent.setup();
     const box = await screen.findByLabelText("A word");
     await user.type(box, "zed{enter}");

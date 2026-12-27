@@ -21,6 +21,8 @@ URL.createObjectURL = () => `blob:test/${(madeUrls += 1)}`;
 URL.revokeObjectURL = () => undefined;
 
 // What a screen keeps as a draft in the tab never carries from one test to the next.
+// The page itself has no width in these tests, whatever a test says its lists have: a question about it goes to the test's `matchMedia`.
+Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => 0 });
 beforeEach(() => window.sessionStorage.clear());
 
 // The Schedule's "Show all hours" is remembered for the person; a test that picked it does not leave it picked for the next.

@@ -21,7 +21,7 @@ import { reveal } from "../lib/reveal";
 import { showInOutgoing, useDraftAct, useSendOptions } from "../lib/acts";
 import { useToasts } from "../lib/toasts";
 import { useQueue, useRailRows, useTodayCount, type QueueLine } from "../lib/today";
-import { shortTitle, wholeShortTitle } from "../lib/title-dates";
+import { sameWords, sentenceWords, shortTitle, wholeShortTitle } from "../lib/title-dates";
 import { useWords } from "../lib/wording";
 import { gapIsNoAccount, gapNames, listOf, quietWords, verifiedQuiet } from "../lib/briefing-words";
 import { useReadiness } from "../lib/ai-ready";
@@ -125,12 +125,16 @@ const briefHasContent = (data: Brief) =>
   !data.quiet || data.form === "monday" || !!data.message || !!data.goals || data.sections.length > 0 || data.coverage?.state === "preparing" || (data.form === "morning" && verifiedQuiet(data.coverage));
 
 /** The day in one sentence, from the brief: its first changed line with the consequence that follows from it; on a day with
- * nothing changed, the next meeting to prepare for; on a verified quiet day, that it is quiet and what that rests on. While a
+ * nothing of the person's own changed, the next meeting to prepare for, then what is due, then the next meeting; a detail read in a mail only when there is
+ * none of those; on a verified quiet day, that it is quiet and what that rests on. While a
  * source is behind, `gap` says so. Either is empty when there is nothing to say. With no AI account of the person's own (`noAccount`)
  * and every source behind only for want of one, `gap` gives that one reason and `addAccount` asks for the button that adds one. */
 export function daySentence(data: Brief, words: (line: Line) => string, t: T, noAccount = false): { lead: string; gap: string; gapList: string[]; addAccount: boolean } {
   const bare = (line: Line) => words(line).replace(/[.!]+$/, "");
-  const first = data.sections.find((s) => s.key === "changed")?.lines[0];
+  const changed = data.sections.find((s) => s.key === "changed")?.lines ?? [];
+  const first = changed.find((line) => line.kind !== "fact");
+  const due = data.sections.find((s) => s.key === "risk")?.lines.find((line) => line.kind === "own_due");
+  const last = due ?? data.next_meeting ?? changed[0];
   const prepare = data.sections.find((s) => s.key === "prepare")?.lines[0];
   let lead = "";
   if (first) {
@@ -138,6 +142,8 @@ export function daySentence(data: Brief, words: (line: Line) => string, t: T, no
     lead = consequence ? t("brief.sentence.consequence", { what: bare(first), consequence: bare(consequence) }) : t("brief.sentence.changed", { what: bare(first) });
   } else if (prepare) {
     lead = t("brief.sentence.prepare", { what: bare(prepare) });
+  } else if (last) {
+    lead = t("brief.sentence.changed", { what: bare(last) });
   } else if (data.quiet && data.form === "morning" && verifiedQuiet(data.coverage)) {
     lead = quietWords(data.coverage, t);
   }
@@ -250,15 +256,16 @@ function oneInvitation(line: Line, t: T): string {
 }
 
 /** What a line says. A line that waits for the person's yes is titled as Today's own line is, so the two never disagree. */
-export function useLineWords(): (line: Line, queue: QueueLine | undefined) => string {
+export function useLineWords(): (line: Line, queue: QueueLine | undefined, whole?: boolean) => string {
   const { t, tn } = useWords();
   const title = useLineTitle();
-  return (line, queue) => lineWords(line, queue, t, tn, title);
+  return (line, queue, whole) => lineWords(line, queue, t, tn, title, whole);
 }
 
-function lineWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title: (q: QueueLine) => string): string {
+/** `whole` is for the day's one sentence: its words are never stopped halfway, and a detail is said in its own words alone. */
+function lineWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title: (q: QueueLine) => string, whole = false): string {
   const name = line.person_name ?? "";
-  const text = lineText(line.text, line.day);
+  const text = whole ? sentenceWords(line.text ?? "", line.day).replace(/[.!]+$/, "") : lineText(line.text, line.day);
   const date = day(line.day);
   switch (line.kind) {
     case "closed":
@@ -272,7 +279,7 @@ function lineWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
       if (line.detail) return name ? t("brief.line.news", { name, text, detail: line.detail }) : t("brief.line.news_unnamed", { text, detail: line.detail });
       return name ? t("brief.line.news_bare", { name, text }) : t("brief.line.news_bare_unnamed", { text });
     case "fact":
-      return line.detail ? t("brief.line.fact.evidence", { text, evidence: line.detail }) : text;
+      return line.detail && !whole && !sameWords(line.text ?? "", line.detail) ? t("brief.line.fact.evidence", { text, evidence: line.detail }) : text;
     case "requested_action":
       return t("brief.line.requested_action", { name, text });
     case "invitation":
@@ -339,6 +346,8 @@ function lineWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
       return t("brief.line.chase_answer", { name, text });
     case "decision":
       return t("brief.line.decision", { text });
+    case "meeting":
+      return t("brief.line.meeting", { text, time: clock(line.at) });
     case "prepare":
       return tn("brief.line.prepare", line.count ?? 0, { text, time: clock(line.at) });
     case "commitment":
@@ -853,7 +862,7 @@ export function BriefCard(props: {
   const showWords = (f: Form) => (f === "morning" ? t("brief.show.morning") : f === "evening" ? t("brief.show.evening") : t("brief.show.monday"));
   const quiet = form === "morning" ? t("brief.quiet.morning") : t("brief.quiet.evening");
   const isUnfolded = unfolded ?? (!narrow && form !== "morning");
-  const sentence = daySentence(data, (line) => words(line, line.queue ? byKey.get(line.queue) : undefined), t, noAccount);
+  const sentence = daySentence(data, (line) => words(line, line.queue ? byKey.get(line.queue) : undefined, true), t, noAccount);
   return (
     <section className={styles.card} aria-labelledby={`${id}-head`} data-brief={form} data-folded={!isUnfolded ? "" : undefined}>
       <div className={styles.head}>

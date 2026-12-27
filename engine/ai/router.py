@@ -900,7 +900,7 @@ class Router:
             started, clock = self.now(), time.monotonic()
             held.hold = spending.admit(
                 self.store,
-                self.cfg.ai.budgets,
+                self.cfg,
                 task.kind,
                 estimate,
                 started,
@@ -941,8 +941,8 @@ class Router:
     # ---- budgets and runs --------------------------------------------------------------------------------------------
 
     def spent(self) -> tuple[float, float]:
-        """USD spent today and this month (UTC): the recorded runs, plus what the calls still running hold."""
-        return spending.totals(self.store, self.now())
+        """USD spent in the person's today and this month: the recorded runs, plus what the calls still running hold."""
+        return spending.totals(self.store, self.cfg, self.now())
 
     def estimate(
         self,
@@ -989,8 +989,8 @@ class Router:
             or cached >= info.input_per_million
         ):
             return RunPrice(full, full)
-        stable = round(estimate_tokens(len(task.instructions) + len(task.stable)) * self.calibration(choice).ratio)
-        saving = stable * (info.input_per_million - cached) / 1e6
+        writing = info.input_per_million if info.cache_write_per_million is None else info.cache_write_per_million
+        saving = self._stable_tokens(task, choice) * (writing - cached) / 1e6
         return RunPrice(full, max(0.0, full - saving), self.cache_use(choice.provider))
 
     def cache_use(self, provider: str) -> float:
@@ -1059,7 +1059,12 @@ class Router:
             return None
         output = task.expected_output or self.typical_output(task.kind)
         read = self._input_tokens(task, choice)
-        return (read * info.input_per_million + output * info.output_per_million) / 1e6
+        return pricing.of_info(info).cost(read, output, cache_write=self._stable_tokens(task, choice))
+
+    def _stable_tokens(self, task: AiTask, choice: Choice) -> int:
+        """The packet's repeated part (instructions and stable text), as this account counts it: what its service
+        writes to its cache on a first run and serves from it on the next."""
+        return round(estimate_tokens(len(task.instructions) + len(task.stable)) * self.calibration(choice).ratio)
 
     def _expected_image_tokens(self, task: AiTask) -> int:
         if task.image is None:
@@ -1074,11 +1079,18 @@ class Router:
         return scaled(raw, self.calibration(choice))
 
     def estimate_for(
-        self, kind: str, input_tokens: int, output_tokens: int | None = None, *, data_level: str = "internal"
+        self,
+        kind: str,
+        input_tokens: int,
+        output_tokens: int | None = None,
+        *,
+        data_level: str = "internal",
+        stable: int = 0,
     ) -> float | None:
         """What a run of `kind` with this many tokens read (and written: by default its typical answer) would cost in
         USD on the account it would use first, priced as the request's go will be; None when the price isn't known
-        or no account takes the work."""
+        or no account takes the work. `stable` is how many of the tokens read are the packet's repeated part, which a
+        service may charge its own rate to keep."""
         try:
             options = list(choices(self.cfg, kind, data_level, tier=self._tier_for(kind), unchecked=self._unchecked()))
         except NoProvider:
@@ -1093,9 +1105,8 @@ class Router:
             if window is not None and window < max(read + max(0, output), floor):
                 continue  # this account's model can't hold it: the estimate is for the first one that can
             info = self.model_info(choice)
-            if info.input_per_million is None or info.output_per_million is None:
-                return None
-            return (read * info.input_per_million + max(0, output) * info.output_per_million) / 1e6
+            repeated = round(stable * self.calibration(choice).ratio)
+            return pricing.of_info(info).cost(read, max(0, output), cache_write=repeated)
         return None
 
     def first_choice_for(self, kind: str, data_level: str = "internal") -> Choice | None:
@@ -1161,13 +1172,13 @@ class Router:
         return settings(self.cfg, self.store.plugins.tasks.get(kind), kind).expected_output
 
     def spent_on(self, kind: str) -> tuple[float, float]:
-        """USD spent today and this month (UTC) on one kind of work, with what its running calls hold."""
-        return spending.totals(self.store, self.now(), kind)
+        """USD spent in the person's today and this month on one kind of work, with what its running calls hold."""
+        return spending.totals(self.store, self.cfg, self.now(), kind)
 
     def _check_budget(self, kind: str | None = None) -> None:
         """Raise `BudgetReached` when a limit is already used up. The call itself is admitted, with its estimate, on the
         account it runs on (`_run_paced`)."""
-        spending.check(self.store, self.cfg.ai.budgets, kind, self.now())
+        spending.check(self.store, self.cfg, kind, self.now())
 
     def _budget_stop(self, kind: str | None = None) -> BudgetReached | None:
         """The refusal for a limit already used up, or None. It stops further charges only: an account that charges
@@ -1302,6 +1313,7 @@ class Router:
         info.input_per_million = rates.input
         info.output_per_million = rates.output
         info.cached_input_per_million = rates.cached_input
+        info.cache_write_per_million = rates.cache_write
         if price is not None and price.audio_per_minute is not None:
             info.audio_per_minute = price.audio_per_minute
         if {choice.model_key, choice.model_id} & set(settings.transcribe_models):
@@ -1315,15 +1327,12 @@ class Router:
             return result.cost_usd
         if result is None or result.input_tokens is None or result.output_tokens is None:
             return None
-        info = self.model_info(choice)
-        if info.input_per_million is None or info.output_per_million is None:
-            return None
-        cached = min(result.cached_input_tokens or 0, result.input_tokens)
-        cached_price = info.cached_input_per_million
-        cached_price = info.input_per_million if cached_price is None else cached_price
-        fresh = result.input_tokens - cached
-        total = fresh * info.input_per_million + cached * cached_price + result.output_tokens * info.output_per_million
-        return total / 1e6
+        return pricing.of_info(self.model_info(choice)).cost(
+            result.input_tokens,
+            result.output_tokens,
+            cached=result.cached_input_tokens or 0,
+            cache_write=result.cache_write_tokens or 0,
+        )
 
     def _record(
         self,
@@ -1365,6 +1374,7 @@ class Router:
             "input_tokens": result.input_tokens if result else None,
             "output_tokens": result.output_tokens if result else None,
             "cached_input_tokens": result.cached_input_tokens if result else None,
+            "cache_write_tokens": result.cache_write_tokens if result else None,
             "cost_usd": cost,
             "cost_basis": basis,
             "seconds": round(seconds, 3),

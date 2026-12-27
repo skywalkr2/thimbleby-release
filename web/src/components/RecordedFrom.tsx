@@ -17,10 +17,10 @@ import styles from "./RecordedFrom.module.css";
 type Op = S["OpView"];
 
 /** What came in from outside, which the person hasn't read yet: only of these is it said that nothing was recorded. */
-const CAME_IN = new Set(["email", "calendar", "change", "pasted"]);
+const CAME_IN = new Set(["email", "email_sent", "calendar", "change", "pasted"]);
 
 /** Steps that record nothing the person would look for: the original kept beside what was made of it, an answer read where it was asked. */
-const QUIET = new Set(["answer", "source", "source.limit", "source.widen", "request.needs_side"]);
+export const QUIET_OPS = new Set(["answer", "source", "source.limit", "source.widen", "request.needs_side"]);
 
 /** Reads each change by its request, under the key a single change is always read by. */
 export function useRecorded(requests: string[]) {
@@ -47,7 +47,7 @@ export function RecordedFrom(props: { requests: string[]; title?: S["ItemTitle"]
   let listed = false;
   for (const change of changes) {
     for (const op of change.changeset!.ops) {
-      if (op.status !== "applied" || QUIET.has(op.op) || !has(`op.${op.op}`)) continue;
+      if (op.status !== "applied" || QUIET_OPS.has(op.op) || !has(`op.${op.op}`)) continue;
       if (props.skip?.has(`${change.changeset!.id}:${op.index}`)) {
         listed = true;
         continue;

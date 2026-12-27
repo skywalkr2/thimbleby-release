@@ -1,8 +1,9 @@
 // The search field (design 7.12), in the header and in the phone's bar. What is typed is looked up in the records as it is
 // typed (people, projects, to-dos, files and what was learned), which costs nothing; the last row asks the assistant about
-// the same words, and nothing is sent until the person chooses it. The results drop down from the field.
+// the same words. Enter opens the first result; on a question, or on words nothing was found for, it asks the assistant and sends it,
+// and the line under that row says so. The results drop down from the field.
 import { useQuery } from "@tanstack/react-query";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
 import { plain } from "../lib/read";
 import { labelOf, matches } from "../lib/settings";
@@ -21,10 +22,14 @@ export const SEARCH_FIELD = "data-search-field";
 /** The glyph of a kind of result, so a row says what it is before it is read. */
 const KIND_ICON: Record<string, IconName> = { guide: "note", setting: "gear", person: "users", project: "grid", action: "circle", file: "folder", lesson: "book", glossary_entry: "book", routing_entry: "chat", style_note: "book" };
 
+/** Words that end in a question mark, in any script that has one, are a question to the assistant and not a search. */
+const isQuestion = (words: string): boolean => /[?\uFF1F\u061F\u037E]["'\u2019\u201D)]*$/u.test(words);
+
 export function SearchBox(props: {
   onOpenRecord: (kind: string, id: string) => void;
-  /** Opens Ask on the words, with the record the person was looking at, if any, so Ask can say where it came from. */
-  onAsk: (question: string, from?: S["RecordRef"] | null) => void;
+  /** Opens Ask on the words, with the record the person was looking at, if any, so Ask can say where it came from. With `send` (Enter
+   * was pressed on them) Ask sends them as it opens; without it they wait in its field. */
+  onAsk: (question: string, from?: S["RecordRef"] | null, send?: boolean) => void;
   /** The record page the field is on, which an Ask started here names as where it was opened from. */
   from?: S["RecordRef"] | null;
   /** Where the results open: below the field (the header) or above it (the bar at the bottom). */
@@ -94,12 +99,31 @@ export function SearchBox(props: {
     done();
     props.onOpenRecord(kind, id);
   };
-  const ask = () => {
+  const ask = (send = false) => {
     done();
-    if (props.from) props.onAsk(words, props.from);
+    if (send) props.onAsk(words, props.from ?? null, true);
+    else if (props.from) props.onAsk(words, props.from);
     else props.onAsk(words);
   };
-  // Arrow keys move between the rows from the field and from row to row; Enter in the field opens the first row; with no row (still looking, or nothing found) it does nothing, and asking stays its own row.
+  // Enter in the field: a question is asked; other words open the first result, and are asked when nothing was found. Pressed before the
+  // search has answered, it waits for the answer to these words. A search that failed found nothing out, so its words wait in Ask unsent.
+  const [entered, setEntered] = useState<string | null>(null);
+  const settled = !found.isFetching;
+  const enter = () => {
+    if (isQuestion(words)) ask(true);
+    else if (!settled) setEntered(words);
+    else if (rows[0]) pick(rows[0].kind, rows[0].id);
+    else ask(!found.isError);
+  };
+  useEffect(() => {
+    if (entered === null || !settled) return;
+    setEntered(null);
+    if (entered === words) enter();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entered, settled]);
+  // Whether Enter asks, for the line that says so.
+  const enterAsks = words !== "" && (isQuestion(words) || (settled && !found.isError && rows.length === 0));
+  // Arrow keys move between the rows from the field and from row to row.
   const move = (from: Element | null, step: 1 | -1) => {
     const all = Array.from(list.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
     const at = from ? all.indexOf(from as HTMLButtonElement) : -1;
@@ -135,6 +159,7 @@ export function SearchBox(props: {
         value={text}
         onChange={(v) => {
           setText(v);
+          setEntered(null);
           setExpanded([]);
           setOpen(true);
         }}
@@ -144,8 +169,7 @@ export function SearchBox(props: {
         onKeyDown={(e) => {
           if (e.key !== "Enter" || e.nativeEvent.isComposing || !words) return;
           e.preventDefault();
-          const first = rows[0];
-          if (first) pick(first.kind, first.id);
+          enter();
         }}
       />
       {open && words && <div className={styles.scrim} aria-hidden="true" />}
@@ -203,7 +227,7 @@ export function SearchBox(props: {
               </li>
             )}
             <li className={styles.askItem}>
-              <button type="button" className={styles.row} aria-describedby={words ? `${base}-hint` : undefined} onClick={ask}>
+              <button type="button" className={styles.row} aria-describedby={words ? `${base}-hint` : undefined} onClick={() => ask()}>
                 <span className={styles.lead} aria-hidden="true">
                   <Icon name="chat" size={16} />
                 </span>
@@ -211,7 +235,7 @@ export function SearchBox(props: {
               </button>
               {words && (
                 <span id={`${base}-hint`} className={styles.note}>
-                  {t("search.ask.hint")}
+                  {t(enterAsks ? "search.ask.enter" : "search.ask.hint")}
                 </span>
               )}
             </li>

@@ -15,8 +15,10 @@ import { Button } from "./ui/Button";
 import { ScreenBoundary } from "./ui/PartBoundary";
 import { initAppearance } from "./lib/theme";
 import { installInputMode } from "./lib/input-mode";
+import { installHistoryKeys } from "./lib/history-keys";
 import { installExternalLinks, reportDrawn } from "./lib/external-links";
 import { setClockZone, setTimePrefs } from "./lib/dates";
+import { markPageWidth, matches } from "./lib/media";
 import { useSides } from "./lib/sides";
 import { noteLoadedVersion } from "./lib/update-ready";
 import { setTitleWords } from "./lib/title-dates";
@@ -71,11 +73,10 @@ function start(rc: S["RuntimeConfig"]) {
   setRequestTimeouts(rc.request_timeout_seconds, rc.long_request_timeout_seconds);
   initAppearance(rc);
   installInputMode();
+  installHistoryKeys();
   installExternalLinks();
   // The phone layout applies from the first paint, not after the first render.
-  if (typeof window.matchMedia === "function") {
-    document.documentElement.toggleAttribute("data-narrow", window.matchMedia(`(max-width: ${rc.narrow_below_px - 1}px)`).matches);
-  }
+  document.documentElement.toggleAttribute("data-narrow", matches(`(max-width: ${rc.narrow_below_px - 1}px)`));
   preloadScreens();
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
@@ -95,6 +96,7 @@ function start(rc: S["RuntimeConfig"]) {
   reportDrawn();
 }
 
+markPageWidth();
 api.runtimeConfig().then(start, (err: unknown) => {
   createRoot(document.getElementById("root")!).render(
     <WordingProvider>

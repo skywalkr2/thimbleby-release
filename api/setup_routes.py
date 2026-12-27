@@ -35,6 +35,7 @@ from api.schemas import (
     AiCostAccount,
     AiCostDay,
     AiCostsView,
+    AiKindCost,
     AiKindFit,
     AiMeasureEstimate,
     AiMeasureIn,
@@ -57,7 +58,9 @@ from api.schemas import (
     AiSwitchEstimate,
     AiSwitchProgress,
     AiTestResult,
+    AiTierCost,
     AiTierView,
+    AiWorkCosts,
     AiWorkKindView,
     BackupFolderAdd,
     BackupFolderRemove,
@@ -2096,6 +2099,11 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             )
         return found
 
+    def kind_label(name: str) -> str:
+        """What a kind of work is called: its own label, else its name made readable (an add-on taken out has none)."""
+        kind = store.plugins.tasks.get(name)
+        return (kind.label if kind else None) or name.rsplit("/", 1)[-1].replace("-", " ").capitalize()
+
     @r.get("/ai/routing")
     def ai_routing() -> AiRoutingView:
         """Which model does what (design 7.9): each kind of work (the core's and every running add-on's) with the tier
@@ -2147,7 +2155,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             kinds.append(
                 AiWorkKindView(
                     name=name,
-                    label=kind.label or name.rsplit("/", 1)[-1].replace("-", " ").capitalize(),
+                    label=kind_label(name),
                     tier=tier_now,
                     default_tier=default_tier(cfg_now, kind),
                     custom=configured is not None and "tier" in configured.model_fields_set,
@@ -2179,17 +2187,38 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                         skills=[labels.get(i, i) for i in rule.skills],
                     )
                 )
-        costs = tier_costs.per_tier(store.read(), cfg_now, worker.now())
+        found = tier_costs.costs(store.read(), cfg_now, worker.now())
+        own_tiers = store.plugins.pack_tiers()
+        costs = AiWorkCosts(
+            window_days=ai.models.use_days,
+            days=found.days,
+            tiers=[
+                AiTierCost(
+                    name=name,
+                    label=own_tiers[name].label if name in own_tiers else None,
+                    runs=spent.runs,
+                    unpriced_runs=spent.unpriced,
+                    cost_per_day_usd=spent.per_day(found.days),
+                    kinds=[
+                        AiKindCost(
+                            name=work,
+                            label=kind_label(work),
+                            runs=one.runs,
+                            unpriced_runs=one.unpriced,
+                            cost_per_day_usd=one.per_day(found.days) or 0.0,
+                        )
+                        for work, one in sorted(spent.kinds.items(), key=lambda k: (-k[1].usd, k[0]))
+                    ],
+                )
+                for name, spent in found.tiers.items()
+            ],
+        )
         tiers = [
             AiTierView(
                 name=name,
                 account=(tier.use.split("/", 1)[0] or None) if tier.use else None,
                 escalate_to=tier.escalate_to,
                 escalate_source=config_screens.source_of(cfg_now, f"ai.tiers.{name}.escalate_to"),
-                runs=costs[name].runs,
-                unpriced_runs=costs[name].unpriced,
-                cost_days=costs[name].days,
-                cost_per_day_usd=costs[name].per_day_usd,
             )
             for name, tier in ai.tiers.items()
             if "/" not in name
@@ -2197,6 +2226,7 @@ def build_setup_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         return AiRoutingView(
             kinds=kinds,
             tiers=tiers,
+            costs=costs,
             rules=[AiRouteRuleView(tier=rule.tier, **rule.when.model_dump()) for rule in ai.routing],
             rules_source=config_screens.source_of(cfg_now, "ai.routing"),
             rule_suggestions=suggestions,

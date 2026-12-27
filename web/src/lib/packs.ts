@@ -115,9 +115,9 @@ export function costText(
   return t("addons.cost.size", { label: cost.label, size: size(wordsOfWork(cost.tokens)) });
 }
 
-/** The newer version a pack offers, when the one installed differs from it. */
+/** Whether a newer version of an installed pack is on offer, as the server compared them. */
 export function updateOffered(pack: S["PackView"]): boolean {
-  return pack.installed_version != null && !!pack.version && pack.installed_version !== pack.version;
+  return pack.installed_version != null && pack.update_ready === true;
 }
 
 /** An add-on whose saved setting and running state differ without a reason given: one just turned on isn't running yet,

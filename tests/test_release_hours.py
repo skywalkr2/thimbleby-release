@@ -9,10 +9,11 @@ from datetime import UTC, datetime, time, timedelta
 
 import pytest
 
+from engine import release_hours
 from engine.config.schema import StewardFile
 from engine.reminders import QuietHours, WorkingHours, release_at
 from engine.storage import Store, WriteContext
-from engine.today_queue import queue
+from engine.today_queue import held_for_hours, queue
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, fixture_records
 
@@ -554,3 +555,73 @@ def test_asking_only_for_what_is_held_gives_what_the_whole_queue_holds_and_leave
     groups = held_by_side(ws, store, cfg, now)
     assert sum(n for _, n, _ in groups) == len(held)
     assert min(first for _, _, first in groups) == min(held)
+
+
+# ---- what the person hands in shows at once ------------------------------------------------------------------------
+
+
+SATURDAY = MONDAY + timedelta(days=5)
+
+
+def _from_hand_in(store, *, own: bool) -> str:
+    """The source of something that came in on a Saturday, with the finished run that read it: the person's own hand-in,
+    or an input that arrived by itself."""
+    came = source(store, at(SATURDAY, 11))
+    fields = {"task": "notes", "origin": "pm" if own else "input", "state": "done", "source": came}
+    with store.transaction() as tx:
+        run = tx.create("request", {**fields, "created_at": at(SATURDAY, 11).isoformat()}, _TEST)
+        change = {"summary": "Read it", "request": run.id, "status": "applied", "trust": "trusted", "ops": []}
+        made = tx.create("changeset", {**change, "created_at": at(SATURDAY, 11).isoformat()}, _TEST)
+        tx.update("request", run.id, {"changeset": made.id}, _TEST, read_version=run.version)
+    return came
+
+
+def _makes(store, cfg, kind: str, came: str) -> None:
+    """One line of a kind that can wait for working hours, made while reading `came`."""
+    me = cfg.workspace.user.person
+    todo = {"text": "Answer Ana", "owners": [{"person": me}], "source": came, "status": "open"}
+    with store.transaction() as tx:
+        if kind == "reply":
+            reply = {**todo, "reply_owed": True, "evidence": {"quote": "When is it due?", "source": came}}
+            tx.create("action", reply, _TEST)
+        elif kind == "question":
+            asked = {"to": me, "title": "Which printer?", "text": "Which printer?", "kind": "decision", "source": came}
+            tx.create("question", asked, _TEST)
+        elif kind == "owner":
+            action = tx.create("action", {**todo, "owners": [], "status": "held"}, _TEST)
+            asks = {"to": me, "title": "Whose is it?", "text": "Whose is it?", "kind": "question"}
+            tx.create("question", {**asks, "resolves": {"kind": "owner", "action": action.id}}, _TEST)
+        elif kind == "go":
+            run = {"task": "notes", "origin": "input", "state": "needs_you", "approval": "required"}
+            tx.create("request", {**run, "source": came, "created_at": at(SATURDAY, 11).isoformat()}, _TEST)
+        elif kind == "unfiled":
+            tx.create(
+                "fact",
+                {"text": "The hall is booked", "source": came},
+                WriteContext(actor="assistant", trust="trusted", op="t"),
+            )
+
+
+@pytest.mark.parametrize("kind", ["reply", "question", "owner", "go", "unfiled"])
+def test_what_comes_of_a_hand_in_shows_at_once_on_a_saturday_and_what_arrived_waits(env, kind):
+    """S-2845: whatever kind of line it makes, and only for what the person handed in."""
+    _, cfg, store = env
+    _makes(store, cfg, kind, _from_hand_in(store, own=False))
+    before = lines(env, at(SATURDAY, 11, 5))
+    assert before == []
+    _makes(store, cfg, kind, _from_hand_in(store, own=True))
+    assert lines(env, at(SATURDAY, 11, 5)) != []
+
+
+def test_what_is_held_can_be_shown_now_and_later_mail_still_waits(env):
+    """S-2845: the person asks to see it; nothing is counted as having waited when the hours begin."""
+    ws, cfg, store = env
+    _makes(store, cfg, "question", _from_hand_in(store, own=False))
+    noon = at(SATURDAY, 12)
+    assert held_for_hours(ws, store, cfg, noon)[0] == 1 and lines(env, noon) == []
+    release_hours.show_now(store, noon)
+    assert held_for_hours(ws, store, cfg, noon)[0] == 0 and len(lines(env, noon)) == 1
+    asks_question(store, cfg, at(SATURDAY, 13), "Which paper?")
+    assert held_for_hours(ws, store, cfg, at(SATURDAY, 13, 5))[0] == 1
+    after = lines(env, at(MONDAY + timedelta(days=7), 9, 1))
+    assert [x.count for x in after if x.kind == "away"] == [1]

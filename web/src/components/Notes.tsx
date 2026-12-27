@@ -4,6 +4,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "../lib/api";
 import { day } from "../lib/dates";
+import { fromSomebodyElse } from "../lib/outside-mark";
 import { usePlaceText } from "../lib/place";
 import { firstLine } from "../lib/title-lines";
 import { useReadable } from "../lib/readable";
@@ -64,7 +65,7 @@ function NoteRow(props: { note: S["NoteView"]; where: string }) {
   return (
     <Row
       clamp={first || undefined}
-      pill={note.trust === "untrusted" ? <Pill tone="neutral">{t("notes.from_outside")}</Pill> : undefined}
+      pill={fromSomebodyElse(note) ? <Pill tone="neutral">{t(note.words === "pasted" ? "notes.pasted" : "notes.from_outside")}</Pill> : undefined}
       title={<a href={viewHref(recordView("note", note.id))}>{first || t("notes.untitled")}</a>}
       meta={[t(note.trust === "untrusted" ? "notes.by_assistant" : "notes.by_you"), note.created_at ? t("notes.filed_on", { when: day(note.created_at) }) : "", props.where].filter(Boolean).join(" · ") || undefined}
     />

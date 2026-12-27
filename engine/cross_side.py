@@ -26,6 +26,8 @@ from engine.ops import (
     AgendaAddOp,
     EventAddOp,
     FactOp,
+    GlossaryAddOp,
+    GlossaryUpdateOp,
     NoteOp,
     ProjectAddOp,
     QuestionAddOp,
@@ -40,6 +42,8 @@ REFUSED = "cross-side"
 WAITING = "side-needed"
 #: The check's name on a held op of a run on one side that would change an item on another.
 CHANGE_WAITS = "cross-side-change"
+#: The check's name on a held op of a run that would rewrite what a side is, from anything but the person's own words.
+SUMMARY_WAITS = "side-summary"
 
 #: The kinds of item an op may change by id, by the first word of the op's name.
 _CHANGED_KINDS = frozenset({"action", "question", "event", "fact", "note"})
@@ -92,6 +96,8 @@ def _refs(op: Any) -> list[tuple[str, str]]:
         add("series", op.series)
         for kind in ("action", "question", "note"):
             add(kind, getattr(op, kind, None))
+    if isinstance(op, (GlossaryAddOp, GlossaryUpdateOp)):
+        add("project", op.project)
     if "/" in op.op:
         # An add-on's op names records in the fields of its own model that are marked `RefTo`, and in its `project`.
         for path, kind in ref_fields(type(op)):
@@ -202,6 +208,12 @@ def problems(view: Any, cfg: Any, ctx: Any, i: int, op: Any) -> list[Any]:
 
     if ctx.actor != "assistant" or ctx.confirmed_by_pm:
         return []
+    # What a side is steers where things are filed, so a message never rewrites it by itself.
+    if _describes_a_side(view, cfg, op) and not _from_pm(view, ctx):
+        name = _names(view, cfg, frozenset([op.id]))
+        return [
+            Problem(SUMMARY_WAITS, "hold", i, f"this would change what {name} says it is about: it waits for your yes")
+        ]
     mine, spans = placement(view, cfg, ctx)
     if mine:
         found = [Problem(REFUSED, "refuse", i, why) for why in refusals(view, cfg, op, mine)]
@@ -225,6 +237,16 @@ def problems(view: Any, cfg: Any, ctx: Any, i: int, op: Any) -> list[Any]:
             )
         ]
     return []
+
+
+def _describes_a_side(view: Any, cfg: Any, op: Any) -> bool:
+    """Whether an op writes the summary of one of the person's sides."""
+    return (
+        isinstance(op, RecordSetOp)
+        and op.kind == "project"
+        and op.field == "summary"
+        and sides.is_side(view, cfg, op.id)
+    )
 
 
 def _said_which_side(view: Any, cfg: Any, ctx: Any, op: Any, found: list[Named]) -> bool:

@@ -57,6 +57,7 @@ from engine import (
     source_intake,
     stalled_work,
     suggestions,
+    to_you,
     watch,
     week_plan,
 )
@@ -159,7 +160,10 @@ class Line:
     build, `waiting_since` when it was last seen; the line offers Report a problem and goes once the person sends a
     report or sets it aside), addon_off (an add-on the app turned off while it runs because it kept failing or its
     declarations can't be used, or the parts of a running one it turned off: `subject` the add-on's
-    name, `text` why; Start again is POST /api/packs/{name}/start-again), extractor (a kind of file that
+    name, `text` why; Start again is POST /api/packs/{name}/start-again), addon_update (a newer version of an add-on
+    that is on, one line for each release file: `subject` the add-on whose install takes the file, `names` every one it
+    updates, `text` the version here and `version` the one offered; it goes once installed or put off), extractor (a
+    kind of file that
     isn't being read: `file_kind` is the kind, and `text` why; or one file that couldn't be read for a cause of its own:
     `subject` its name, `file` the copy kept, and `unread` what puts it away; or, with `count` and no name, the files
     past the ones named, all in `unread`), source_unread (a source that has failed for longer than
@@ -396,8 +400,13 @@ class Line:
     #: For a sent_folder line that covers several mailboxes, their sources' ids (their names are in `names`).
     sources: list[str] = field(default_factory=list)
     names: list[str] = field(default_factory=list)
+    #: For an addon_update line: the version offered.
+    version: str | None = None
     #: For an offered area: the subjects of the messages waiting with it, newest first.
     mail: list[str] = field(default_factory=list)
+    #: For an offered area: of how many items each of `names` is one row, and of how many messages each of `mail` is.
+    names_told: list[int] = field(default_factory=list)
+    mail_told: list[int] = field(default_factory=list)
     usd_per_day: float | None = None
     #: For a cost_gap line: what the provider charged and what the app worked out, over its days, in US dollars.
     provider_usd: float | None = None
@@ -410,7 +419,8 @@ class Line:
     #: (the computer asleep or the app closed). Without that, the line says only that it is overdue.
     asleep: bool | None = None
     snoozes: list[dict[str, str]] = field(default_factory=list)
-    #: For a line about a promise gone quiet: the days it can be snoozed for, each `days` and the day it returns (`on`).
+    #: For a line about a promise gone quiet or a dated fact: the days it can be put off for, each `days` and the day it
+    #: returns (`on`).
     snooze_days: list[dict[str, Any]] = field(default_factory=list)
     reminders: list[dict[str, str]] = field(default_factory=list)
     reply: str | None = None
@@ -428,9 +438,14 @@ class Line:
     sender_address: str | None = None
     sender_alike: str | None = None
     reply_unread: str | None = None
+    reply_from: list[dict[str, str]] = field(default_factory=list)
+    reply_needs: str | None = None
     #: For a reply line: nothing says who asked, and where a reply goes when that isn't the address the message is from.
     sender_unsaid: bool | None = None
     reply_address: str | None = None
+    #: For the question of who something is from: the replies owed among what waits on it, which can be read before it
+    #: is answered.
+    reply_actions: list[str] = field(default_factory=list)
     #: For a reply line: who on the message a reply to everyone can't reach, each as the message wrote them.
     reply_leaves_out: list[str] = field(default_factory=list)
     stance: str | None = None
@@ -483,6 +498,8 @@ class Line:
     other_place: str | None = None
     #: For a date_reminder line: the dated fact it is about (`due` is its day, `state` its kind, `at` the reminder).
     fact: str | None = None
+    #: Every fact that tells of the same thing, oldest first: putting the line away puts them all away.
+    facts: list[str] = field(default_factory=list)
     #: For a pattern line, a stale line and the like: the choices the line offers, in order, as ids the screen words.
     choices: list[str] = field(default_factory=list)
     since: str = ""
@@ -657,6 +674,24 @@ def _update_lines(ws: Any, cfg: Any) -> list[Line]:
     return lines
 
 
+def _addon_update_lines(ws: Any, cfg: Any) -> list[Line]:
+    """One line for each release file with a newer version of an add-on that is on, until it is installed or put off."""
+    from engine import addon_updates
+
+    return [
+        Line(
+            key=f"addon_update:{update.ids[0]}:{update.version}",
+            group="decide",
+            kind="addon_update",
+            subject=update.ids[0],
+            names=list(update.names),
+            text=update.have,
+            version=update.version,
+        )
+        for update in addon_updates.shown(ws, cfg)
+    ]
+
+
 def _model_lines(store: Any, cfg: Any) -> list[Line]:
     """Lines about the accounts' models: a tier moved on its own that waits for Keep or Switch back, an account that
     could move to its service's own connection, and the news the weekly look kept (a newer model, a price rise)."""
@@ -812,6 +847,17 @@ def held_for_hours(ws: Any, store: Any, cfg: Any, now: datetime) -> tuple[int, d
     held: list[datetime] = []
     _everything(ws, store, cfg, now, held_out=held, held_only=True)
     return len(held), min(held, default=None)
+
+
+def _source_of(reader: Any, kind: str, record_id: str) -> str | None:
+    """The input a record came from, or None."""
+    record = reader.get(kind, record_id)
+    return record.data.get("source") if record is not None else None
+
+
+def _by_person(request: Any) -> bool:
+    """Whether a run is one the person started themselves: a note, a paste or a file they handed in."""
+    return request is not None and request.data.get("origin") == "pm"
 
 
 def _holds_held(change: dict[str, Any]) -> bool:
@@ -1048,7 +1094,14 @@ def _lines_of_everything(
             op=outcome["index"],
             waiting=held_ask.reason_of(outcome),
             held=held_ask.of_outcome(
-                reader, people, outcome, cfg=cfg, request=req.id, asked_at=cs.get("created_at"), now=now
+                reader,
+                people,
+                outcome,
+                cfg=cfg,
+                request=req.id,
+                asked_at=cs.get("created_at"),
+                now=now,
+                outcomes=cs.get("ops", []),
             ),
             untrusted=cs.get("trust") == "untrusted",
             since=str(req.data.get("created_at") or ""),
@@ -1127,6 +1180,7 @@ def _lines_of_everything(
         return found
 
     lines: list[Line] = []
+    at_once: set[str] = set()  # the lines that count several things, one of them handed in by the person
     # A source failing for longer than its usual gap is one line of its own, which stands in for the question the
     # watcher files about the same source.
     unread: dict[str, Any] = {}
@@ -1897,6 +1951,7 @@ def _lines_of_everything(
     lines.extend(_folder_lines(ws, store, cfg))
     lines.extend(_restore_lines(ws, cfg))
     lines.extend(_update_lines(ws, cfg))
+    lines.extend(_addon_update_lines(ws, cfg))
 
     # Decide: an account that cannot read work material yet. A stored No raises the line, and so does a switch check
     # that found nothing the account may see. The line goes once the account may see the internal level.
@@ -2164,54 +2219,36 @@ def _lines_of_everything(
 
     # A dated fact the person asked to be reminded of (a renewal, an expiry, a warranty end, a bill): a line from its
     # reminder until its day has passed.
-    for fact in [] if held_only else dated_facts.coming(reader, cfg, now):
+    said_to_you = to_you.speaker(reader, cfg)
+    for told in [] if held_only else dated_facts.coming_groups(reader, cfg, now):
+        fact = max(told, key=lambda f: len(f.data["text"]))  # what two messages tell is said in the fuller words
         lines.append(
             Line(
-                key=f"date_reminder:{fact.id}",
+                key=f"date_reminder:{told[0].id}",
                 group="risk",
                 kind="date_reminder",
-                text=fact.data["text"],
-                subject=fact.data["text"],
+                text=said_to_you(fact.data["text"]),
+                subject=said_to_you(fact.data["text"]),
                 project=fact.data.get("project"),
                 due=str(fact.data["on"]),
                 state=fact.data.get("on_kind"),
-                at=datetime.fromisoformat(str(fact.data["remind_at"])).astimezone(here).isoformat(),
+                at=min(
+                    datetime.fromisoformat(str(f.data["remind_at"])).astimezone(here)
+                    for f in told
+                    if f.data.get("remind_at")
+                ).isoformat(),
                 fact=fact.id,
+                facts=[f.id for f in told],
+                snooze_days=dated_facts.later_days(cfg, date.fromisoformat(str(fact.data["on"])), today),
                 untrusted=from_outside(reader, fact),
-                since=str(fact.data["remind_at"]),
+                since=min(str(f.data["remind_at"]) for f in told if f.data.get("remind_at")),
             )
         )
 
     # Send and follow up: a reply the person owes, one line each, with the draft and its choices (design 6.35). The
     # oldest message comes first.
-    for owed in reply_lines.plan(ws, reader, now, people):
-        lines.append(
-            Line(
-                key=f"reply:{owed.action}",
-                group="send",
-                kind="reply",
-                text=owed.text,
-                subject=owed.subject,
-                person=owed.asker,
-                sender=owed.sender,
-                sender_address=owed.sender_address,
-                sender_alike=owed.alike,
-                reply_unread=owed.reply_unread,
-                sender_unsaid=owed.unsaid or None,
-                reply_address=owed.reply_address,
-                reply_leaves_out=list(owed.read.unread) if owed.read is not None else [],
-                project=owed.project,
-                actions=[owed.action],
-                reply=owed.reply,
-                reply_reviewed=owed.reviewed,
-                secret_left_out=owed.secret_left_out or None,
-                reply_asks=owed.asks,
-                reply_message=owed.message,
-                origin=owed.origin,
-                untrusted=owed.outside,
-                since=owed.received.isoformat(),
-            )
-        )
+    replies = reply_lines.plan(ws, reader, now, people)
+    lines += [reply_line(owed) for owed in replies]
 
     # Meetings: the prep before an entry with other people on it, and the question of what happened after it ends.
     # Each date of a meeting has one line, however many calendars it sits on, and is on the sides of all of them.
@@ -2357,6 +2394,8 @@ def _lines_of_everything(
         ws, reader, cfg, people, now, with_names=False, hidden=hidden, request_of=by_changeset.get
     )
     if done.to_look_over:
+        if any(_by_person(by_changeset.get(e.changeset or "")) for e in done.to_look_over):
+            at_once.add("since_yesterday")
         lines.append(
             Line(
                 key="since_yesterday",
@@ -2776,6 +2815,7 @@ def _lines_of_everything(
                 text=ask.items[0].text,
                 names=[i.text for i in ask.items],
                 replaces=[f"whose:{key}" for key in ask.replaces],
+                reply_actions=[o.action for o in replies if o.action in {i.id for i in ask.items}],
                 untrusted=any(i.trust == "untrusted" for i in ask.items),
                 since=ask.since,
             )
@@ -2810,6 +2850,9 @@ def _lines_of_everything(
     waits = whose.waiting(reader, cfg)
     loose = [i for i in unfiled(reader) if (i.kind, i.id) not in waits]
     if loose:
+        mine = requests.pm_sources()
+        if mine and any(_source_of(reader, i.kind, i.id) in mine for i in loose):
+            at_once.add("unfiled")
         lines.append(
             Line(
                 key="unfiled", group="review", kind="unfiled", count=len(loose), since=min(i.created_at for i in loose)
@@ -2831,20 +2874,25 @@ def _lines_of_everything(
         )
 
     # An area of life the assistant offered for items under the personal project: one line each, a suggestion the person
-    # keeps or puts off. It names the offer (`subject`), says why in `reason` and lists every item it would take in
-    # `names`, one row each.
+    # keeps or puts off. It is on Personal's side, where its items are. It names the offer (`subject`), says why in
+    # `reason` and lists what it would take in `names` and the messages that wait with it in `mail`, one row for one
+    # thing (`names_told` and `mail_told` say of how many items or messages each row is).
     for offer in areas.offers(reader, cfg):
+        takes, waits_too = offer_mail.would_take(offer, cfg), offer_mail.waits_with(reader, cfg, offer.id)
         lines.append(
             Line(
                 key=f"area:{offer.id}",
                 group="review",
                 kind="area",
+                project=sides.personal_project(reader, cfg),
                 text=offer.name,
                 subject=offer.id,
-                reason=offer.why,
+                reason=said_to_you(offer.why),
                 count=len(offer.items),
-                names=[text for *_, text in offer.items],
-                mail=[str(s.data["title"]) for s in offer_mail.held(reader, offer.id)],
+                names=[told.text for told in takes],
+                names_told=[told.count for told in takes],
+                mail=[told.text for told in waits_too],
+                mail_told=[told.count for told in waits_too],
                 since=offer.id,
             )
         )
@@ -2952,8 +3000,9 @@ def _lines_of_everything(
 
     if cfg.steward.hold_outside_hours:
         # What the assistant or a rule added on its own waits for the person's hours; what waited arrives under one row.
-        caused = release_hours.causes(lines, reader, requests, by_changeset, sources, mine=requests.pm_sources)
-        lines = release_hours.keep_hours(lines, caused, cfg, now, Line, held_out, reader, held_sides)
+        caused = release_hours.causes(lines, reader, requests, by_changeset, sources, requests.pm_sources, at_once)
+        asked_for = release_hours.asked_to_show(store)
+        lines = release_hours.keep_hours(lines, caused, cfg, now, Line, held_out, reader, held_sides, asked_for)
     if held_only:
         return []  # only what was held was asked for: it is in `held_out`, and what is shown is not wanted
     lines = once_each(lines)
@@ -2964,10 +3013,61 @@ def _lines_of_everything(
     # A day alone is the end of that day less a second, so the end of today itself is one second later.
     end_of_today = (_moment(now.astimezone(here).date().isoformat(), here) or 0.0) + 1
     ranked = sorted(lines, key=lambda line: _rank(line, here, end_of_today))
-    undated_risk = (False, end_of_today, GROUPS.index("risk"), float("-inf"))
+    undated_risk = (0, end_of_today, GROUPS.index("risk"), float("-inf"))
     for line in ranked:
         line.ahead_of_undated_risk = _rank(line, here, end_of_today) < undated_risk
-    return ranked
+    return _beside_their_question(ranked)
+
+
+def reply_line(owed: reply_lines.Owed) -> Line:
+    """The line of one reply the person owes, wherever it is shown: on Today and on the to-do's own page."""
+    return Line(
+        key=f"reply:{owed.action}",
+        group="send",
+        kind="reply",
+        text=owed.text,
+        subject=owed.subject,
+        person=owed.asker,
+        sender=owed.sender,
+        sender_address=owed.sender_address,
+        sender_alike=owed.alike,
+        reply_unread=owed.reply_unread,
+        reply_from=[{"id": fact, "text": text} for fact, text in owed.facts],
+        reply_needs=owed.needs,
+        sender_unsaid=owed.unsaid or None,
+        reply_address=owed.reply_address,
+        reply_leaves_out=list(owed.read.unread) if owed.read is not None else [],
+        project=owed.project,
+        actions=[owed.action],
+        reply=owed.reply,
+        reply_reviewed=owed.reviewed,
+        secret_left_out=owed.secret_left_out or None,
+        reply_asks=owed.asks,
+        reply_message=owed.message,
+        origin=owed.origin,
+        untrusted=owed.outside,
+        since=owed.received.isoformat(),
+    )
+
+
+def _beside_their_question(ranked: list[Line]) -> list[Line]:
+    """The lines with each reply whose sender is still asked about moved to stand right under that question."""
+    replies = {line.actions[0]: line for line in ranked if line.kind == "reply"}
+    under = {
+        line.key: [replies[a] for a in line.reply_actions if a in replies]
+        for line in ranked
+        if line.kind == "whose" and line.reply_actions
+    }
+    moved = {id(reply) for found in under.values() for reply in found}
+    out: list[Line] = []
+    for line in ranked:
+        if id(line) in moved:
+            continue
+        out.append(line)
+        for reply in under.get(line.key, []):
+            reply.ahead_of_undated_risk = line.ahead_of_undated_risk  # it stands where its question does
+            out.append(reply)
+    return out
 
 
 def once_each(lines: list[Line]) -> list[Line]:
@@ -3282,10 +3382,14 @@ def _fits(cfg: Any, provider: str, level: str) -> bool:
 @dataclass(frozen=True)
 class KindRow:
     """How one kind of line is put in order: its `place` in its group, and `time`, the parts of the line that say when
-    it needs the person (the earliest counts), empty for a kind that has no time of its own."""
+    it needs the person (the earliest counts), empty for a kind that has no time of its own. `among` is the group it is
+    ordered with when that isn't the one it is labeled as. A `suggested` kind asks for nothing: it comes after every
+    line that does, whatever its day, and isn't counted among the things that need the person."""
 
     place: float
     time: tuple[str, ...]
+    among: str | None = None
+    suggested: bool = False
 
 
 #: Every kind of line, with its place and its time. A kind is added here in the change that adds it: a kind with no row
@@ -3310,7 +3414,7 @@ KINDS: dict[str, KindRow] = {
     "side_needed": KindRow(0, ()),
     "whose": KindRow(0.5, ()),
     "same_person": KindRow(0.55, ()),
-    "draft_offer": KindRow(3.8, ()),
+    "draft_offer": KindRow(3.8, (), among="review"),  # a suggestion, whatever its label
     "person_side": KindRow(0, ()),
     "refused": KindRow(5, ()),
     "no_effect": KindRow(5.5, ()),
@@ -3331,7 +3435,7 @@ KINDS: dict[str, KindRow] = {
     "reminder": KindRow(0, ("at",)),
     "reminder_digest": KindRow(1, ("reminders",)),
     "date_reminder": KindRow(1, ("needed_by", "due", "blocks")),
-    "reply": KindRow(-1, ()),
+    "reply": KindRow(-2, (), among="review"),  # someone waits for it, so it stands above everything only suggested
     "sent_check": KindRow(2, ()),
     "since_yesterday": KindRow(3, ()),
     "away": KindRow(-1.5, ()),
@@ -3343,6 +3447,7 @@ KINDS: dict[str, KindRow] = {
     "restore": KindRow(-1.5, ()),
     "update": KindRow(3.2, ()),
     "updated": KindRow(-1.5, ()),
+    "addon_update": KindRow(3.2, ()),
     "model_watch": KindRow(2, ()),
     "model_moved": KindRow(2, ()),
     "cost_gap": KindRow(3, ()),
@@ -3364,7 +3469,7 @@ KINDS: dict[str, KindRow] = {
     "rule_review": KindRow(1, ()),
     "people_offers": KindRow(2, ()),
     "unfiled": KindRow(4, ()),
-    "area": KindRow(4.5, ()),
+    "area": KindRow(4.5, (), suggested=True),
     "answer": KindRow(0, ()),
     "stale": KindRow(5, ()),
     "needs_date": KindRow(4.8, ()),
@@ -3610,13 +3715,15 @@ def needs_person_at(line: Line, here: Any) -> float | None:
 
 
 def _rank(line: Line, here: Any = None, end_of_today: float | None = None) -> tuple[Any, ...]:
-    """What setup has not finished is last. Then when the line needs the person, earliest first. A stopped line (stuck,
-    held for a restart, the folder's handover) has the earliest time of the time-bound work it is known to stall
-    (`blocks`); when none is known it has no time. A line with no time ranks as the end of today (`end_of_today`), as a
-    sort fallback only: what is timed earlier today comes before it and what is timed later after it. Equal times keep
-    the group, then the kind's place in its group, then oldest (or longest waiting) first."""
-    after = line.group == "setup"
+    """What setup has not finished is last, and what is only suggested comes just before it. Then when the line needs
+    the person, earliest first. A stopped line (stuck, held for a restart, the folder's handover) has the earliest time
+    of the time-bound work it is known to stall (`blocks`); when none is known it has no time. A line with no time ranks
+    as the end of today (`end_of_today`), as a sort fallback only: what is timed earlier today comes before it and what
+    is timed later after it. Equal times keep the group (the one the kind is ordered with, `KindRow.among`), then the
+    kind's place in it, then oldest (or longest waiting) first."""
+    after = 2 if line.group == "setup" else 1 if KINDS[line.kind].suggested else 0
     place = KINDS[line.kind].place
+    group = GROUPS.index(KINDS[line.kind].among or line.group)
     when = needs_person_at(line, here) if here is not None else None
     if when is None:
         when = end_of_today if end_of_today is not None else 0.0
@@ -3624,14 +3731,14 @@ def _rank(line: Line, here: Any = None, end_of_today: float | None = None) -> tu
         return (
             after,
             when,
-            GROUPS.index(line.group),
+            group,
             place,
             -(line.waiting_days or 0),
             line.since,
         )
     if line.kind == "whose":  # the questions that settle the most items come first
-        return (after, when, GROUPS.index(line.group), place, -line.count, line.since, line.key)
-    return (after, when, GROUPS.index(line.group), place, line.since, line.key)
+        return (after, when, group, place, -line.count, line.since, line.key)
+    return (after, when, group, place, line.since, line.key)
 
 
 def watched_kind(reader: Any, source: str | None, key: str | None) -> str | None:

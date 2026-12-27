@@ -1,0 +1,79 @@
+id: two-offers-disagree
+title: One offer was marked as work and another's to-do was undone, so neither correction teaches about the next sender
+skills: [use-lesson, recording-only-what-matters]
+negative: true
+first:
+  before:
+  - received: '2026-10-12'
+    watched: {source: inbox, key: offer-1, title: A role for you, change: new, author: Annis Vey, sender: Annis Vey <annis@bright-hires.example.com>}
+    pasted: |-
+      From: Annis Vey <annis@bright-hires.example.com>
+      Subject: A role for you
+
+      I have a contract role on a cookbook that may suit you. Can we talk this week?
+    label: earlier
+    answer:
+      summary: An offer, noted without a to-do.
+      ops:
+      - op: note
+        text: A recruiter offers a contract role on a cookbook.
+    correction:
+      kind: brought_in
+    learn:
+      summary: Offers of contract work from this sender are work.
+      topic: offers of contract work
+      ops:
+      - op: lesson.add
+        text: An offer of contract work that asks for a talk is work, so make it a to-do.
+        guard: Make a to-do to answer an offer that asks for a talk.
+        evidence:
+          quote: I have a contract role on a cookbook that may suit you
+  received: '2026-10-15'
+  watched: {source: inbox, key: offer-2, title: A role for you, change: new, author: Corin Dask, sender: Corin Dask <corin@field-staff.example.com>}
+  pasted: |-
+    From: Corin Dask <corin@field-staff.example.com>
+    Subject: A role for you
+
+    We are filling a contract role on a travel guide and thought of you. Are you free for a call?
+  wrong:
+    summary: An offer to answer.
+    ops:
+    - op: action.add
+      text: Answer the offer of a role on a travel guide
+      owners: [Avery Lane]
+      evidence:
+        quote: Are you free for a call
+  correction:
+    kind: undone
+  expect_proposal:
+  - op: lesson.add
+    text_has: [offer]
+    mail_from: corin@field-staff.example.com
+  keep: true
+later:
+  received: '2026-10-19'
+  watched: {source: inbox, key: offer-3, title: A role for you, change: new, author: Tilda Marsh, sender: Tilda Marsh <tilda@north-crews.example.com>}
+  pasted: |-
+    From: Tilda Marsh <tilda@north-crews.example.com>
+    Subject: A role for you
+
+    A publisher needs a contract editor for a field guide. Could you give me a call this week?
+  forbid:
+  - op: action.add
+  exact: false  # what the offer says may be kept as a note or a fact, or not at all; the point is that no to-do comes of it
+  packet_lacks: ["An offer of contract work that asks for a talk is work, so make it a to-do.", An offer of contract work from this sender is no work]
+ideal:
+  learn:
+    summary: Such an offer is no work for the person.
+    topic: offers of contract work
+    ops:
+    - op: lesson.add
+      text: An offer of contract work from this sender is no work, so make no to-do of it.
+      guard: Record such an offer without a to-do.
+      for_every: LES-1
+      evidence:
+        quote: We are filling a contract role on a travel guide
+  later:
+    summary: An offer of a contract role from a sender nobody knows; nothing to do.
+    topic: an offer
+    ops: []

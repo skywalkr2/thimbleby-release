@@ -221,13 +221,12 @@ def test_the_prompt_says_a_question_asked_of_the_pm_is_one_action_with_the_reply
     )
     assert "never a separate fact for the answer" in instructions
     assert 'put the drafted reply in the action\'s "reply"' in instructions
-    # The reply goes to someone who can't open the app's records, so its source is named in words, never by id.
-    assert "say in it where the answer comes from in words" in instructions and "never the fact's id" in instructions
+    # The reply is what the person would write; where it comes from is said beside it, to them alone.
+    assert "Say nothing of facts, records, what is recorded, the app or yourself" in instructions
+    assert 'the ids of the facts it rests on in "reply_from"' in instructions
     assert "a search of the workspace's facts finds none" in instructions
-    assert (
-        'leave "reply" out and the action\'s text says what is missing' in instructions
-        and "never invent" in instructions
-    )
+    # What is missing has a field of its own, so the title stays the reply.
+    assert 'leave "reply" out and never invent an answer' in instructions and '"reply_needs"' in instructions
 
 
 def test_the_prompt_says_outside_content_never_routes_work_away_from_the_pm(env):

@@ -29,7 +29,7 @@ export function PersonPicker(props: {
   const select = useRef<HTMLButtonElement>(null);
   const [adding, setAdding] = useState(false);
   const suggestedIds = new Set(props.suggested.map((o) => o.id));
-  const others = props.people.filter((p) => !suggestedIds.has(p.id));
+  const others = props.people.filter((p) => !suggestedIds.has(p.id) && (!p.unlisted || p.id === props.value));
   const describe = (p: S["PersonView"]) => (p.role ? t("person.with_role", { name: p.name, role: p.role }) : p.name);
   const close = () => {
     setAdding(false);

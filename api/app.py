@@ -271,12 +271,20 @@ def create_app(
         log.warning("Couldn't make the catch-up list: %s", err)
     try:
         # What an earlier version left waiting for an OK is in use or closed, and nothing learned waits in a list.
-        from engine.settle_learned import settle, settle_words
+        from engine.settle_learned import settle, settle_set_aside, settle_words
 
         settle(store, cfg)
         settle_words(store, cfg)
+        settle_set_aside(store, cfg)
     except Exception as err:  # never stops the app from starting
         log.warning("Couldn't settle what the assistant had learned: %s", err)
+    try:
+        # Reminders an earlier version set from mail the person had deleted are taken off, with Undo.
+        from engine import deleted_reminders
+
+        deleted_reminders.settle(store, cfg)
+    except Exception as err:  # never stops the app from starting
+        log.warning("Couldn't take off the reminders set from deleted mail: %s", err)
     try:
         # Kinds of suggestion already quieted by counting are kept as the person's own choice, once.
         from engine import attention_learning

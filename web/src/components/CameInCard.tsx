@@ -24,6 +24,7 @@ import { Skeleton } from "../ui/Skeleton";
 import { Empty, Failed, RailPanel, useOpenPanel } from "./RailPanel";
 import { SourceProblems, useNow, useSourceNames, useSourceState } from "./RailSources";
 import { FailedSaveLine } from "../ui/NotSaved";
+import { inYourMail } from "./mail-link";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { SafeLink } from "./SafeText";
 
@@ -128,8 +129,8 @@ export function useCheckConnections(): { checking: boolean; run: () => Promise<v
         async () => {
           const result = await api.checkArrived();
           // Show the new list at once, without waiting for it to be fetched again.
-          const { items, total, mailboxes, left_out, set_aside } = result;
-          client.setQueryData<S["InboxView"]>(["today", "arrived", "", "", ""], { items, total, mailboxes, left_out, set_aside });
+          const { items, total, mailboxes, left_out, set_aside, quiet } = result;
+          client.setQueryData<S["InboxView"]>(["today", "arrived", "", "", ""], { items, total, mailboxes, left_out, set_aside, quiet });
           return result;
         },
         (result) => ({ message: checkedText(result, t, tn) }),
@@ -183,6 +184,10 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
   const today = todayOn(now);
   const items = arrived.data?.items ?? [];
   const total = arrived.data?.total ?? items.length;
+  // Automatic mail that gave the person nothing is counted on one line, which opens exactly those messages.
+  const quiet = arrived.data?.quiet ?? 0;
+  const [quietOpen, setQuietOpen] = useState(false);
+  const quietMail = useQuery({ queryKey: ["today", "arrived", side ?? "", narrowed?.from ?? "", narrowed?.to ?? "", "quiet"], queryFn: () => api.arrived(side, narrowed, true), enabled: quietOpen && quiet > 0 });
 
   // The card holds a few lines and one line for the rest, so the rail is never longer than the queue beside it.
   const [all, setAll] = useState(false);
@@ -205,12 +210,64 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
       ? asSides.map((side) => ({ id: `side-${side.id}`, label: t("setaside.treat_as", { side: side.name }), run: () => void isSideCorrection(side)(mail) }))
       : [{ id: "personal", label: t("setaside.personal"), run: () => void isPersonal(mail) }];
   };
-  const sourceName = useSourceNames([...items.flatMap((m) => [m.source, ...(m.also_in ?? [])]), ...unlisted.map((m) => m.source)]);
+  const sourceName = useSourceNames([...[...items, ...(quietMail.data?.items ?? [])].flatMap((m) => [m.source, ...(m.also_in ?? [])]), ...unlisted.map((m) => m.source)]);
   const received = (iso: string) => (clockDay(iso) === today ? clockTime(iso) : weekday(clockDay(iso)));
   const settled = !arrived.isPending && !watch.isPending;
   // A source that reads mail is connected: the card is there to read it now, even when nothing came in.
   const connected = !!watch.data && watch.data.some((s) => s.enabled && (s.reads ?? ["mail"]).includes("mail"));
   const drawn = arrived.isError || items.length > 0 || sourceState.problems.length > 0 || unreadable.length > 0 || !!sourceState.button || connected || handledToday > 0;
+
+  const messageRow = (message: S["ArrivedView"], i: number) => {
+    // A thread held by two mailboxes is one row, naming the others that hold it.
+    const also = (message.also_in ?? []).map(sourceName).filter(Boolean);
+    const sideSlot = (message.sides ?? []).length === 1 ? slotOf((message.sides ?? [])[0]) : null;
+    // The mailbox is told by its side, never by its address (that is the tooltip); a mailbox that serves several sides is named by its label.
+    // With another mailbox holding the thread the address stays: it is what tells the two apart.
+    const mailbox = sideSlot === null ? (also.length > 0 ? sourceName(message.source) : withoutAddress(sourceName(message.source))) : "";
+    const meta = [senderShown(message.sender, message.sender_known === false ? message.sender_address : null, t), mailbox, also.length > 0 ? t("today.arrived.also_in", { names: listOf(also) }) : ""].filter(Boolean);
+    const side = sideSlot === null ? undefined : (message.sides ?? [])[0];
+    return (
+      <Fragment key={`${message.snapshot}:${i}`}>
+      <li className={message.unread ? "tb-row unread" : "tb-row"} data-came-in="">
+        <div className="tb-what">
+          <div className="tb-title">
+            {message.unread && (
+              <span className="tb-unread-dot" data-unread-dot="">
+                {t("today.arrived.new")}
+              </span>
+            )}
+            <span>
+              {message.saved ? (
+                <a href={viewHref(recordView("source", message.saved))}>{keepNumber(message.title)}</a>
+              ) : message.link ? (
+                <SafeLink label={keepNumber(message.title)} url={message.link} />
+              ) : (
+                keepNumber(message.title)
+              )}
+            </span>
+          </div>
+          {(meta.length > 0 || side) && (
+            <div className="tb-meta" title={[message.sender_address, sourceName(message.source)].filter(Boolean).join(" · ") || undefined}>
+              <DotLine parts={meta} side={side} />
+            </div>
+          )}
+        </div>
+        <time className="tb-when" dateTime={message.received}>
+          {received(message.received)}
+        </time>
+        <RowMenu
+          label={message.title}
+          actions={[
+            ...treatAs(message),
+            { id: "sales", label: t("setaside.menu_sales"), run: () => void moveToFolder({ id: message.snapshot, title: message.title }, "sales") },
+            ...(message.saved ? inYourMail(message.link, t) : []),
+          ]}
+        />
+      </li>
+      <FailedSaveLine failedId={message.snapshot} asItem className="tb-failed" />
+      </Fragment>
+    );
+  };
 
   const card = (
     <>
@@ -269,63 +326,11 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
             <SourceProblems problems={sourceState.problems} />
           </Empty>
         ) : (
-          <Empty inline text={t("today.arrived.empty")} button={sourceState.button} />
+          <Empty inline text={t(quiet > 0 ? "today.arrived.only_quiet" : "today.arrived.empty")} button={sourceState.button} />
         )
       ) : (
         <ul className="tb-list">
-          {shown.map((message, i) => {
-            // A thread held by two mailboxes is one row, naming the others that hold it.
-            const also = (message.also_in ?? []).map(sourceName).filter(Boolean);
-            const sideSlot = (message.sides ?? []).length === 1 ? slotOf((message.sides ?? [])[0]) : null;
-            // The mailbox is told by its side, never by its address (that is the tooltip); a mailbox that serves several sides is named by its label.
-            // With another mailbox holding the thread the address stays: it is what tells the two apart.
-            const mailbox = sideSlot === null ? (also.length > 0 ? sourceName(message.source) : withoutAddress(sourceName(message.source))) : "";
-            const meta = [senderShown(message.sender, message.sender_known === false ? message.sender_address : null, t), mailbox, also.length > 0 ? t("today.arrived.also_in", { names: listOf(also) }) : ""].filter(Boolean);
-            const side = sideSlot === null ? undefined : (message.sides ?? [])[0];
-            return (
-              <Fragment key={`${message.snapshot}:${i}`}>
-              <li className={message.unread ? "tb-row unread" : "tb-row"} data-came-in="">
-                <div className="tb-what">
-                  <div className="tb-title">
-                    {message.unread && (
-                      <span className="tb-unread-dot" data-unread-dot="">
-                        {t("today.arrived.new")}
-                      </span>
-                    )}
-                    <span>
-                      {message.saved ? (
-                        <a href={viewHref(recordView("source", message.saved))}>{keepNumber(message.title)}</a>
-                      ) : message.link ? (
-                        <SafeLink label={keepNumber(message.title)} url={message.link} />
-                      ) : (
-                        keepNumber(message.title)
-                      )}
-                    </span>
-                  </div>
-                  {(meta.length > 0 || side) && (
-                    <div className="tb-meta" title={[message.sender_address, sourceName(message.source)].filter(Boolean).join(" · ") || undefined}>
-                      <DotLine parts={meta} side={side} />
-                    </div>
-                  )}
-                </div>
-                <time className="tb-when" dateTime={message.received}>
-                  {received(message.received)}
-                </time>
-                <RowMenu
-                  label={message.title}
-                  actions={[
-                    ...treatAs(message),
-                    { id: "sales", label: t("setaside.menu_sales"), run: () => void moveToFolder({ id: message.snapshot, title: message.title }, "sales") },
-                    ...(message.saved && message.link
-                      ? [{ id: "open", label: t("setaside.open"), run: () => void window.open(message.link ?? "", "_blank", "noopener,noreferrer") }]
-                      : []),
-                  ]}
-                />
-              </li>
-              <FailedSaveLine failedId={message.snapshot} asItem className="tb-failed" />
-              </Fragment>
-            );
-          })}
+          {shown.map(messageRow)}
           {all && total > items.length && (
             <li className="tb-meta" data-not-listed="">
               {tn("today.arrived.not_listed", total - items.length)}
@@ -340,6 +345,21 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
             </li>
           )}
         </ul>
+      )}
+      {quiet > 0 && arrived.data && !arrived.isPlaceholderData && (
+        <div data-came-in-quiet="">
+          <Button variant="quiet" size="sm" aria-expanded={quietOpen} onClick={() => setQuietOpen(!quietOpen)}>
+            {tn("today.arrived.quiet", quiet)}
+          </Button>
+          {quietOpen &&
+            (quietMail.isError ? (
+              <Failed text={t("today.arrived.load_failed")} retry={() => void quietMail.refetch()} />
+            ) : quietMail.data ? (
+              <ul className="tb-list">{quietMail.data.items.map(messageRow)}</ul>
+            ) : (
+              <Skeleton />
+            ))}
+        </div>
       )}
       {acquisition.data?.last_check && <LastCheckLine check={acquisition.data.last_check} stillReading={stillReading} />}
     </RailPanel>

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from engine.ai import spending
 from engine.ai.identity import Shown, shown
 from engine.ai.task import NO_WORK_KINDS
 from engine.config import Config
@@ -252,7 +253,6 @@ def account_states(ws: Any, store: Any, cfg: Config, now: datetime | None = None
 
     now = now or datetime.now(UTC)
     here = zone(cfg)
-    day_start = datetime.combine(now.astimezone(here).date(), datetime.min.time(), tzinfo=here)
     view = store.read()
 
     # Each account's own newest runs (a busy account never hides a quiet one's), from when its settings took their
@@ -265,16 +265,7 @@ def account_states(ws: Any, store: Any, cfg: Config, now: datetime | None = None
             if run.get("error_kind") in NO_WORK_KINDS or run.get("outcome") != "ok":
                 continue
             answered.setdefault(name, _at(run["started_at"]))
-    spent: dict[str, float] = {}
-    equivalent: dict[str, float] = {}
-    for stored in view.shared_since(
-        "run", "started_at", (day_start.astimezone(UTC) - timedelta(days=1)).date().isoformat()
-    ):
-        run = stored.data
-        if run.get("error_kind") in NO_WORK_KINDS or _at(run["started_at"]) < day_start:
-            continue
-        spent[run["provider"]] = spent.get(run["provider"], 0.0) + (run.get("cost_usd") or 0.0)
-        equivalent[run["provider"]] = equivalent.get(run["provider"], 0.0) + (run.get("equivalent_usd") or 0.0)
+    today = spending.today_by_account(store, cfg, now)
 
     paused = Pauses(pauses_path(store), lambda: now).active()
     found: dict[str, AccountState] = {}
@@ -288,8 +279,8 @@ def account_states(ws: Any, store: Any, cfg: Config, now: datetime | None = None
         refused = refused_hold(ws.private_dir, name) if until else None
         found[name] = AccountState(
             answered_at=last.astimezone(here) if last else None,
-            spent_today_usd=spent.get(name, 0.0),
-            equivalent_today_usd=equivalent.get(name, 0.0),
+            spent_today_usd=today.get(name, (0.0, 0.0))[0],
+            equivalent_today_usd=today.get(name, (0.0, 0.0))[1],
             checked_for=[t for t in passed if t not in failed],
             check_failed_for=failed,
             checked_at=max(stamps).astimezone(here) if stamps else None,

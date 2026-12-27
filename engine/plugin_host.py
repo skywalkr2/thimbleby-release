@@ -2768,13 +2768,15 @@ class PluginHost:
         from engine.applier import Context, Inputs, apply_changeset
         from engine.names import People
         from engine.ops import CHANGESET
+        from engine.sides import word
 
         own = tuple(sorted(self.registrars[plugin].ops))
         for op in ops:
             if op.get("op") not in own:
                 raise PluginMisuse(f"{op.get('op')} isn't one of {plugin}'s own ops")
         summary = f"{plugin}: {event}" if event else plugin
-        changeset = CHANGESET.validate_python({"summary": summary, "ops": ops}, context={"op_models": self.ops})
+        said = {"summary": summary, "topic": word(self.cfg, "plugins.own_change").format(name=plugin), "ops": ops}
+        changeset = CHANGESET.validate_python(said, context={"op_models": self.ops})
         with self.store.transaction() as tx:
             request = tx.create(
                 "request",

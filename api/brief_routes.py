@@ -85,6 +85,7 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             quiet=found.quiet,
             afternoon_from_hour=cfg.ui.afternoon_from_hour,
             on_today=found.on_today,
+            next_meeting=line_view(found.next_meeting) if found.next_meeting is not None else None,
             coverage=coverage_view(found.coverage),
             prepared_at=found.prepared_at,  # type: ignore[arg-type]
             revision=found.revision,

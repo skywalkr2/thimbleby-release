@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException
 
 from api.schemas import (
     InstalledPackView,
+    Ok,
     PackFeedView,
     PackInstalled,
     PackLibrary,
@@ -20,7 +21,7 @@ from api.schemas import (
     PackView,
 )
 from api.scoped import read_scoped, waits_outside
-from engine import backup, pack_install, packs
+from engine import addon_updates, backup, pack_install, packs
 from engine.config import Config, ConfigError, load_config
 from engine.legacy_names import addon_entry_points, private_dir
 from engine.plugin_api import PLUGIN_API_VERSION
@@ -153,6 +154,7 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
             for entry in feed.entries:
                 adds, problem = libraries_of(entry)
                 manifest = None if entry.id in gone else host.manifests.get(entry.id) or on_disk.get(entry.id)
+                here = on_disk.get(entry.id) if manifest is not None else None
                 available.append(
                     PackView(
                         id=entry.id,
@@ -168,6 +170,12 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
                         install=entry.install,
                         compatible=packs.compatible(entry, PLUGIN_API_VERSION),
                         installed_version=manifest.version if manifest else None,
+                        update_ready=here is not None
+                        and packs.newer(entry.version, here.version)
+                        and packs.compatible(entry, PLUGIN_API_VERSION) is not False,
+                        waiting_version=here.version
+                        if here is not None and manifest is not None and here.version != manifest.version
+                        else None,
                         enabled=entry.id in enabled,
                         what=PackSummary(
                             **packs.summary(
@@ -327,6 +335,28 @@ def build_pack_router(ws: Workspace, cfg: Config, store: Store, worker: Worker) 
             applying=applying or None,
             libraries=[PackLibrary(name=n, version=v) for n, _, v in (item.partition(" ") for item in done.libraries)],
         )
+
+    def offered(pack_id: str) -> addon_updates.Update:
+        """The update on offer for an add-on; one that isn't any more is refused."""
+        found = next((u for u in addon_updates.offered(ws, cfg) if pack_id in u.ids), None)
+        if found is None:
+            raise HTTPException(status_code=404, detail=said("routes.that_version_isnt_on_offer_any_more"))
+        return found
+
+    @r.post("/packs/{pack_id}/update/later")
+    def put_off(pack_id: str) -> Ok:
+        """Leave the newer version of an add-on for now: Today offers it again when a newer one comes. Undo is POST
+        /packs/{pack_id}/update/later/undo."""
+        addon_updates.later(ws.private_dir, offered(pack_id))
+        worker.events.changed()
+        return Ok(ok=pack_id)
+
+    @r.post("/packs/{pack_id}/update/later/undo")
+    def put_off_undo(pack_id: str) -> Ok:
+        """Take Not now back: the update is on Today again."""
+        addon_updates.later(ws.private_dir, offered(pack_id), on=False)
+        worker.events.changed()
+        return Ok(ok=pack_id)
 
     @r.post("/packs/{pack_id}/start-again")
     def start_again(pack_id: str) -> PackStarted:

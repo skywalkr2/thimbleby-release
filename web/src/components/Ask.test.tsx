@@ -126,6 +126,41 @@ test("each state is said in words, with why it is waiting", async () => {
   expect(review).not.toHaveTextContent("In your list to look at");
 });
 
+test("each line under Based on says where its words stand, and a to-do, question, person or project opens from it (S-2813)", async () => {
+  const at = (kind: string, id: string, words: string) => ({ quote: `words of ${id}`, source: "help", record: { kind, id, words, side: null, instead: "a to-do on another side" }, place: null });
+  open([
+    ask("a", {
+      state: "done",
+      answer: {
+        text: "It is due on Friday.",
+        cites: [
+          at("action", "ACT-1", "“Order the timber”"),
+          at("question", "Q-1", "“Which shed?”"),
+          at("person", "PER-1", "Mira Example"),
+          at("project", "PRJ-1", "“The garden shed”"),
+          { quote: "the guide's words", source: "help", record: null, place: "guide" as const },
+          { quote: "a setting's words", source: "help", record: null, place: "settings" as const },
+          { quote: "words from somewhere", source: "help", record: null, place: null },
+        ],
+      },
+    }),
+  ]);
+  const row = await item("Question a");
+  const lines = within(row).getAllByRole("listitem").filter((li) => li.closest("[data-cites]"));
+  expect(lines.map((li) => li.textContent)).toEqual([
+    "“words of ACT-1” From the to-do “Order the timber”",
+    "“words of Q-1” From the question “Which shed?”",
+    "“words of PER-1” From what is kept about Mira Example",
+    "“words of PRJ-1” From the project “The garden shed”",
+    "“the guide's words” From the guide, so there is nothing to open.",
+    "“a setting's words” From your settings.",
+    "“words from somewhere” Where these words stand isn't known.",
+  ]);
+  expect(within(lines[0]).getByRole("link", { name: "“Order the timber”" })).toHaveAttribute("href", expect.stringContaining("action/ACT-1"));
+  expect(within(lines[2]).getByRole("link", { name: "Mira Example" })).toHaveAttribute("href", expect.stringContaining("person/PER-1"));
+  expect(lines.slice(4).flatMap((li) => within(li).queryAllByRole("link"))).toEqual([]);
+});
+
 test("an answer lists the words it is based on, in quote marks, as text", async () => {
   open([
     ask("a", {
@@ -508,7 +543,7 @@ test("an answer's quoted line opens the saved input at its quote, read-only, and
           text: "It is booked.",
           cites: [
             { quote, source: "SRC-4" },
-            { quote: "Backups run on a schedule", source: "help" },
+            { quote: "Backups run on a schedule", source: "help", place: "guide" },
             { quote: "what you wrote in your note", source: "note" },
           ],
         },

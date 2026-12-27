@@ -1,13 +1,14 @@
-// The Today screen (design 7.7): what needs the person as a ranked queue, the line that has the cursor in the inspector
-// (from 1680px; from 1280px up to it a line's items open in the right column, below that under the line). From 1280px the schedule
-// and what came in stand under the list, and the right column holds the briefing, the week and its goals, and how far setup is;
-// under 1280px everything is one column in that order.
+// The Today screen (design 7.7): what needs the person as a ranked queue beside a right column that holds the briefing, the week and its goals,
+// and how far setup is, with the schedule and what came in under the queue. The columns go by the room Today itself has, never
+// the window's (lib/widths.ts): one, two (a line's items open in the right column) or three (the line that has the cursor is open in the
+// inspector between them). In one column everything stands in that order, and a line's items open under it.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { holdOthersForFirstScreen, stopHoldingOthers } from "../lib/read-order";
 import { longDay, onTheClock } from "../lib/dates";
-import { useIsNarrow, useMediaQuery } from "../lib/media";
+import { useIsNarrow, useMediaQuery, useWidth } from "../lib/media";
+import { BOTH_MIN, PANE_QUERY, THREE_MIN } from "../lib/widths";
 import { ShownLine, preferControl, useReveal } from "../lib/reveal";
 import { onSide, useSideFilter } from "../lib/sides";
 import { useQueue, useSideBare, useTodayCount } from "../lib/today";
@@ -28,13 +29,8 @@ import { WhatWasDone } from "./WhatWasDone";
 import styles from "./Today.module.css";
 
 import { PageHeader } from "../ui/PageHeader";
-/** The width from which the inspector sits beside the queue (the layout's third column). */
-const INSPECTOR_FROM = "(min-width: 1680px)";
-/** The width from which the right column sits beside the queue; below the inspector's width a line's items open in it, so the queue
- * holds still. */
-const RAIL_BESIDE = "(min-width: 1280px)";
-/** The width under which the week has a line of its own under the date, being far down the page. */
-const WEEK_LINE = "(max-width: 1099.98px)";
+/** The page's width where Today's room for three columns begins, used only until its own room has been measured. */
+const THREE_QUERY = "(min-width: 1680px)";
 
 export function Today(props: {
   workspace: string;
@@ -57,11 +53,14 @@ export function Today(props: {
     holdOthersForFirstScreen();
     return stopHoldingOthers;
   }, []);
-  const beside = useMediaQuery(INSPECTOR_FROM);
-  const wideWindow = useMediaQuery(RAIL_BESIDE);
-  const weekLine = useMediaQuery(WEEK_LINE);
+  const area = useRef<HTMLDivElement>(null);
+  const width = useWidth(area);
+  const pageHoldsThree = useMediaQuery(THREE_QUERY);
+  const pageHoldsTwo = useMediaQuery(PANE_QUERY);
   const narrowLayout = useIsNarrow();
-  const railBeside = wideWindow && !narrowLayout;
+  const columns = narrowLayout ? 1 : (width === null ? pageHoldsThree : width >= THREE_MIN) ? 3 : (width === null ? pageHoldsTwo : width >= BOTH_MIN) ? 2 : 1;
+  const beside = columns === 3;
+  const railBeside = columns > 1;
   const inRail = railBeside && !beside;
   // Where the right column takes a line's items and the setup card, and the middle the day's cards, once drawn (null until then).
   const [detailSlot, setDetailSlot] = useState<HTMLElement | null>(null);
@@ -86,7 +85,7 @@ export function Today(props: {
   useEffect(() => {
     if (replacedBy) setSelected({ key: replacedBy.key, sendBack: false });
   }, [replacedBy?.key]); // eslint-disable-line react-hooks/exhaustive-deps
-  // An open review has room beside the queue only from 1280px (it takes the rail's place); below that, and on a phone, it is a sheet.
+  // An open review has room beside the queue only with two columns or three (it takes the rail's place in two); in one column it is a sheet.
   const reviewOpen = !!selected && !!queue.data?.some((l) => l.key === selected.key && REVIEW_KINDS.has(l.kind));
   const sheet = reviewOpen && !inRail && !beside;
   useFocusRailPanel(detailSlot, reviewOpen && inRail ? selected!.key : null);
@@ -169,7 +168,7 @@ export function Today(props: {
     onOpenView: props.onView,
   };
   return (
-    <div className={styles.today} data-review-open={reviewOpen && (inRail || beside) ? "" : undefined}>
+    <div ref={area} className={styles.today} data-columns={columns} data-review-open={reviewOpen && (inRail || beside) ? "" : undefined}>
       <div className={styles.head}>
         <PageHeader
           title={greeting}
@@ -194,7 +193,7 @@ export function Today(props: {
               <span ref={setNewSlot} data-new-slot="" />
               {narrowLayout && <WhatWasDone />}
               <TodayNext />
-              {weekLine && <ThisWeekLine />}
+              {!railBeside && <ThisWeekLine />}
             </>
           }
           filters={<AreaFilter />}

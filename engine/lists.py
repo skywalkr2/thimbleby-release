@@ -10,6 +10,7 @@ and `list.retire`.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -230,6 +231,30 @@ def _merge(tx: Any, op: Any, w: WriteContext, value_list: Any) -> list[dict[str,
                 tx.update(kind, record.id, {field: new}, w, read_version=record.version)
                 touched.append({"kind": kind, "id": record.id})
     return touched
+
+
+#: The sentence of each change of a list, by the op's verb.
+_CHANGE_KEYS = {
+    "add": "routes.list_change_add",
+    "rename": "routes.list_change_rename",
+    "merge": "routes.list_change_merge",
+    "retire": "routes.list_change_retire",
+}
+
+
+def change_words(view: Any, op: Mapping[str, Any]) -> str:
+    """What a change of a list did, naming the list and the value as the person knows them ("Added Meals to Kinds of
+    project"); nothing for any other op, or for a list that is gone."""
+    from engine.route_words import said
+
+    of, _, did = str(op.get("op") or "").partition(".")
+    if of != "list" or did not in _CHANGE_KEYS:
+        return ""
+    found = next((r for r in view.list("value_list") if r.data["name"] == op.get("list")), None)
+    if found is None:
+        return ""
+    to = op.get("to") or op.get("into") or ""
+    return said(_CHANGE_KEYS[did], value=" ".join(str(op.get("value") or "").split()), to=to, list=found.data["label"])
 
 
 def apply(tx: Any, op: Any, w: WriteContext) -> list[dict[str, Any]]:

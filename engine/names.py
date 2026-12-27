@@ -8,6 +8,7 @@ resolves only to a person that fragment fits. Anything else is ambiguous or unkn
 
 from __future__ import annotations
 
+import copy
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -458,6 +459,12 @@ class People:
         copy.__dict__.update(ix.__dict__)
         self._ix = copy
         self._private = True
+
+    def for_trial(self) -> People:
+        """The same people for a trial run: who it adds is known to it alone."""
+        trial = copy.copy(self)
+        trial._private = False
+        return trial
 
     def add(self, person_id: str, data: Mapping[str, Any]) -> None:
         """A person added during the work at hand, so the steps after the one that added them find them by name."""

@@ -43,14 +43,12 @@ export function ReviewSheet(props: { rowKey: string; setSlot: (el: HTMLDivElemen
     watch.observe(el, { childList: true, subtree: true });
     return () => watch.disconnect();
   }, []);
-  // The page behind neither scrolls nor shows a scroll bar of its own; the bar's room is kept as padding, so nothing in it moves and the
-  // panel still reaches the window's edge.
+  // The page behind doesn't scroll while the sheet is open. The room of the scroll bar that goes stays kept (lib/media.ts), so nothing in it moves.
   useEffect(() => {
-    const { style, clientWidth } = document.documentElement;
-    const was = [style.overflow, style.paddingRight];
-    style.paddingRight = `${Math.max(0, window.innerWidth - clientWidth)}px`;
+    const { style } = document.documentElement;
+    const was = style.overflow;
     style.overflow = "hidden";
-    return () => void ([style.overflow, style.paddingRight] = was);
+    return () => void (style.overflow = was);
   }, []);
   // The browser's Back closes the sheet and stays on Today: opening adds one history entry that Back takes off.
   useReviewBack(true, () => closeRef.current());

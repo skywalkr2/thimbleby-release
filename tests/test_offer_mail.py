@@ -21,10 +21,10 @@ LISTINGS = "listings@homes.example.com"
 OTHER = "deals@lamps.example.com"
 _ASSISTANT = WriteContext(actor="assistant", trust="untrusted", op="test.offer_mail")
 SEEN = [mail(f"seen-{n}", LISTINGS, subject=f"Showing {n}") for n in range(2)]
-LISTED = [mail(f"new-{n}", LISTINGS, subject=f"New listing {n}") for n in range(3)]
+LISTED = [mail(f"new-{n}", LISTINGS, subject=f"New house listing {n}") for n in range(3)]
 LAMPS = [mail("lamp", OTHER, subject="Lamps today")]
 SOLD = {item["title"]: "sales" for item in [*LISTED, *LAMPS]}
-WAITS = {"New listing 0", "New listing 1", "New listing 2"}
+WAITS = {"New house listing 0", "New house listing 1", "New house listing 2"}
 
 
 @pytest.fixture
@@ -109,7 +109,7 @@ def test_an_offer_and_the_sorting_on_the_same_mail_leave_it_with_the_offer(app, 
     line = area_line(client, base)
     assert set(line["mail"]) == WAITS and line["count"] == 2
     listed = client.get(f"{base}/handled", params={"tab": "set_aside"})
-    assert listed.status_code == 200 and "New listing" not in listed.text
+    assert listed.status_code == 200 and "New house listing" not in listed.text
     # Nothing of it is read while the person hasn't answered, and "Not now" leaves it where it is.
     assert not [r for r in store.read().list("request") if r.data["state"] == "queued" and r.data.get("set_aside")]
     assert client.post(f"{base}/suggestions/not-now", json={"key": line["key"]}).status_code == 200
@@ -160,10 +160,10 @@ def test_a_message_the_person_brought_in_after_a_no_stays_in(app):
     ws, cfg, store, client, base = app
     offer = offered_with_mail(app, offer_first=True)
     client.post(f"{base}/areas/dismiss", json={"offer": offer})
-    row = next(r for r in client.get(f"{base}/set-aside").json()["items"] if r["title"] == "New listing 1")
+    row = next(r for r in client.get(f"{base}/set-aside").json()["items"] if r["title"] == "New house listing 1")
     assert client.post(f"{base}/set-aside/{row['id']}/work", json={"read_version": row["version"]}).status_code == 200
     arrive(ws, store, [*SEEN, *LISTED, *LAMPS])
-    assert "New listing 1" not in folder(ws, store, cfg) and "New listing 0" in folder(ws, store, cfg)
+    assert "New house listing 1" not in folder(ws, store, cfg) and "New house listing 0" in folder(ws, store, cfg)
 
 
 def test_taking_the_offer_has_its_mail_read_filed_under_the_area(app):
@@ -187,7 +187,7 @@ def test_an_offer_that_stops_standing_by_itself_gives_its_mail_back_as_the_sorti
             tx.update("action", found.id, {"status": "dropped"}, _ASSISTANT, read_version=found.version)
     arrive(ws, store, [*SEEN, *LISTED, *LAMPS])
     found = folder(ws, store, cfg)
-    assert set(found) == {*WAITS, "Lamps today"} and "sorted it as sales mail" in found["New listing 0"]
+    assert set(found) == {*WAITS, "Lamps today"} and "sorted it as sales mail" in found["New house listing 0"]
 
 
 def test_what_the_person_or_their_rule_set_aside_is_never_taken_into_an_offer(app):
@@ -221,3 +221,166 @@ def test_a_no_never_sets_the_persons_own_messages_aside_and_gives_back_those_an_
         tx.update("snapshot", snap.id, {"set_aside": mark}, _ASSISTANT, read_version=snap.version)
     offer_mail.settle(store, cfg, NOW, ws)
     assert not store.read().get("snapshot", mine[0].id).data.get("set_aside")
+
+
+SHOP = "alerts@shop.example.com"
+BOOKS = ["The Lantern Key, a novel, shipped", "Old maps and novels: your books arrived"]
+GAMES = ["Your handheld console shipped", "A case for your handheld console"]
+FROM_SHOP = {
+    "New for you: more books like The Lantern Key": "Book collecting",
+    "Back in stock: a handheld with a bigger screen": "Handheld games",
+    "Your vacuum cleaner bags have shipped": None,
+}
+
+
+def two_offers(app):
+    """Two areas suggested from one shop's mail, the one about books first, and three more messages of the shop's."""
+    ws, cfg, store, client, base = app
+    seen = [mail(f"shop-{n}", SHOP, subject=subject) for n, subject in enumerate([*BOOKS, *GAMES])]
+    arrive(ws, store, [*SEEN, *seen])
+    offers = {}
+    for name, subjects in (("Book collecting", BOOKS), ("Handheld games", GAMES)):
+        with store.transaction() as tx:
+            items = []
+            for source in [s for s in tx.list("source") if s.data["title"] in subjects]:
+                action = {
+                    "text": f"Look for the parcel: {source.data['title']}",
+                    "owners": [{"person": cfg.workspace.user.person}],
+                    "project": cfg.workspace.project.personal,
+                    "source": source.id,
+                }
+                items.append({"kind": "action", "id": tx.create("action", action, _ASSISTANT).id})
+            assert len(items) == 2
+            made = {"name": name, "why": "They are about it.", "items": items, "offered_at": NOW.isoformat()}
+            offers[name] = tx.create("area_offer", made, _ASSISTANT).id
+    return offers, [*SEEN, *seen], [mail(f"more-{n}", SHOP, subject=s) for n, s in enumerate(FROM_SHOP)]
+
+
+def waiting(store, offers):
+    view = store.read()
+    return {name: {s.data["title"] for s in offer_mail.held(view, offer)} for name, offer in offers.items()}
+
+
+ABOUT = {name: {t for t, a in FROM_SHOP.items() if a == name} for name in ("Book collecting", "Handheld games")}
+NEITHER = {t for t, a in FROM_SHOP.items() if a is None}
+
+
+def test_a_message_waits_with_the_area_it_is_about_and_one_about_neither_stays_in_the_folder(app, account):
+    ws, cfg, store, client, base = app
+    account.answers.update({t: "sales" for t in FROM_SHOP})
+    offers, before, more = two_offers(app)
+    arrive(ws, store, [*before, *more])
+    assert waiting(store, offers) == ABOUT
+    assert set(folder(ws, store, cfg)) == NEITHER
+
+    # Starting the first area reads only what is about it; the other area's mail goes on waiting with that one.
+    kept = client.post(f"{base}/areas/keep", json={"offer": offers["Book collecting"], "name": "Books"}).json()
+    view = store.read()
+    filed = [r for r in view.list("request") if r.data.get("project") == kept["project"] and r.data.get("source")]
+    assert {view.get("source", r.data["source"]).data["title"] for r in filed} == ABOUT["Book collecting"]
+    assert waiting(store, offers) == {**ABOUT, "Book collecting": set()}
+    assert set(folder(ws, store, cfg)) == NEITHER
+
+
+@pytest.mark.parametrize("answer", [None, "keep", "dismiss"])
+def test_mail_an_earlier_version_left_with_the_wrong_area_goes_where_it_belongs(app, account, answer):
+    """All of the shop's mail waited with the oldest suggestion, whatever it was about."""
+    ws, cfg, store, client, base = app
+    account.answers.update({t: "sales" for t in FROM_SHOP})
+    offers, before, more = two_offers(app)
+    arrive(ws, store, [*before, *more])
+    first = offers["Book collecting"]
+    with store.transaction() as tx:
+        for snap in [s for s in tx.list("snapshot") if s.data["title"] in FROM_SHOP]:
+            was = {k: v for k, v in (snap.data.get("with_offer") or snap.data["set_aside"]).items() if k != "at"}
+            fields = {"set_aside": None, "with_offer": {**was, "offer": first}}
+            tx.update("snapshot", snap.id, fields, _ASSISTANT, read_version=snap.version)
+    if answer:
+        assert client.post(f"{base}/areas/{answer}", json={"offer": first}).status_code == 200
+    offer_mail.settle(store, cfg, NOW, ws)
+    now = waiting(store, offers)
+    assert now["Handheld games"] == ABOUT["Handheld games"]
+    assert now["Book collecting"] == (set() if answer else ABOUT["Book collecting"])
+    found = folder(ws, store, cfg)
+    assert all("sorted it as sales mail" in found[title] for title in NEITHER), "its own reason, not the area's"
+    assert not ABOUT["Handheld games"] & set(found)
+
+
+def test_after_a_no_only_mail_about_that_interest_is_said_to_be_what_the_person_turned_down(app, account):
+    ws, cfg, store, client, base = app
+    account.answers.update({t: "sales" for t in FROM_SHOP})
+    offers, before, more = two_offers(app)
+    client.post(f"{base}/areas/dismiss", json={"offer": offers["Book collecting"]})
+    arrive(ws, store, [*before, *more])
+    found = folder(ws, store, cfg)
+    for title in ABOUT["Book collecting"]:
+        assert found[title] == "you said you don't need Book collecting tracked"
+    for title in NEITHER:
+        assert "sorted it as sales mail" in found[title]
+
+
+@pytest.mark.parametrize(
+    "subject, area",
+    [
+        ("Order 4471902 is on its way", "games"),  # the number one of its items holds
+        ("The Lantern Key: a handheld novel", None),  # both are told as well as each other
+        ("Your parcel has shipped", None),  # one ordinary word says nothing
+        ("Maps and novels from the shop", "books"),
+        ("", None),
+    ],
+)
+def test_the_area_a_subject_is_about(app, subject, area):
+    from engine import offer_about
+
+    cfg = app[1]
+    words = {
+        "books": offer_about.words_of(cfg, "Book collecting", ["The Lantern Key, a novel, shipped", "Old maps"]),
+        "games": offer_about.words_of(cfg, "Handheld games", ["Order 4471902: console and case shipped"]),
+    }
+    assert offer_about.about(subject, words, "Lamps <x@shop.example.com>") == area
+
+
+def test_a_suggestion_is_on_personals_side_after_what_is_due_and_lists_one_case_once(app, account):
+    ws, cfg, store, client, base = app
+    told = {
+        "Case 88120447: we have your question about the books": "the case",
+        "Your books case 88120447 was answered": "the case",
+        "2 new books for your search: old maps": "the search",
+        "5 new books for your search: old maps": "the search",
+        "New books this week": "one of its own",
+    }
+    account.answers.update({t: "sales" for t in told})
+    offers, before, _ = two_offers(app)
+    arrive(ws, store, [*before, *(mail(f"told-{n}", SHOP, subject=s) for n, s in enumerate(told))])
+    with store.transaction() as tx:
+        late = {
+            "text": "Order the lamps",
+            "owners": [{"person": cfg.workspace.user.person}],
+            "due": NOW.date().isoformat(),
+        }
+        tx.create("action", late, WriteContext(actor="pm", trust="trusted", op="test.offer_mail"))
+    queue = client.get(f"{base}/today/queue").json()
+    lines = [x for x in queue if x["kind"] == "area"]
+    assert {x["subject"] for x in lines} == set(offers.values())
+    assert [x["kind"] for x in queue if x["group"] != "setup"][-2:] == ["area", "area"]
+    assert {x["side"] for x in lines} == {cfg.workspace.project.personal}
+    line = next(x for x in lines if x["subject"] == offers["Book collecting"])
+    assert len(line["mail"]) == len(set(told.values())) and sum(line["mail_told"]) == len(told)
+    assert {told[t] for t in line["mail"]} == set(told.values())
+    assert line["count"] == sum(line["names_told"]) == 2
+
+
+@pytest.mark.parametrize(
+    "first, second, rows",
+    [
+        ("Chapter 3 shipped", "Chapter 4 shipped", 2),
+        ("New listing: 12 Oak Lane 19103", "New listing: 9 Elm Lane 19103", 2),
+        ("Order 4471902 shipped", "Refund for order 4471902", 1),
+        ("Re: The lamp you sold", "The lamp you sold", 1),
+        ("Market on 20261219", "Concert on 20261219", 2),
+    ],
+)
+def test_two_different_things_are_never_one_row(app, first, second, rows):
+    from engine import offer_about
+
+    assert len(offer_about.told_once(app[1], [(first, ()), (second, ())])) == rows

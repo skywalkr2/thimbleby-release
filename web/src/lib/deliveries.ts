@@ -38,6 +38,15 @@ export function deliveryStatusWord(item: Pick<S["AgendaItemView"], "delivery">, 
   return status === "arrived" ? t("today.agenda.delivery.arrived") : status === "out_for_delivery" ? t("today.agenda.delivery.out") : null;
 }
 
+/** A delivery's title with what is in it first: "Corner shop delivery: a pair of shoes" is "A pair of shoes · Corner shop delivery", so where the
+ * room runs out it is the shop's name that is cut. A title with no such part is as it is. */
+export function deliveryTitle(title: string): string {
+  const at = title.indexOf(": ");
+  const what = at > 0 ? title.slice(at + 2).trim() : "";
+  if (!what) return title;
+  return `${what[0].toLocaleUpperCase()}${what.slice(1)} · ${title.slice(0, at).trim()}`;
+}
+
 /** A delivery as the lines of a record page's details: its status, carrier, tracking number and order number in plain
  * words (a delivery with no tracking number says so beside its control to add one, not here), and that its date is not known yet; never the stored object. Its own page is the one place the tracking number is
  * written out: the schedule's rows link to the carrier's page instead. */

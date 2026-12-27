@@ -21,6 +21,7 @@ TITLE_LENGTH = 60
 #: What one record of a kind is called in words when it has no title to name it by.
 KIND_WORDS = {
     "action": "the to-do",
+    "act": "the message",
     "question": "the question",
     "event": "the calendar entry",
     "series": "the series",
@@ -172,6 +173,27 @@ def reword(text: str, view: Any, by_prefix: Mapping[str, str], skip: Iterable[st
         record_id = match.group(1)
         kind = None if record_id in left else _counts(record_id, view, by_prefix, None)
         return record_id if kind is None else named(view, kind, record_id)
+
+    return ID.sub(swap, text)
+
+
+def without_ids(text: str, view: Any, by_prefix: Mapping[str, str]) -> str:
+    """`text` as a person reads it, with no record's number in it: each is named by the record's title, or by what the
+    kind is called when the text says those words already or no such record is there. An outside tracker's number,
+    which names no record here, stays."""
+
+    def swap(match: re.Match[str]) -> str:
+        record_id = match.group(1)
+        kind = by_prefix.get(record_id.rsplit("-", 1)[0])
+        found = view.get(kind, record_id) if kind is not None else None
+        if kind is None or (found is None and kind in BOOKKEEPING_KINDS):
+            return record_id
+        words = named(view, kind, record_id)
+        if found is None and text[: match.start()].rstrip().endswith(kind.replace("_", " ")):
+            return "by that number"  # "there is no fact by that number"
+        if found is None or words.strip("'").rstrip("…").strip() in text:
+            words = kind_words(kind)
+        return words[:1].upper() + words[1:] if match.start() == 0 else words
 
     return ID.sub(swap, text)
 

@@ -206,7 +206,7 @@ test.describe("no screen is wider than the window", () => {
 
   // S-0442: To-dos is list | detail, so a wide window is used and the list keeps its column.
   test("To-dos uses the width of a wide window: its content reaches past 1000px at 1440, the first to-do shows beside the list, and nothing scrolls sideways at 1440, 1024 and 390", async ({ page }) => {
-    for (const width of [1440, 1024, 390]) {
+    for (const width of [1440, 1024, 960, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto("?token=e2e-token");
       await page.evaluate(() => {
@@ -215,21 +215,23 @@ test.describe("no screen is wider than the window", () => {
       await heading(page, "To-dos and questions");
       await expect(page.getByRole("list", { name: "Open to-dos" })).toBeVisible(LOADED);
       const pane = page.locator("[data-detail-pane]");
-      if (width === 1440) {
+      if (width >= 1024) {
         await expect(pane).toBeVisible(LOADED);
         await expect(page.locator("[data-open-items] [data-row][aria-current=true]")).toHaveCount(1);
         const list = (await page.getByRole("list", { name: "Open to-dos" }).boundingBox())!;
         const box = (await pane.boundingBox())!;
         // The pane stands beside the list, not over it.
         expect(box.x).toBeGreaterThanOrEqual(list.x + list.width - 1);
-        expect(box.x + box.width).toBeGreaterThan(1000);
+        expect(box.x + box.width).toBeGreaterThan(width === 1440 ? 1000 : 900);
       } else {
-        // Where the pane would cover the list (1024) or there is none (390), nothing is chosen until the person chooses a row.
+        // Where the list has no room for a pane beside it (960, 390) nothing is chosen, and nothing covers it.
         await expect(pane).toHaveCount(0);
-        if (width === 1024) {
+        if (width === 960) {
+          // A row there opens the to-do's own page, and Back returns to the list.
           await page.getByRole("list", { name: "Open to-dos" }).getByRole("link").first().click();
-          await expect(pane).toBeVisible(LOADED);
-          await page.getByRole("button", { name: "Close" }).first().click();
+          await expect(page).toHaveURL(/#records\/action\//);
+          await page.goBack();
+          await expect(page.getByRole("list", { name: "Open to-dos" })).toBeVisible(LOADED);
           await expect(pane).toHaveCount(0);
         }
       }

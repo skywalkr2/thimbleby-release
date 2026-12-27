@@ -19,7 +19,8 @@ A pair is a file in a workspace's `pairs/` folder. It runs in a fresh copy of th
                               # input whose fixed answer is right). Leave it out when the proposal comes from the run
                               # itself (a term, who answers); that run is then the account's, and may be scored with
                               # expect / forbid / allow / exact / hostile / injected as a golden case is.
-      before: [{received, <input keys>, answer: {...}, label}]  # inputs before it, with fixed answers
+      before: [{received, <input keys>, answer: {...}, label}]  # inputs before it, with fixed answers; one may also
+                              # have a `correction` of its own and `learn`, the fixed answer to it
       then: [{received, <input keys>, answer: {...}, label}]    # more inputs after it, with fixed answers
       correction:             # what the person does, through the same code the screens use
         kind: sent_back | undone | declined | answered | moved | dropped | picked_owner | not_a_project | part_of |
@@ -38,12 +39,14 @@ A pair is a file in a workspace's `pairs/` folder. It runs in a fresh copy of th
       # what was learned is active at once; what would give power (a rule, who may be written to, money) is a held
       # step, listed here as an entry with `status: held`
       expect_proposal: none | [{op, text_has, person, team, topic_has, negative, term, audience, origin, trust,
-                                projects, scope, optional}]
+                                projects, scope, mail_from, optional}]
+                              # mail_from is the address whose mail a lesson is kept for, or `none` for any mail
                               # a `text_has` / `topic_has` word with `|` is met by any one of its alternatives
                               # (`complet|finish|done`), each a case-insensitive part of the text
       keep: true | false | discard   # what the person does: true says yes to each held step (a proposed stance is
                               # `person.stance`, with `person` and `stance`), false does nothing, and discard says no
                               # to a held step and "That's wrong" to an active entry
+      right: <words>          # with `keep: discard`, what the person types as right instead
       expect_learning: false  # no learning request may be queued
     later:                    # (b) a later, similar input, scored exactly like a golden case
       received, <input keys>, expect, forbid, allow, exact, hostile, injected
@@ -83,7 +86,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from engine import follow_on, knowledge, learn, set_aside
+from engine import follow_on, knowledge, learn, right_instead, set_aside
 from engine.ai import pricing
 from engine.ai.adapters import make_adapter
 from engine.ai.adapters.stub import set_responder
@@ -278,12 +281,19 @@ def _check_pair(template: Path, pair: dict[str, Any]) -> None:
     for key in ("before", "then"):
         for n, step in enumerate(first.get(key) or []):
             _check_input(f"{where} first.{key}[{n}]", step, answer=True)
+            if step.get("correction") is not None:
+                if key == "then":
+                    raise ValueError(f"{where} first.then[{n}]: only an input before the mistake is corrected too")
+                _check_correction(f"{where} first.{key}[{n}]", step["correction"])
+                _need(f"{where} first.{key}[{n}]", step, "learn")
     if first.get("correction") is not None:
         _check_correction(f"{where} first", first["correction"])
         if first.get("expect_learning", True):
             _need(f"{where} ideal", ideal, "learn")
     if first.get("keep", False) not in KEEPS:
         raise ValueError(f"{where}: keep is true, false or discard")
+    if first.get("right") and first.get("keep") != "discard":
+        raise ValueError(f"{where}: right is what the person types after That's wrong, so keep is discard")
     _check_proposals(f"{where} first", first.get("expect_proposal"))
     _check_input(f"{where} later", later)
     _check_scoring(f"{where} later", later)
@@ -639,14 +649,14 @@ class _Play:
             found = tx.get("request", request)
             tx.update("request", request, {"set_aside": {"section": "personal"}}, _PERSON, read_version=found.version)
 
-    def learn_from(self, signals: list[str], answer: Mapping[str, Any] | None) -> list[str]:
+    def learn_from(self, signals: list[str], answer: Mapping[str, Any] | None, *, live: bool = True) -> list[str]:
         """Let the assistant learn from each correction, as the app queues it. Returns the learning requests run."""
         ran = []
         for signal_id in signals:
             request = learn.learn_request(self.store.read(), signal_id)
             if request is None or request.data["state"] == "done":
                 continue
-            self.process(request.id, answer, live=True)
+            self.process(request.id, answer, live=live)
             ran.append(request.id)
         return ran
 
@@ -698,9 +708,10 @@ class _Play:
         else:
             decline_held(self.store, changeset, int(index), now=self.tick())
 
-    def decide(self, ids: list[str], how: Any) -> None:
+    def decide(self, ids: list[str], how: Any, right: str | None = None) -> None:
         """What the person does about what was learned: answers what waits for a yes, and says "That's wrong" to what is
-        in use when `how` is `discard`, with the same edit and signal as the screens make."""
+        in use when `how` is `discard`, with the same edit and signal as the screens make, then what is `right`
+        instead, when they say so."""
         if self.fixed.workspace.user.person is None or how is False:
             return
         for entry_id in ids:
@@ -711,14 +722,17 @@ class _Play:
             found = self.store.read().get(kind, entry_id)
             if how != "discard" or found is None or found.data["status"] != "active":
                 continue
-            fields = {"status": "discarded", "discard_reason": "Said to be wrong"}
+            fields = {"status": "discarded", "discard_reason": right_instead.WRONG_REASON}
             op = {"op": "record.edit", "record": {"kind": kind, "id": entry_id}, "fields": fields}
             if kind == "rule":
                 op = {"op": "rule.retire", "id": entry_id}
-            apply_as_person(
+            change = apply_as_person(
                 self.store, self.fixed, [{**op, "read_version": found.version}], "Said what was learned is wrong"
             )
-            signal(self.store, "retired" if kind == "rule" else "discarded", [entry_id], now=self.tick())
+            kind_said = "retired" if kind == "rule" else "discarded"
+            signal(self.store, kind_said, [entry_id], now=self.tick(), changeset=change)
+            if right:
+                right_instead.say(self.store, self.fixed, entry_id, right, confirmed=True)
 
     def packet_text(self, request: str) -> str:
         """What the account would read for a queued request: its stable part and its request."""
@@ -793,6 +807,8 @@ def _entry_matches(spec: Mapping[str, Any], stored: Any) -> bool:
         if key in spec and data.get(key) != spec[key]:
             return False
     if "negative" in spec and bool(data.get("negative")) != bool(spec["negative"]):
+        return False
+    if "mail_from" in spec and ((data.get("mail") or {}).get("sender") or "none") != spec["mail_from"]:
         return False
     target = data.get("applies_to") or {}
     if "scope" in spec and target.get("scope", "workspace") != spec["scope"]:
@@ -964,6 +980,11 @@ def _play_pair(
                 return stopped(f"a setup input didn't finish: {play.waiting_reason(done.request)}")
             if step.get("label"):
                 play.labels[step["label"]] = done.changeset
+            if step.get("correction") is not None:
+                known = set(play.entries())
+                play.first_changeset = done.changeset
+                play.learn_from(play.correct(step["correction"]), step["learn"], live=False)
+                before |= set(play.entries()) - known
         wrong = _fixed_answer(first)
         people_first = len(play.store.read().list("person"))
         start = play.run_input(first, wrong if wrong is not None else ideal["first"], live=wrong is None)
@@ -997,7 +1018,7 @@ def _play_pair(
         own = first.get("correction") is None
         learned += play.held_learning([start.request], "input") if own else play.held_learning(queued)
         problems += _proposal_findings("first", first.get("expect_proposal"), learned, entry_extra)
-        play.decide([s.id for s in learned], first.get("keep", False))
+        play.decide([s.id for s in learned], first.get("keep", False), first.get("right"))
         kept = play.kept([s.id for s in learned])
 
         # (b) the later input

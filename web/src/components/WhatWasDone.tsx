@@ -1,4 +1,5 @@
-// The way from Today to what the assistant did (design 7.7): one link in the line under the heading (on a line of its own on a phone), with how many things were done
+// The way from Today to what the assistant did (design 7.7), by the name of the list it opens, Taken care of: the menu's "What the
+// assistant did" counts something else, what waits to be looked at. One link in the line under the heading (on a line of its own on a phone), with how many things were done
 // since the person last opened that list. The line may break before the separator and never after it, so none is left at a line's end. It asks for nothing, so it is never a line of the queue.
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";

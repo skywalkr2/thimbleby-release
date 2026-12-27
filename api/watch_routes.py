@@ -222,6 +222,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             stance=source.stance,
             holds=source.holds,
             unmatched_names=watch.unmatched_names(store, source.id) if source.holds == "absence" else [],
+            role=source.role,
             author=source.author,
             author_name=shared.names.get(source.author or ""),
             account=source.account,
@@ -302,7 +303,11 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         me = cfg.workspace.user.person
         view = store.read()
         people = sorted(
-            (p for p in view.list("person") if p.data.get("status", "active") == "active"),
+            (
+                p
+                for p in view.list("person")
+                if p.data.get("status", "active") == "active" and not p.data.get("unlisted")
+            ),
             key=lambda p: p.data["full_name"].lower(),
         )
         teams = sorted(view.list("team"), key=lambda t: t.data["name"].lower())

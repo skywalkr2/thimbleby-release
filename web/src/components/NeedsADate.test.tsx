@@ -216,5 +216,7 @@ test("Today has one line that starts with the verb and opens the to-dos", async 
 
 test("one new to-do is said in the singular", async () => {
   today([line({ count: 1, actions: ["A-1"] })]);
-  expect(await screen.findByRole("group", { name: "Give 1 new to-do a date" })).toBeInTheDocument();
+  const row = await screen.findByRole("group", { name: "Give 1 new to-do a date" });
+  expect(within(row).getByRole("button", { name: "Give it a date" })).toBeInTheDocument();
+  expect(row).not.toHaveTextContent(/them|they/);
 });

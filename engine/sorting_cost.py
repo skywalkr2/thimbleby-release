@@ -123,7 +123,7 @@ def cost_of_a_day(ws: Any, store: Any, cfg: Any, router: Any, now: datetime | No
         n = min(size, left)
         left -= n
         out = mail_sorting.OUTPUT_TOKENS_PER_MESSAGE * n + 20
-        price = router.estimate_for(mail_sorting.KIND, fixed + each * n, out, data_level=level)
+        price = router.estimate_for(mail_sorting.KIND, fixed + each * n, out, data_level=level, stable=fixed)
         if price is None:
             return SortingCost(UNKNOWN, messages, runs, None, measured)
         total += price

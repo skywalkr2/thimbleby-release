@@ -328,19 +328,19 @@ def test_an_add_on_still_on_in_the_saved_settings_is_not_removed(screen):
 # ---- one release file that holds several add-ons -------------------------------------------------------------------
 
 
-def duo_wheel():
+def duo_wheel(version="0.1.0"):
     """One package holding two add-ons, each with its own folder, manifest and entry point."""
     buffer = io.BytesIO()
-    info = "pack_duo-0.1.0.dist-info"
+    info = f"pack_duo-{version}.dist-info"
     with zipfile.ZipFile(buffer, "w") as z:
         for name in ("alpha", "beta"):
             z.writestr(f"pack_{name}/__init__.py", "def register(registrar):\n    pass\n")
             z.writestr(
                 f"pack_{name}/plugin.yaml",
-                f"name: {name}\nversion: 0.1.0\nplugin_api: '>=0.3,<0.4'\ndescription: The {name} add-on.\n"
+                f"name: {name}\nversion: {version}\nplugin_api: '>=0.3,<0.4'\ndescription: The {name} add-on.\n"
                 f"config_schema: pack_{name}:Config\nentry: pack_{name}:register\n",
             )
-        z.writestr(f"{info}/METADATA", "Metadata-Version: 2.1\nName: pack-duo\nVersion: 0.1.0\n")
+        z.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: pack-duo\nVersion: {version}\n")
         z.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
         z.writestr(
             f"{info}/entry_points.txt", "[thimbleby.plugins]\nalpha = pack_alpha:register\nbeta = pack_beta:register\n"

@@ -15,6 +15,7 @@ import { useAct } from "../lib/act";
 import { useToasts } from "../lib/toasts";
 import { useReadable } from "../lib/readable";
 import { useWords } from "../lib/wording";
+import { useAddedWords, useSeen } from "./AddedBy";
 import { AnswerOnToday } from "./AnswerOnToday";
 import { useChangeThis, useNotMineToTrack, useQuestionMenu, type ChangeKind } from "./ChangeThis";
 import { FactSource } from "./FactSource";
@@ -48,11 +49,11 @@ import { SideHolidays } from "./SideHolidays";
 import { SidePeople } from "./SidePeople";
 import { useSideOf, useSides } from "../lib/sides";
 import { recordView, toHash, viewHref, type View } from "../lib/views";
-import { viewNameKey, wayBack } from "../lib/view-names";
+import { backNameKey, wayBack } from "../lib/view-names";
 import { NotFound } from "../ui/NotFound";
 import { PersonSidesRow } from "./PersonSidesRow";
 import { ChangeTodoDue, ChangeTodoOwner } from "./TodoInPlace";
-import { revealOrKeep } from "../lib/reveal";
+import { OwedReply } from "./ReplyLine";
 import { PromiseWhy } from "./PromiseWhy";
 import { useNoted } from "./NoteBox";
 import { ProjectDrawer } from "./ProjectForm";
@@ -60,6 +61,7 @@ import { ProjectPicker } from "./ProjectPicker";
 import { CONVERSATION_KINDS, RecordConversation } from "./RecordConversation";
 import { RecordActivity } from "./RecordActivity";
 import { RefreshedLines } from "./RefreshedLines";
+import { WriteToPerson } from "./WriteToPerson";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { PICKED_FROM, textsOf, useRememberPassword } from "./RememberPassword";
 import { SafeLink, domainOf } from "./SafeText";
@@ -223,6 +225,9 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   const [writingSummary, setWritingSummary] = useState(false);
   const summaryButton = useRef<HTMLButtonElement>(null);
   // A kind of contact detail the person chose to add from the card (Add…, or "Add an email to write to"): its row opens with its box.
+  // The box "Draft a message" opens under the heading, and the button the cursor goes back to when it closes.
+  const draftButton = useRef<HTMLButtonElement>(null);
+  const [writing, setWriting] = useState(false);
   const [wanted, setWanted] = useState<{ kind: string; n: number } | null>(null);
   // A person and a project are edited in the same drawer as on their own screens.
   const drawer = kind === "person" ? (people.data ?? []).find((p) => p.id === id) : kind === "project" ? (projects.data ?? []).find((p) => p.id === id) : undefined;
@@ -270,7 +275,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   // The one way back: the screen this page was opened from, named; opened directly, the page's own list.
   const ownList = wayBack(null, kind, props.id, { justMe, personal });
   const backView: View = props.backView ?? ownList.view;
-  const backLabel = props.backLabel ?? t(props.backView ? (viewNameKey(props.backView) ?? "nav.home") : ownList.key);
+  const backLabel = props.backLabel ?? t(props.backView ? (backNameKey(props.backView, { justMe, personal }) ?? "nav.home") : ownList.key);
   const settled = !page.isPending && !people.isPending && !projects.isPending;
   // A project whose typed status disagrees with what the app sees: the page says why, and its first action is Update status.
   const projectSeen = kind === "project" ? (projects.data ?? []).find((x) => x.id === id) : undefined;
@@ -283,6 +288,9 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   const ownOrganization = kind === "project" ? sides.find((s) => s.project === id) : undefined;
   type Row = { custom?: ReactNode; name: string; label?: string; lines: Array<string | { label: string; url: string }>; link?: { text: string; href: string }; links?: Array<{ text: string; href: string }>; muted?: boolean; onAdd?: () => void; reach?: string; open?: number; after?: ReactNode };
   const person = kind === "person" ? (people.data ?? []).find((p) => p.id === id) : undefined;
+  const addedWords = useAddedWords();
+  const added = person ? addedWords(person) : null;
+  useSeen(person);
   // Someone forgotten has no details left and none can be added, so no control here offers to edit them.
   const forgottenOn = person?.forgotten_on ?? null;
   const generic: Row[] = data && settled && kind !== "person"
@@ -443,6 +451,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
     if (memory.data && memory.data.matters.length > 0) personRows.push({ name: "matters", label: t("memory.matters"), lines: memory.data.matters.map((m) => m.text) });
     const why = shown("why_they_matter", data.fields.why_they_matter);
     if (why.length > 0) personRows.push({ name: "why_they_matter", label: labelOf("why_they_matter"), lines: why });
+    if (added) personRows.push({ name: "added", label: t("people.added_by.label"), lines: [added] });
     if (data.fields.status === "left") personRows.push({ name: "status", label: labelOf("status"), lines: [t("setup.left")] });
   }
   // Bookkeeping about where a value came from, and the app's own flags, are one fold below the facts, never among them.
@@ -720,7 +729,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
             </Button>
           ) : asCard && data && person && !forgottenOn ? (
             hasEmail ? (
-              <Button variant="primary" onClick={() => { if (!revealOrKeep("person", id)) window.location.hash = toHash("work/followups"); }}>
+              <Button ref={draftButton} variant={writing ? "secondary" : "primary"} onClick={() => setWriting(true)}>
                 {t("person.draft")}
               </Button>
             ) : (
@@ -789,6 +798,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
       {data && asCard && narrow && <ContactLine held={data.fields.how_to_reach} />}
       {data && kind === "question" && questionMenu.form}
       {data && message.form}
+      {data && asCard && person && !forgottenOn && writing && <WriteToPerson person={person} onClose={() => { setWriting(false); focusAfterRender(() => draftButton.current); }} />}
       {data && versions.form}
       {data && isPerson && forgetting.dialog}
       {data && isPerson && same.dialog}
@@ -865,6 +875,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
                 )}
               </section>
             )}
+            {kind === "action" && data.fields.status === "open" && <OwedReply action={id} />}
             {kind === "team" && <TeamMembers team={id} />}
             {kind === "source" && <SourceBody id={id} />}
             {kind === "note" && <NoteBody text={String(data.fields.text ?? "")} title={heading} own={ownNote} />}
@@ -981,7 +992,7 @@ const CALENDAR_LISTED = new Set<string>(["key", "attendees", "organizer", "invit
  * rest is the app's own bookkeeping. */
 // `news` is the page's own "What was heard since" section, never a joined detail. Who it was promised to and who said it
 // are rows of the promise block under the details (with Change where it can be changed), so they are not said twice.
-const TODO_HIDDEN = new Set<string>(["text", "owners", "due", "due_words", "due_check", "due_event", "proposed_event", "due_by_person", "evidence", "told", "status", "news", "promised_to", "said_by"]);
+const TODO_HIDDEN = new Set<string>(["text", "owners", "due", "due_words", "due_check", "due_event", "proposed_event", "due_by_person", "evidence", "told", "status", "news", "promised_to", "said_by", "reply", "reply_owed", "reply_from", "reply_needs"]);
 
 /** The kinds of record a change can be asked for. */
 const CHANGEABLE = new Set<string>(["action", "question", "event", "fact"]);
@@ -1030,7 +1041,7 @@ function TeamMembers(props: { team: string }) {
   const [pick, setPick] = useState("");
   const here = teams.data?.find((x) => x.id === props.team)?.people ?? [];
   const byId = new Map((people.data ?? []).map((p) => [p.id, p]));
-  const available = (people.data ?? []).filter((p) => p.status === "active" && !here.includes(p.id));
+  const available = (people.data ?? []).filter((p) => p.status === "active" && !p.unlisted && !here.includes(p.id));
   const once = { once: `team:${props.team}` };
   const add = async () => {
     const who = byId.get(pick);

@@ -365,7 +365,7 @@ test("What changed decides a project the assistant found in its detail, with Add
   expect(within(pane).queryByRole("link", { name: "Answer on Today" })).toBeNull();
 });
 
-test("a name question offers This is me first, and it answers with the person themselves", async () => {
+test("a name in somebody else's message offers adding them first, and This is me is one click among the others", async () => {
   const user = userEvent.setup();
   const calls = fakeApi({
     "GET people": () => [{ id: "PER-1", name: "Robin Sample", is_pm: true, aliases: [], status: "active", track_only: false, open_items: 0, how_to_reach: {} }],
@@ -373,7 +373,10 @@ test("a name question offers This is me first, and it answers with the person th
   });
   renderApp(<AskChooser ask={whoIs} />);
   const me = await screen.findByRole("button", { name: "This is me" });
-  expect(me.compareDocumentPosition(screen.getByRole("button", { name: "Use this person" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const add = screen.getByRole("button", { name: `Add ${whoIs.name}` });
+  expect(add.compareDocumentPosition(me) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(add).toHaveAttribute("data-key", "primary");
+  expect(me).not.toHaveAttribute("data-key", "primary");
   await user.click(me);
   await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/answer")?.body).toEqual({ person: "PER-1" }));
 });

@@ -105,6 +105,7 @@ test("Enter in the field opens the first row", async () => {
   expect(onOpenRecord).toHaveBeenCalledWith("person", "P-1");
 });
 
+// The title is the one its story cites. What Enter does since: words nothing was found for, and a question, go to Ask and are sent.
 test("Enter with nothing found, or before the search has answered, never opens Ask; the question stays its own row (S-1138)", async () => {
   const user = userEvent.setup();
   let release: (v: unknown) => void = () => undefined;
@@ -113,15 +114,57 @@ test("Enter with nothing found, or before the search has answered, never opens A
   const onAsk = vi.fn();
   renderApp(<SearchBox onOpenRecord={() => undefined} onAsk={onAsk} />);
   await user.type(screen.getByRole("searchbox"), "proposal");
+  // Before the search has answered nobody knows whether there is something to open, so nothing is asked yet.
   await user.keyboard("{Enter}");
   expect(onAsk).not.toHaveBeenCalled();
   release(null);
+  await waitFor(() => expect(onAsk).toHaveBeenCalledWith("proposal", null, true));
+  expect(onAsk).toHaveBeenCalledTimes(1);
+});
+
+test("Enter on words nothing was found for asks and sends them, and the row says so; the row itself opens Ask without sending (S-2809)", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET search": () => ({ results: [] }) });
+  const onAsk = vi.fn();
+  renderApp(<SearchBox onOpenRecord={() => undefined} onAsk={onAsk} />);
+  await user.type(screen.getByRole("searchbox"), "proposal");
   expect(await screen.findByText(/Nothing found for “proposal”/)).toBeInTheDocument();
+  const row = screen.getByRole("button", { name: /Ask .* about “proposal”/ });
+  expect(row).toHaveAccessibleDescription(/Enter/);
   await user.keyboard("{Enter}");
-  expect(onAsk).not.toHaveBeenCalled();
-  expect(screen.getByRole("searchbox")).toHaveValue("proposal");
-  await user.click(screen.getByRole("button", { name: /Ask .* about “proposal”/ }));
-  expect(onAsk).toHaveBeenCalledWith("proposal");
+  expect(onAsk).toHaveBeenLastCalledWith("proposal", null, true);
+  await user.click(screen.getByRole("searchbox"));
+  await user.type(screen.getByRole("searchbox"), "proposal");
+  await user.click(await screen.findByRole("button", { name: /Ask .* about “proposal”/ }));
+  expect(onAsk).toHaveBeenLastCalledWith("proposal");
+});
+
+test("Enter on a question asks it even when the search found something, and on other words opens the first result (S-2809)", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET search": () => ({ results: [{ kind: "project", id: "PRJ-1", title: "Harbor", detail: null }] }) });
+  const onAsk = vi.fn();
+  const onOpen = vi.fn();
+  renderApp(<SearchBox onOpenRecord={onOpen} onAsk={onAsk} />);
+  await user.type(screen.getByRole("searchbox"), "when does Harbor start?");
+  await user.keyboard("{Enter}");
+  expect(onAsk).toHaveBeenCalledWith("when does Harbor start?", null, true);
+  expect(onOpen).not.toHaveBeenCalled();
+  await user.clear(screen.getByRole("searchbox"));
+  await user.type(screen.getByRole("searchbox"), "Harbor");
+  await screen.findByRole("button", { name: /^Harbor/ });
+  await user.keyboard("{Enter}");
+  expect(onOpen).toHaveBeenCalledWith("project", "PRJ-1");
+  expect(onAsk).toHaveBeenCalledTimes(1);
+});
+
+test("a search that failed found nothing out, so Enter leaves the words in Ask without sending them (S-2809)", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET search": () => { throw new Error("no answer"); } });
+  const onAsk = vi.fn();
+  renderApp(<SearchBox onOpenRecord={() => undefined} onAsk={onAsk} />);
+  await user.type(screen.getByRole("searchbox"), "proposal");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(onAsk).toHaveBeenCalledWith("proposal"));
 });
 
 function alone(justMe: boolean) {

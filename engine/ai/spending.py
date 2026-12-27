@@ -7,8 +7,8 @@ its run is recorded and the amount is given back in one step, so the totals neve
 A call with no known price holds nothing, and starts only while each limit still has room.
 
 What is held lives in this process: one ledger and one lock for every thread and every router, by workspace. A
-total is the recorded runs' costs (a real cost, an estimated one, or the estimate of a call that may have been
-charged) plus what is held.
+total is counted in the person's own day and month (`period`): the recorded runs' costs (a real cost, an estimated one,
+or the estimate of a call that may have been charged) plus what is held.
 
 Every admitted call is also noted in the workspace's private folder until it ends, so a call the app's stop cut off
 is not forgotten: at the next start it is recorded as a run that did no work and may have been charged, with its
@@ -23,12 +23,14 @@ import itertools
 import json
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 from engine.legacy_names import private_dir
+from engine.local_day import day_of, zone_of
 from engine.money import usd
 from engine.state_file import write_whole
 
@@ -179,30 +181,67 @@ def held(store: Any) -> list[Hold]:
         return list(_HELD.get(_key(store), {}).values())
 
 
-def _same_month(at: datetime, now: datetime) -> bool:
-    return (at.year, at.month) == (now.year, now.month)
+@dataclass(frozen=True)
+class Period:
+    """The person's day and month a moment falls in, each from its first moment up to the next one's, as UTC times."""
+
+    day: datetime
+    next_day: datetime
+    month: datetime
+    next_month: datetime
 
 
-def _this_month(store: Any, now: datetime) -> list[Any]:
-    """The runs that started in this month (UTC), and a day either side of its first: only those can count, so the
-    totals never read the whole history. Each caller checks the exact month."""
-    first = now.astimezone(UTC).date().replace(day=1) - timedelta(days=1)
-    return store.read().shared_since("run", "started_at", first.isoformat())
+def period(cfg: Any, now: datetime) -> Period:
+    """When the day and the month of `now` begin and end where the person is (`workspace.user.timezone`). The one
+    place that says so: the totals, the limits, the warning, the time a limit ends and an account's own line all read
+    it. A day the clocks change is as long as it really is."""
+    here = zone_of(cfg)
+    today = day_of(now, here)
+    first = today.replace(day=1)
+
+    def begins(day: date) -> datetime:
+        return datetime.combine(day, time.min, here).astimezone(UTC)
+
+    return Period(
+        begins(today),
+        begins(today + timedelta(days=1)),
+        begins(first),
+        begins((first + timedelta(days=32)).replace(day=1)),
+    )
 
 
-def recorded(store: Any, now: datetime, kind: str | None = None) -> tuple[float, float]:
-    """USD the recorded runs cost today and this month (UTC), for one kind of work when `kind` is given."""
+def _at(stamp: str) -> datetime:
+    at = datetime.fromisoformat(stamp)
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _this_month(store: Any, span: Period) -> list[Any]:
+    """The runs that started in this month, and a day either side of its first: only those can count, so the totals
+    never read the whole history. Each caller checks the exact moment."""
+    return store.read().shared_since("run", "started_at", (span.month - timedelta(days=1)).date().isoformat())
+
+
+def _add_up(store: Any, cfg: Any, now: datetime, value: Callable[[dict[str, Any]], float]) -> tuple[float, float]:
+    """What `value` gives for the recorded runs, added up for the person's today and this month."""
+    span = period(cfg, now)
     day = month = 0.0
-    for run in _this_month(store, now):
-        if kind is not None and run.data.get("task") != kind:
+    for run in _this_month(store, span):
+        amount = value(run.data)
+        if not amount:
             continue
-        cost = run.data.get("cost_usd") or 0.0
-        at = datetime.fromisoformat(run.data["started_at"])
-        if _same_month(at, now):
-            month += cost
-            if at.date() == now.date():
-                day += cost
+        at = _at(run.data["started_at"])
+        if span.month <= at < span.next_month:
+            month += amount
+            if span.day <= at < span.next_day:
+                day += amount
     return day, month
+
+
+def recorded(store: Any, cfg: Any, now: datetime, kind: str | None = None) -> tuple[float, float]:
+    """USD the recorded runs cost in the person's today and this month, for one kind of work when `kind` is given."""
+    return _add_up(
+        store, cfg, now, lambda run: (run.get("cost_usd") or 0.0) if kind is None or run.get("task") == kind else 0.0
+    )
 
 
 def flat_apart(cfg: Any, data: dict[str, Any]) -> dict[str, Any]:
@@ -218,47 +257,51 @@ def flat_apart(cfg: Any, data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "cost_usd": None, "cost_basis": None, "equivalent_usd": data["cost_usd"]}
 
 
-def equivalent(store: Any, now: datetime, provider: str | None = None) -> tuple[float, float]:
-    """The estimated equivalent USD of the runs on flat-plan accounts today and this month (UTC), for one account when
-    `provider` is given. Shown, labelled as an estimate; never part of `totals`."""
-    day = month = 0.0
-    for run in _this_month(store, now):
-        if provider is not None and run.data.get("provider") != provider:
-            continue
-        cost = run.data.get("equivalent_usd") or 0.0
-        at = datetime.fromisoformat(run.data["started_at"])
-        if _same_month(at, now):
-            month += cost
-            if at.date() == now.date():
-                day += cost
-    return day, month
+def equivalent(store: Any, cfg: Any, now: datetime) -> tuple[float, float]:
+    """The estimated equivalent USD of the runs on flat-plan accounts in the person's today and this month. Shown,
+    labelled as an estimate; never part of `totals`."""
+    return _add_up(store, cfg, now, lambda run: run.get("equivalent_usd") or 0.0)
 
 
-def may_have_been_charged(store: Any, now: datetime) -> tuple[float, float]:
-    """Of the recorded costs, how much today and this month (UTC) is the estimate of a call that got no answer."""
-    day = month = 0.0
-    for run in _this_month(store, now):
-        if run.data.get("cost_basis") != MAYBE_CHARGED:
-            continue
-        cost = run.data.get("cost_usd") or 0.0
-        at = datetime.fromisoformat(run.data["started_at"])
-        if _same_month(at, now):
-            month += cost
-            if at.date() == now.date():
-                day += cost
-    return day, month
+def may_have_been_charged(store: Any, cfg: Any, now: datetime) -> tuple[float, float]:
+    """Of the recorded costs, how much today and this month is the estimate of a call that got no answer."""
+    return _add_up(
+        store, cfg, now, lambda run: (run.get("cost_usd") or 0.0) if run.get("cost_basis") == MAYBE_CHARGED else 0.0
+    )
 
 
-def totals(store: Any, now: datetime, kind: str | None = None) -> tuple[float, float]:
-    """USD spent today and this month (UTC): the recorded runs plus what the running calls hold."""
+def totals(store: Any, cfg: Any, now: datetime, kind: str | None = None) -> tuple[float, float]:
+    """USD spent in the person's today and this month: the recorded runs plus what the running calls hold."""
     with _LOCK:
-        day, month = recorded(store, now, kind)
+        span = period(cfg, now)
+        day, month = recorded(store, cfg, now, kind)
         for hold in _HELD.get(_key(store), {}).values():
-            if (kind is None or hold.kind == kind) and _same_month(hold.at, now):
+            if (kind is None or hold.kind == kind) and span.month <= hold.at < span.next_month:
                 month += hold.usd
-                if hold.at.date() == now.date():
+                if span.day <= hold.at < span.next_day:
                     day += hold.usd
     return day, month
+
+
+def today_by_account(store: Any, cfg: Any, now: datetime) -> dict[str, tuple[float, float]]:
+    """Of the person's today, what each account cost and its flat-plan equivalent, counted as `totals` counts: the
+    recorded runs, plus what the running calls that name their account hold."""
+    with _LOCK:
+        span = period(cfg, now)
+        found: dict[str, tuple[float, float]] = {}
+
+        def add(account: str, cost: float, equal: float) -> None:
+            before = found.get(account, (0.0, 0.0))
+            found[account] = (before[0] + cost, before[1] + equal)
+
+        for stored in _this_month(store, span):
+            run = stored.data
+            if span.day <= _at(run["started_at"]) < span.next_day:
+                add(run["provider"], run.get("cost_usd") or 0.0, run.get("equivalent_usd") or 0.0)
+        for hold in _HELD.get(_key(store), {}).values():
+            if hold.about.get("provider") and span.day <= hold.at < span.next_day:
+                add(hold.about["provider"], hold.usd, 0.0)
+    return found
 
 
 def _over(total: float, amount: float, limit: float) -> bool:
@@ -286,17 +329,19 @@ def _refuse(budgets: Any, kind: str | None, amount: float, day: float, month: fl
         )
 
 
-def check(store: Any, budgets: Any, kind: str | None, now: datetime, amount: float = 0.0) -> None:
-    """Raise `BudgetReached` when a call of `kind` estimated at `amount` can't start now. Nothing is held."""
+def check(store: Any, cfg: Any, kind: str | None, now: datetime, amount: float = 0.0) -> None:
+    """Raise `BudgetReached` when a call of `kind` estimated at `amount` can't start now, by the limits of the settings
+    (`cfg`) and the person's own day and month. Nothing is held."""
+    budgets = cfg.ai.budgets
     with _LOCK:
         if kind and budgets.per_task.get(kind) is not None:
-            _refuse(budgets, kind, amount, *totals(store, now, kind), by_kind=True)
-        _refuse(budgets, kind, amount, *totals(store, now), by_kind=False)
+            _refuse(budgets, kind, amount, *totals(store, cfg, now, kind), by_kind=True)
+        _refuse(budgets, kind, amount, *totals(store, cfg, now), by_kind=False)
 
 
 def admit(
     store: Any,
-    budgets: Any,
+    cfg: Any,
     kind: str | None,
     amount: float | None,
     now: datetime,
@@ -310,7 +355,7 @@ def admit(
     amount = max(0.0, amount or 0.0)
     with _LOCK:
         if not flat:
-            check(store, budgets, kind, now, amount)
+            check(store, cfg, kind, now, amount)
         hold = Hold(_key(store), next(_TOKENS), kind, amount, now, uuid.uuid4().hex, dict(about or {}))
         if not _note(hold):
             # A call the app can't keep a durable note of could be charged and then forgotten by a stop: it never

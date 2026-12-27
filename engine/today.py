@@ -14,7 +14,7 @@ from functools import cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from engine import action_reads, called_off, deliveries, entry_rules, own_repeats, repeats, sides
+from engine import action_reads, called_off, came_in_quiet, deliveries, entry_rules, own_repeats, repeats, sides
 from engine import agenda as agenda_module
 from engine.blocked import Blocker, blocker_of, own_wait
 from engine.connectors import moment
@@ -99,6 +99,7 @@ class Inbox:
     mailboxes: dict[str, int]  # the same, for each source they came to
     left_out: int  # closed by a triage rule in the same window: newsletters, automatic replies
     set_aside: int = 0  # put in the Set aside folder in the same window: sales and promotions, automated notices
+    quiet: int = 0  # automatic mail of the same window that gave the person nothing (`engine.came_in_quiet`)
 
 
 def zone(cfg: Any) -> ZoneInfo:
@@ -458,11 +459,15 @@ def arrived(
     since: datetime | None = None,
     until: datetime | None = None,
     side: str | None = None,
+    quiet: bool = False,
 ) -> Inbox:
     """Messages received within the configured hours, newest first, leaving out what a triage rule closed or set
     aside; each is counted. Set-aside mail counts only while it is in the Set aside folder, not once confirmed. With
     `since` and `until`, those of that stretch instead, however long ago it was. With `side`, those of the mailboxes
-    that serve it, or that serve no side. At most `ui.today.mail_max` are listed; `total` and `mailboxes` count all."""
+    that serve it, or that serve no side. At most `ui.today.mail_max` are listed; `total` and `mailboxes` count all.
+    A message the person sent themselves is neither listed nor counted, so a conversation they wrote in last stands by
+    the newest message somebody else sent (`_person_sent`). Automatic mail that gave the person nothing is left out and
+    counted in `quiet` (`engine.came_in_quiet`); with `quiet`, exactly those messages are what is listed instead."""
     since = since or now - timedelta(hours=cfg.ui.today.mail_hours)
     until = until or now + timedelta(minutes=5)
     found: list[tuple[datetime, Arrived]] = []
@@ -474,6 +479,7 @@ def arrived(
         serves = sides.watch_source_sides(view, cfg, source)
         return side is None or not serves or side in serves
 
+    sending = {s.id for s in cfg.watch.sources if getattr(s, "role", None) == "sent"}
     ids: dict[int, set[str]] = {}
     read: dict[int, Any] = {}
     # The messages that arrived in the window are read through the index on the day they arrived (from a day early, for
@@ -488,7 +494,7 @@ def arrived(
             received = moment(message["received"])
         except (TypeError, ValueError):
             continue
-        if not since <= received <= until:
+        if not since <= received <= until or _person_sent(view, cfg, data, sending):
             continue
         mark = data.get("set_aside")
         if mark:
@@ -515,10 +521,32 @@ def arrived(
         found.append((received, row))
     found.sort(key=lambda pair: pair[0], reverse=True)
     rows = _one_thread_each([row for _, row in found], ids)
-    listed = rows[: cfg.ui.today.mail_max]
+    held = {id(row): (row.source, read[id(row)]["key"]) for row in rows}
+    unlisted = came_in_quiet.quiet(view, cfg, [read[id(row)] for row in rows], sending)
+    counted = sum(held[id(row)] in unlisted for row in rows)
+    rows = [row for row in rows if (held[id(row)] in unlisted) is quiet]
+    listed = rows if quiet else rows[: cfg.ui.today.mail_max]
     _say_who(view, listed, read)
     mailboxes = Counter(row.source for row in rows)
-    return Inbox(items=listed, total=len(rows), mailboxes=mailboxes, left_out=left_out, set_aside=set_aside)
+    return Inbox(listed, len(rows), mailboxes, left_out=left_out, set_aside=set_aside, quiet=counted)
+
+
+def _person_sent(view: Any, cfg: Any, data: dict[str, Any], sending: set[str]) -> bool:
+    """Whether a saved message is one the person sent: read from their sent mail, or held by the same account's sent
+    mail too and from one of their addresses. A message from one of their mailboxes to another did come in where it was
+    received; one that only repeats the id of a message they sent, from somebody else, did too."""
+    from engine.reply_lines import sent_by_me
+
+    if data["source"] in sending:
+        return True
+    message = data["message"]
+    sender = message.get("sender") or data.get("author")
+    return (
+        message.get("in_sent") is True
+        and message.get("sender_verified") is not False
+        and bool(sender)
+        and sent_by_me(view, cfg, str(sender))
+    )
 
 
 def _say_who(view: Any, rows: list[Arrived], read: dict[int, Any]) -> None:

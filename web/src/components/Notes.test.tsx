@@ -48,6 +48,13 @@ test("a note from outside content says so", async () => {
   expect(await screen.findByText("From outside")).toBeInTheDocument();
 });
 
+test("a note kept from words the person pasted says Pasted, and one from mail they sent carries no mark (S-2825)", async () => {
+  served([note("N-1", "A pasted line", { trust: "untrusted", words: "pasted" }), note("N-2", "What I wrote to the printer", { trust: "untrusted", words: "own" })]);
+  renderApp(<Notes />);
+  expect(await screen.findByText("Pasted")).toBeInTheDocument();
+  expect(screen.queryByText("From outside")).toBeNull();
+});
+
 test("with no notes it says how one is made, in one line", async () => {
   served([]);
   renderApp(<Notes />);

@@ -215,6 +215,7 @@ def test_an_answer_is_prose_that_cites_the_record_and_is_kept_on_the_record(app)
     assert turn["id"] == made.json()["id"] and turn["about"] == {"kind": "action", "id": ACTION["id"]}
     assert turn["answer"]["text"] == "It waits on the printer."
     assert turn["answer"]["cites"][0]["quote"] == ACTION["text"] and turn["ops"] == []
+    assert turn["answer"]["cites"][0]["record"]["id"] == ACTION["id"], "the words are the to-do's own"
     assert store.read().list("run")[-1].data["knowledge"], "the run wrote its knowledge log"
 
 

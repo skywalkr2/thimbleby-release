@@ -87,7 +87,7 @@ test.describe("meetings and people", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page);
     const line = row(page, `Capture what happened at ${found.ended.title}`);
-    await line.getByRole("button", { name: "Capture" }).click();
+    await line.getByRole("button", { name: "Capture", exact: true }).click();
     await pasteUnder(line.getByRole("textbox", { name: `What happened at ${found.ended.title}?` }), "meeting-note-pasted");
 
     // Opened on a narrow window, where the item's details don't open over its row.

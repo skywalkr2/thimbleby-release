@@ -7,6 +7,7 @@ to look at. `of_outcome` is how a screen asks for a held step's question. Reads 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import asdict
 from typing import Any
 
@@ -215,11 +216,13 @@ def of_outcome(
     request: str | None = None,
     asked_at: str | None = None,
     now: Any = None,
+    outcomes: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """The question a held step asks, from its outcome in the change that holds it: the one place every screen's words
     for it come from. It stays until it is answered. `asked_at` is when the change was made. `day_passed` is the day it
-    would set or is about, once that day came and went while it waited. `now` is the moment it is shown."""
-    from engine import endings, held_lapse, rule_contradiction
+    would set or is about, once that day came and went while it waited. `now` is the moment it is shown. With the
+    change's `outcomes`, news of a project names what else of it comes in with the same yes (`comes_with`)."""
+    from engine import endings, held_lapse, project_news, rule_contradiction
 
     asked = describe(
         view,
@@ -238,6 +241,9 @@ def of_outcome(
         # Where it applies and what it pauses or checks, which the question says beside the rule's own words.
         back = outcome.get("read_back") or {}
         asked |= {key: back.get(key) for key in ("applies", "pauses", "check")}
+    if others := project_news.with_it(outcome, list(outcomes)):
+        asked["comes_with"] = [of_outcome(view, people, o, cfg=cfg, request=request) for o in others]
+        asked["step"] = "standing" if asked["ask"] == "step" else asked.get("step")
     passed = held_lapse.day_passed(view, cfg, outcome, asked_at, now)
     return {**asked, "day_passed": passed.isoformat() if passed else None}
 

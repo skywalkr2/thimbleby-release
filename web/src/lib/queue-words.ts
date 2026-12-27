@@ -86,6 +86,8 @@ const FULLER: Record<string, Partial<Record<"q" | "k" | "will", "value" | "from_
 /** The words of any other step that waits: one sentence for the question, one for each answer and one for what yes does, by
  * the kind of step, with the item and the values it would change named. */
 function stepWords(held: S["HeldAsk"], part: "q" | "a" | "k" | "will", t: T): string {
+  // Several changes to one project in one question: what a yes does is each of them, said one after the other.
+  if (held.step === "standing" && part === "will") return newsLines(held, t).join(" ");
   const long = held.step === "set" && Math.max((held.value ?? "").length, (held.from_value ?? "").length) > SAID_WHOLE;
   const step = long ? "set_long" : (held.step ?? "other");
   const fuller = part === "a" ? undefined : FULLER[step]?.[part];
@@ -107,6 +109,11 @@ function stepWords(held: S["HeldAsk"], part: "q" | "a" | "k" | "will", t: T): st
     until: words(held.until),
     name: held.to_name ?? "",
   });
+}
+
+/** What a yes to news of a project does, a sentence for each change it makes. */
+export function newsLines(held: S["HeldAsk"], t: T): string[] {
+  return [held, ...(held.comes_with ?? [])].map((each) => stepWords({ ...each, step: "set", comes_with: [] }, "will", t));
 }
 
 /** The kinds of record with a page where the person can change what the question is about. */
@@ -363,8 +370,12 @@ export function titleWords(title: S["ItemTitle"] | null | undefined, t: T, has?:
     const byWhat = title.task && about && has?.(`queue.title.task_what.${title.task}`) ? t(`queue.title.task_what.${title.task}`, { topic: about }) : "";
     return byWhat || (about ? t("queue.title.with_topic", { head, topic: about }) : head);
   }
+  // What the app did by itself is called by what it did.
+  if (title.kind === "own") return title.topic || t("queue.title.task");
   const who = titleWho(title, t);
-  const head = t(`queue.title.${title.kind}`, { who });
+  const sentToNobody = !title.person_name && !title.sender;
+  const sent = () => (sentToNobody ? t("queue.title.email_sent_to_nobody") : title.others ? t("queue.title.email_sent_more", { who, n: title.others }) : t("queue.title.email_sent", { who }));
+  const head = title.kind === "email_sent" ? sent() : t(`queue.title.${title.kind}`, { who });
   // With no topic worth showing, the title is the kind and who it came from, never a cut-off sentence.
   return title.topic ? t("queue.title.with_topic", { head, topic: title.topic }) : head;
 }

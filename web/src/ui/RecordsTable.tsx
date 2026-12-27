@@ -1,7 +1,7 @@
 // A table of records (design 7.13, 7.14): one row each, grouped when it helps, with the name as the link to the record's
 // page and the row's menu at the end. A row opens its detail pane by a click, by Enter on the row or by its name; there is
-// no button of its own for that. Columns drop out as the window narrows (their `rank`: 1 always, 2 from 1280px, 3 from
-// 1024px) and stack on a phone, so the table is never wider than the window. While a pane stands beside the table only the
+// no button of its own for that. Columns drop out as the table's own room narrows (their `rank`: 1 always, 2 from 960px, 3 from
+// 800px) and stack on a phone, so the table is never wider than the window. While a pane stands beside the table only the
 // columns marked `core` stay; the column picker shows or hides any column. A column empty for every row is not drawn. No word is ever broken: a value too long for its
 // column ends in an ellipsis, with the whole value as its title.
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -19,7 +19,7 @@ export interface TableColumn<T> {
   id: string;
   header: string;
   cell: (row: T) => ReactNode;
-  /** 1: always shown. 2: hidden under 1280px. 3: hidden under 1024px (tablet and phone: in the detail pane). */
+  /** 1: always shown. 2: hidden in a table under 960px wide. 3: hidden under 800px (then in the detail pane). */
   rank?: 1 | 2 | 3;
   numeric?: boolean;
   /** How many shares of the table's width a value in this column may take before it ends in an ellipsis (default 1; a column of
@@ -37,6 +37,9 @@ export interface TableGroup<T> {
   title: string;
   rows: T[];
 }
+
+/** A heading's words, one with a hyphen in it ("To-dos") kept on one line where the heading takes two. */
+const wholeWords = (words: string): ReactNode => words.split(/(\S+-\S+)/).map((part, i) => (i % 2 ? <span key={i} className={styles.word}>{part}</span> : part));
 
 export function RecordsTable<T>(props: {
   label: string;
@@ -58,8 +61,8 @@ export function RecordsTable<T>(props: {
    * narrow it keeps a line of its own and Preview and the menu share the next. */
   lead?: (row: T) => ReactNode;
   actionsHeader?: string;
-  /** What a group's heading shows in place of its plain title (a link, say); a group that has one is headed even alone. */
-  groupHead?: (group: TableGroup<T>) => ReactNode | undefined;
+  /** What a group's heading shows in place of its plain title (a link, say), and what follows its count; a group that has one is headed even alone. */
+  groupHead?: (group: TableGroup<T>) => { title: ReactNode; after?: ReactNode } | undefined;
 }) {
   const { t } = useWords();
   const narrow = useIsNarrow();
@@ -77,10 +80,10 @@ export function RecordsTable<T>(props: {
   // The last cell holds the row's Preview button when rows open a pane, and its menu when it has one.
   const endCell = !!props.actions || !!props.onSelect || !!props.lead;
   const span = visible.length + 1 + (endCell ? 1 : 0);
-  // A column the person asked for stays whatever the window width; the others drop out by rank.
+  // A column the person asked for stays whatever the width; the others drop out by rank.
   const rank = (c: TableColumn<T>) => (picked[c.id] ? "" : c.rank === 2 ? styles.rank2 : c.rank === 3 ? styles.rank3 : "");
   const optional = hasCore && !narrow;
-  // How many column-widths the table shares at each window width (the name counts twice), so that a cell's cap leaves room for the
+  // How many column-widths the table shares at each of its widths (the name counts twice), so that a cell's cap leaves room for the
   // others: the columns that drop out by rank are not counted where they are hidden.
   const weight = (c: TableColumn<T>) => c.weight ?? 1;
   const hidden = (rank: 2 | 3) => visible.filter((c) => !picked[c.id] && c.rank === rank).reduce((n, c) => n + weight(c), 0);
@@ -117,7 +120,7 @@ export function RecordsTable<T>(props: {
             <th scope="col">{props.name.header}</th>
             {visible.map((c) => (
               <th key={c.id} scope="col" className={rank(c)}>
-                {c.header}
+                {wholeWords(c.header)}
               </th>
             ))}
             {endCell && (
@@ -128,14 +131,21 @@ export function RecordsTable<T>(props: {
             )}
           </tr>
         </thead>
-        {props.groups.map((group) => (
+        {props.groups.map((group) => {
+          const head = props.groupHead?.(group);
+          return (
           <tbody key={group.id} aria-label={group.title}>
-            {(props.groups.length > 1 || props.groupHead?.(group) !== undefined) && (
+            {(props.groups.length > 1 || head) && (
               <tr className={styles.group}>
                 <th colSpan={span} scope="colgroup">
-                  {props.groupHead?.(group) ?? group.title}
-                  {/* A heading with nothing under it says no number: "0" beside a name reads as a fault. */}
-                  {group.rows.length > 0 && <span className={styles.groupCount}> · {group.rows.length}</span>}
+                  <div className={styles.groupHead}>
+                    <span className={styles.groupTitle}>
+                      {head?.title ?? group.title}
+                      {/* A heading with nothing under it says no number: "0" beside a name reads as a fault. */}
+                      {group.rows.length > 0 && <span className={styles.groupCount} data-group-count=""> {group.rows.length}</span>}
+                    </span>
+                    {head?.after}
+                  </div>
                 </th>
               </tr>
             )}
@@ -143,7 +153,8 @@ export function RecordsTable<T>(props: {
               <TableRow key={props.rowKey(row)} row={row} table={props} columns={visible} rank={rank} />
             ))}
           </tbody>
-        ))}
+          );
+        })}
       </table>
     </div>
   );

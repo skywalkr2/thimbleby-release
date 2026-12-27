@@ -35,8 +35,8 @@ test("S-1136, S-1137: a command-line account added in setup is ready on every sc
   await expect(free.getByRole("button")).toHaveCount(2);
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    const sideways = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    expect(sideways, `no sideways scroll at ${width}px`).toBeLessThanOrEqual(0);
+    // The page lays itself out for its new width in the frame after the window changes.
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), { message: `no sideways scroll at ${width}px` }).toBeLessThanOrEqual(0);
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/setup-ai-${width}.png` });
   }
   await page.setViewportSize({ width: 1280, height: 900 });

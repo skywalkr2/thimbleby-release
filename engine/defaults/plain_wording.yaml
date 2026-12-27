@@ -191,6 +191,9 @@ en:
       close resolve complete finish cancel dismiss ignore skip mute silence snooze stop disregard accept
       decline unsubscribe waive sign
   sets:
+    hollow: >-
+      a an the your our their my one of for is are app business company firm group name organization organisation
+      person place platform product program service site system thing tool website word
     names_one: >-
       the an your our their its my
     at_stake: >-
@@ -309,6 +312,9 @@ de:
     money: zahlen kaufen buchen spenden
     send: senden sende sendest sendet
   sets:
+    hollow: >-
+      ein eine einen der die das dem den für von ist app dienst ding firma gruppe name ort person portal produkt seite
+      system unternehmen webseite wort
     at_stake: >-
       betrag beträge erstattung geld gehalt guthaben konto konten rechnung rechnungen schulden zahlung zahlungen
     hurry: >-

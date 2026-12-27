@@ -4,14 +4,17 @@ import userEvent from "@testing-library/user-event";
 import { longDay } from "../lib/dates";
 import type { S } from "../lib/api";
 import { day } from "../lib/dates";
+import { actFixture } from "../lib/acts-fixtures";
 import { person, project } from "../lib/records-fixtures";
-import { fakeApi, renderApp, type Routes, wholeText } from "../test-utils";
+import { fakeApi, handedSheet, renderApp, type Routes, wholeText } from "../test-utils";
 import { RecordPage } from "./RecordPage";
 
 // A person's page (design 7.14), built from the record-page parts: a header with a crumb, who they are and Edit; tabs for the
 // overview, what is open and the history; and a details panel that says each fact once: how to reach them, who they are to you,
 // the sides they are on, when you were last in touch, their dates and what matters to them.
 
+/** An address is drawn in parts, so it breaks only after its "@" or a dot. */
+const address = (whole: string) => (_: string, el: Element | null) => el?.hasAttribute("data-address") === true && el.textContent === whole;
 const ANA = "Ana Example";
 type Item = S["OpenItemView"];
 const item = (over: Partial<Item> & Pick<Item, "kind" | "id" | "text">): Item => ({ record: "action", quiet: 0, ...over });
@@ -85,7 +88,7 @@ test("the page has a crumb back to People, says who they are under the name, and
   const crumb = screen.getByRole("link", { name: "Back to People" });
   expect(crumb.getAttribute("href")).toMatch(/#records\/people$/);
   expect(await screen.findByRole("heading", { level: 1, name: ANA })).toBeInTheDocument();
-  expect(screen.getAllByText("my sister").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("your sister").length).toBeGreaterThan(0);
   // The one filled button drafts a message (they have an address); a to-do is added beside it; Edit is on their contact card.
   expect(screen.getByRole("button", { name: "Draft a message" }).getAttribute("data-variant")).toBe("primary");
   expect(screen.getByRole("button", { name: "Add a to-do" }).getAttribute("data-variant")).not.toBe("primary");
@@ -120,7 +123,7 @@ test("the details panel says each fact once: how to reach them, who they are, th
   // The internal bookkeeping is nowhere, and the way to reach them is not said a second time anywhere on the page.
   expect(screen.queryByText("Name checked")).toBeNull();
   expect(screen.queryByText("How to reach them")).toBeNull();
-  expect(screen.getAllByText("ana@example.com")).toHaveLength(1);
+  expect(screen.getAllByText(address("ana@example.com"))).toHaveLength(1);
 });
 
 test("Add… lists the kinds of contact detail still missing, and choosing one opens its box in the card, not the form", async () => {
@@ -151,8 +154,8 @@ test("every address or number they have is listed, a second one is added beside 
   const two = { "GET record?kind=person&id=PER-2": () => ({ kind: "person", id: "PER-2", version: 3, fields: { id: "PER-2", full_name: ANA, how_to_reach: { email: ["ana@example.com", "ana.home@example.net"] }, aliases: [], name_verified: true, stance: null, relation: "my sister" }, long_text: [] }) };
   const calls = serve(friend, { ...two, "POST people/PER-2": () => ({ ok: "PER-2" }) });
   const details = await loaded();
-  expect(await within(details).findByText("ana@example.com")).toBeInTheDocument();
-  expect(within(details).getByText("ana.home@example.net")).toBeInTheDocument();
+  expect(await within(details).findByText(address("ana@example.com"))).toBeInTheDocument();
+  expect(within(details).getByText(address("ana.home@example.net"))).toBeInTheDocument();
   // Adding another keeps the two it has.
   await user.click(within(details).getByRole("button", { name: "Add another email" }));
   await user.type(within(details).getByLabelText("New email for Ana Example"), "ana.work@example.org");
@@ -337,13 +340,104 @@ const fileFrom = (id: string, name: string, person: string | null): S["FileView"
 });
 const waitingOn = { person: "PER-2", name: ANA, is_pm: false, questions: [{ id: "Q-1" }], actions: [], later: [] };
 
-test("Draft a message opens the Follow-ups drafting for them", async () => {
+/** The page with a run that drafts a message: the ops wait for the person until the draft is read. */
+function drafting(extra: Routes = {}, op: Partial<S["OpView"]> | null = { op: "act.draft" }) {
+  let kept = false;
+  const act = actFixture({ id: "XACT-9", status: "draft", channel: "copy" });
+  const calls = serve(colleague, {
+    "GET followups": () => [],
+    "GET ai/accounts": () => [],
+    "GET today/queue": () => [],
+    "POST handin/sheet": (body) => ({ ...handedSheet(body), request: "REQ-9" }),
+    "GET changes/REQ-9": () => ({
+      id: "REQ-9", version: 1, dismissed: false, state: "review", waiting: null, created_at: "2026-10-09T14:00:00Z", note: null, source: null, source_title: null,
+      changeset: {
+        id: "CS-9", summary: "", status: "applied", reviewed: false, trust: "trusted",
+        ops: op ? [{ index: 0, title: "", meta: {}, ...op, status: kept ? "applied" : "held" }] : [],
+        made: kept ? [{ kind: "message", id: "XACT-9", label: "The cover", record: { kind: "act", id: "XACT-9" } }] : [],
+      },
+    }),
+    "POST changesets/CS-9/ops/0/release": () => {
+      kept = true;
+      return { ok: true };
+    },
+    "GET acts?status=draft&status=approved&status=sending&status=stale&status=failed&status=uncertain": () => ({ acts: kept ? [act] : [] }),
+    ...extra,
+  });
+  return calls;
+}
+
+test("Draft a message asks what to say in one box, on the side they are on, and shows the draft there to copy, change and review (S-2841)", async () => {
+  const user = userEvent.setup();
+  window.location.hash = "";
+  const calls = drafting();
+  await loaded();
+  await user.click(await screen.findByRole("button", { name: "Draft a message" }));
+  const form = await screen.findByRole("region", { name: "Draft a message" });
+  const box = within(form).getByLabelText(`What do you want to say to ${ANA}?`);
+  await waitFor(() => expect(box).toHaveFocus());
+  expect(within(form).getByRole("button", { name: "Draft it" })).toBeDisabled();
+  await user.type(box, "the cover is a day late");
+  await user.click(within(form).getByRole("button", { name: "Draft it" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST handin/sheet")).toBe(true));
+  expect(calls.find((c) => c.route === "POST handin/sheet")!.body).toMatchObject({ note: `Draft a message to ${ANA}: the cover is a day late`, pasted: "", project: "PRJ-shop" });
+  expect(await within(form).findByText("The draft is ready. Nothing is sent until you say so.")).toBeInTheDocument();
+  await user.click(within(form).getByRole("button", { name: "Read the draft" }));
+  expect(await within(form).findByRole("button", { name: "Copy" })).toBeInTheDocument();
+  expect(within(form).getByRole("button", { name: "Edit draft" })).toBeInTheDocument();
+  expect(window.location.hash).toBe("");
+  expect(calls.some((c) => /approve|send|sent/.test(c.route) && c.route.startsWith("POST"))).toBe(false);
+});
+
+test("Draft a message says so when no message was drafted, with the way to what came of it (S-2841)", async () => {
+  const user = userEvent.setup();
+  drafting({}, null);
+  await loaded();
+  await user.click(await screen.findByRole("button", { name: "Draft a message" }));
+  await user.type(await screen.findByLabelText(/^What do you want to say/), "hello");
+  await user.click(screen.getByRole("button", { name: "Draft it" }));
+  expect(await screen.findByText("Helper didn't draft a message this time.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "See what came of it" }));
+  expect(window.location.hash).toBe("#work/changed");
+});
+
+test("Draft a message that waits for an AI account says so, never that it is being written (S-2841)", async () => {
+  const user = userEvent.setup();
+  drafting({
+    "GET today/queue": () => [{ key: "no_account", group: "setup", kind: "no_account", names: ["routine"] }],
+    "GET changes/REQ-9": () => ({ id: "REQ-9", version: 1, dismissed: false, state: "queued", waiting: null, created_at: "2026-10-09T14:00:00Z", note: null, source: null, source_title: null, changeset: null }),
+  });
+  await loaded();
+  await user.click(await screen.findByRole("button", { name: "Draft a message" }));
+  const form = await screen.findByRole("region", { name: "Draft a message" });
+  await user.type(within(form).getByLabelText(/^What do you want to say/), "hello");
+  await user.click(within(form).getByRole("button", { name: "Draft it" }));
+  expect(await within(form).findByText("Handed in. It waits until you add an AI account.")).toBeInTheDocument();
+  expect(within(form).queryByText(/is writing it/)).toBeNull();
+});
+
+test("Draft a message offers what already waits for them first, and opens Follow-ups only from that; with nothing waiting it never leads there (S-2841)", async () => {
   const user = userEvent.setup();
   window.location.hash = "";
   serve(friend, { "GET followups": () => [waitingOn] });
   await loaded();
   await user.click(await screen.findByRole("button", { name: "Draft a message" }));
+  expect(window.location.hash).toBe("");
+  expect(await screen.findByText(/^1 thing already waits for/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Open it in Follow-ups" }));
   expect(window.location.hash).toBe("#work/followups");
+});
+
+test("somebody on two sides: which side the message is for is a pick before it can be drafted (S-2841)", async () => {
+  const user = userEvent.setup();
+  serve({ ...friend, sides: ["PRJ-personal", "PRJ-shop"], side: "both" }, { "GET followups": () => [] });
+  await loaded();
+  await user.click(await screen.findByRole("button", { name: "Draft a message" }));
+  await user.type(await screen.findByLabelText(/^What do you want to say/), "hello");
+  expect(screen.getByText("Pick which side it is for first.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Open it in Follow-ups" })).toBeNull();
+  await user.selectOptions(screen.getByLabelText("Which side is it for?"), "Shop");
+  expect(screen.getByRole("button", { name: "Draft it" })).toBeEnabled();
 });
 
 test("Draft a message is the page's one primary action whenever they have an address, even with nothing waiting", async () => {

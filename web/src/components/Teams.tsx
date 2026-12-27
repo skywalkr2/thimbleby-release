@@ -16,8 +16,6 @@ import { RecordsTable, type TableColumn } from "../ui/RecordsTable";
 import { InRowActions } from "../ui/rowContext";
 import { RowMenu, type MenuAction } from "./RowMenu";
 
-/** The width the priority columns (name and people) need beside the pane. */
-const TEAMS_FIT = 360;
 
 export function Teams() {
   const { t } = useWords();
@@ -44,7 +42,6 @@ export function Teams() {
       <ListDetail
         title={selected?.name ?? ""}
         onClose={() => setChosen(null)}
-        fit={TEAMS_FIT}
         detail={
           selected ? (
             <>

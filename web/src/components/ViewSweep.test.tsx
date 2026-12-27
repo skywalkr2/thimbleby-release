@@ -459,9 +459,17 @@ const fit = (tier: string, over: Partial<S["AiKindFit"]> = {}): S["AiKindFit"] =
 const aiRouting: S["AiRoutingView"] = {
   kinds: [{ name: "notes", label: "Notes", tier: "routine", default_tier: "routine", custom: false, source: "default", fits: [fit("routine"), fit("deep", { status: "stale" })], suggested_tier: null, suggestion_why_not: null }],
   tiers: [
-    { name: "routine", account: "main", escalate_to: "deep", escalate_source: "file", runs: 12, unpriced_runs: 0, cost_days: 7, cost_per_day_usd: 0.14 },
-    { name: "deep", account: "second", escalate_to: null, escalate_source: "default", runs: 0, unpriced_runs: 0, cost_days: 7, cost_per_day_usd: null },
+    { name: "routine", account: "main", escalate_to: "deep", escalate_source: "file" },
+    { name: "deep", account: "second", escalate_to: null, escalate_source: "default" },
   ],
+  costs: {
+    window_days: 7,
+    days: 3,
+    tiers: [
+      { name: "routine", label: null, runs: 12, unpriced_runs: 0, cost_per_day_usd: 0.14, kinds: [{ name: "notes", label: "Notes", runs: 12, unpriced_runs: 0, cost_per_day_usd: 0.14 }] },
+      { name: "deep", label: null, runs: 0, unpriced_runs: 0, cost_per_day_usd: null, kinds: [] },
+    ],
+  },
   rules: [{ task: "notes", input_chars_over: null, quoted_messages_over: 3, data_level: null, tier: "deep" }],
   rules_source: "file",
   rule_suggestions: [],
@@ -667,7 +675,7 @@ test("Handled for you, a rule's closes on the set-aside tab and the assistant's 
 const WORKSPACE: S["Scope"] = { scope: "workspace", task_kinds: [], records: [], filter: {}, projects: [], people: [], except: [] };
 
 function lesson(id: string, text: string, over: Partial<S["KnowledgeView"]> = {}): S["KnowledgeView"] {
-  return { id, kind: "lesson", version: 4, text, status: "active", learned_from: "person", trust: "trusted", learned_at: at("2026-10-01", 9), applies_to: WORKSPACE, id_patterns: [], used: 0, given: 0, messages: 0, ...over };
+  return { id, kind: "lesson", version: 4, text, status: "active", learned_from: "person", trust: "trusted", learned_at: at("2026-10-01", 9), applies_to: WORKSPACE, id_patterns: [], used: 0, given: 0, messages: 0, handling: false, ...over };
 }
 function rule(id: string, name: string, text: string, over: Partial<S["RuleView"]> = {}): S["RuleView"] {
   return { id, version: 2, name, text, status: "active", learned_from: "seed", trust: "trusted", learned_at: at("2026-09-20", 9), applies_to: WORKSPACE, constrains: [], enforced: false, used: 0, given: 0, ...over };
@@ -700,7 +708,7 @@ test("Knowledge, with lessons, rules and their scopes and evidence, says names, 
   const user = userEvent.setup();
   sweep(view.container);
   // What was not used in a while and what was retired are behind one link.
-  await user.click(screen.getByText("Not used in a while, and what was retired"));
+  await user.click(screen.getByText("Not in use"));
   sweep(view.container);
   // Each row says where it came from, what it reaches and how much it was used.
   const rows = screen.getAllByRole("listitem").filter((row) => row.hasAttribute("data-row"));

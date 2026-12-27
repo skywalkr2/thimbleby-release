@@ -257,6 +257,7 @@ class AiResult:
     extra: dict[str, Any] = field(default_factory=dict)
     truncated: bool = False  # the provider stopped at the output limit, so the text is incomplete
     cached_input_tokens: int | None = None  # input tokens the provider served from its prompt cache
+    cache_write_tokens: int | None = None  # input tokens the provider wrote to it; None when it doesn't say
     # The provider said it refused the work under its own policy (a stop reason or refusal field, never the text).
     refused: bool = False
     refusal: str | None = None  # the provider's own reason, if it gave one
@@ -311,6 +312,7 @@ class ModelInfo:
     input_per_million: float | None = None
     output_per_million: float | None = None
     cached_input_per_million: float | None = None
+    cache_write_per_million: float | None = None  # what is written to the service's cache; None when nobody says
     # Capabilities, filled only by an adapter whose service lists them per model. None means the service didn't say.
     efforts: list[str] | None = None  # the effort levels the model takes; an empty list means it takes no effort
     adaptive_thinking: bool | None = None  # whether the model can think on its own, where the service says so

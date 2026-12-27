@@ -8,7 +8,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Heading } from "react-aria-components";
 import { api, ApiError, type S } from "../lib/api";
 import { copyMessage } from "../lib/copy";
-import { problemLines } from "../lib/problem-lines";
+import { problemLines, sentBackLines } from "../lib/problem-lines";
 import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
@@ -52,10 +52,10 @@ const WORDS: Record<ToMakers, { title: string; words: string; subject: string; w
 };
 const ADDRESS = /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/;
 
-/** The lines cut at a whole line when they are longer than the form takes, so the preview and the send are the same text. */
-function fit(lines: string): string {
-  if (lines.length <= PROBLEMS_MAX) return lines;
-  const cut = lines.slice(0, PROBLEMS_MAX);
+/** The lines cut at a whole line when they are longer than there is room for, so the preview and the send are the same text. */
+function fit(lines: string, room = PROBLEMS_MAX): string {
+  if (lines.length <= room) return lines;
+  const cut = lines.slice(0, Math.max(0, room));
   return cut.slice(0, Math.max(0, cut.lastIndexOf("\n")));
 }
 
@@ -76,6 +76,7 @@ export function ReportProblem(props: {
   const [reply, setReply] = useState("");
   const [replyTouched, setReplyTouched] = useState(false);
   const [withProblems, setWithProblems] = useState(true);
+  const [withSentBack, setWithSentBack] = useState(true);
   const [withDetails, setWithDetails] = useState(true);
   // Off every time the screen opens: nothing remembers it.
   const [withAnswer, setWithAnswer] = useState(false);
@@ -104,7 +105,11 @@ export function ReportProblem(props: {
   const answer = withAnswer ? offeredAnswer : "";
   const slow = [...new Map(slowOffered.map((x) => [x.fingerprint, x])).values()];
   const slowIn = slow.filter((x) => !leftOut.includes(x.fingerprint));
-  const problems = addProblems ? fit(problemLines(found, t).join("\n")) : "";
+  // The counts are short, so they are kept whole and the problem lines are cut to the room that is left.
+  const counts = isProblem ? sentBackLines(recent.data, t) : [];
+  const sentBack = withSentBack ? fit(counts.join("\n")) : "";
+  const listed = addProblems ? fit(problemLines(found, t).join("\n"), PROBLEMS_MAX - (sentBack ? sentBack.length + 2 : 0)) : "";
+  const problems = [listed, sentBack].filter(Boolean).join("\n\n");
   const replyTrimmed = reply.trim();
   const replyBad = replyTrimmed !== "" && !ADDRESS.test(replyTrimmed);
   // The form never waits for the facts: the app adds its own version and system when it sends.
@@ -181,6 +186,7 @@ export function ReportProblem(props: {
   const replyId = `${base}-reply`;
   const replyNoteId = `${base}-reply-note`;
   const problemsId = `${base}-problems`;
+  const sentBackId = `${base}-sent-back`;
   const detailsId = `${base}-details`;
   const answerId = `${base}-answer`;
   const hasDetails = logLines !== "";
@@ -240,6 +246,17 @@ export function ReportProblem(props: {
             </label>
             <span id={problemsId} className="hint">
               {t("report.include_hint")}
+            </span>
+          </>
+        )}
+        {counts.length > 0 && (
+          <>
+            <label className="check-line">
+              <input type="checkbox" checked={withSentBack} aria-describedby={sentBackId} onChange={(e) => setWithSentBack(e.target.checked)} />
+              <span>{t("report.sent_back_include")}</span>
+            </label>
+            <span id={sentBackId} className="hint">
+              {t("report.sent_back_hint")}
             </span>
           </>
         )}

@@ -116,6 +116,7 @@ export type Standing = {
   held?: { source: string; label: string; why: string; until?: string | null; item?: string | null }[];
   queued?: string[];
   partial?: string[];
+  behind?: string[];
   last_read_at?: string | null;
 };
 
@@ -130,7 +131,9 @@ export function standingEntries(s: Standing | null | undefined, t: Say, join: (n
   const held = s?.held ?? [];
   const queued = s?.queued ?? [];
   const partial = s?.partial ?? [];
-  if (!s || (held.length === 0 && partial.length === 0)) return [];
+  // What is not up to date for a reason no other line gives: a source that is held or partly in has its own.
+  const behind = (s?.behind ?? []).filter((label) => !partial.includes(label) && !queued.includes(label) && !held.some((h) => h.label === label));
+  if (!s || (held.length === 0 && partial.length === 0 && behind.length === 0)) return [];
   const entries: StandingEntry[] = [];
   for (const h of held) {
     const words = holdWords(h.why, h.until, t);
@@ -142,6 +145,7 @@ export function standingEntries(s: Standing | null | undefined, t: Say, join: (n
   const plain = (words: string): StandingEntry => ({ words, sources: [] });
   if (held.length > 0 && queued.length > 0) entries.push(plain(t("read.standing.queued", { list: join(queued) })));
   if (partial.length > 0) entries.push(plain(t("read.standing.partial", { list: join(partial) })));
+  if (behind.length > 0) entries.push(plain(t("read.standing.behind", { list: join(behind) })));
   if (s.last_read_at) entries.push(plain(t("read.standing.last", { time: wallWhen(s.last_read_at) })));
   return onceEach(entries, (e) => e.words);
 }

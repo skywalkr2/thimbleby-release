@@ -40,6 +40,10 @@ ANSWERED_RULE = "reply_answered"
 #: A header line: a name with no space in it, or "Sent as", the one line of two words a mail connector writes among them
 #: (a mailing list, an automatic reply).
 _HEADER = re.compile(r"^([A-Za-z][A-Za-z-]*|Sent as):[ \t]*(.*)$")
+#: The fields a mail program shows above a message, which end a header that no empty line follows.
+_FIELDS = frozenset(
+    {"from", "to", "cc", "bcc", "subject", "date", "sent", "received", "reply-to", "importance", "labels", "sent as"}
+)
 #: Where a reply owed whose message is gone sorts: first, as the one waiting longest.
 UNDATED = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -70,27 +74,45 @@ class Read:
 QUOTED_BELOW = "quoted-in-own-mail"
 
 
-def leading_headers(text: str) -> tuple[dict[str, str], str] | None:
-    """The mail header lines a text starts with (lowercased names, folded lines joined) and the body after them; None
-    when its first lines are not header lines."""
-    lines = handed_in(text).lstrip("\n").splitlines()
+def _split_head(lines: list[str]) -> tuple[dict[str, str], int] | None:
+    """The header lines a list of lines starts with and how many lines they and the empty line after them take."""
     headers: dict[str, str] = {}
     current: str | None = None
-    used = 0
-    for line in lines:
-        used += 1
+    plain = 0  # the lines so far that are fields every message has, all of them from the first
+    for at, line in enumerate(lines):
         if not line.strip():
-            break
+            return headers, at + 1
         if line[0] in " \t":
             if current is not None:
                 headers[current] += " " + line.strip()
+                plain += plain == at
             continue
         found = _HEADER.match(line)
         if found is None:
-            return None
+            break
         current = found.group(1).lower()
         headers[current] = (headers.get(current, "") + " " + found.group(2).strip()).strip()
-    return headers, "\n".join(lines[used:])
+        plain += plain == at and current in _FIELDS
+    # A message pasted by hand often has no empty line after its header: the header is then only the fields every
+    # message has, From among them, and the first line that is none of them opens the message.
+    if plain == len(lines):
+        return headers, plain
+    head = _split_head([*lines[:plain], ""]) if plain else None
+    return (head[0], plain) if head is not None and head[0].get("from") else None
+
+
+def leading_headers(text: str) -> tuple[dict[str, str], str] | None:
+    """The mail header lines a text starts with (lowercased names, folded lines joined) and the body after them, whether
+    or not an empty line parts the two; None when its first lines are not header lines."""
+    lines = handed_in(text).lstrip("\n").splitlines()
+    found = _split_head(lines)
+    return (found[0], "\n".join(lines[found[1] :])) if found is not None else None
+
+
+def header_lines(text: str) -> int:
+    """How many lines of the message itself its header takes, with the empty line after it; 0 with no header."""
+    found = _split_head(handed_in(text).lstrip("\n").splitlines())
+    return found[1] if found is not None else 0
 
 
 def read_message(text: str, received: datetime | None = None, watched: Mapping[str, Any] | None = None) -> Read | None:
@@ -264,6 +286,10 @@ class Owed:
     read: Read | None = None
     #: Whether a password, a code or an account number was left out of the drafted reply.
     secret_left_out: bool = False
+    #: The facts the draft's answer comes from, each as (id, its words), for the person alone.
+    facts: tuple[tuple[str, str], ...] = ()
+    #: What the person has to add, when nothing known answers what was asked.
+    needs: str | None = None
 
 
 def _read_source(ws: Any, source: Any) -> str:
@@ -302,18 +328,31 @@ def _asked_elsewhere(read: Read | None, people: Any) -> str | None:
     return ", ".join(a.email for a in asked) if any(a.email.casefold() not in from_ for a in asked) else None
 
 
-def plan(ws: Any, reader: Any, now: datetime | None = None, people: Any = None) -> list[Owed]:
+def _facts(reader: Any, action: Mapping[str, Any]) -> list[Any]:
+    """The facts a drafted reply rests on that are still there."""
+    found = (reader.get("fact", fact) for fact in action.get("reply_from") or [])
+    return [f for f in found if f is not None]
+
+
+def plan(ws: Any, reader: Any, now: datetime | None = None, people: Any = None, only: str | None = None) -> list[Owed]:
     """The open replies owed, oldest message first: actions marked as a reply owed that are open and not on hold (a hold
     ends against `now`, the clock of the run that asks). `people` are the known people as they are now, so a sender
-    added since is found, and one who only uses a known person's name is told apart."""
+    added since is found, and one who only uses a known person's name is told apart. `only` is the one action to look
+    at."""
+    from engine.note_titles import first_words
+
     found: list[Owed] = []
-    for action in action_reads.open_only(reader):
+    wanted = action_reads.open_only(reader) if only is None else filter(None, [reader.get("action", only)])
+    for action in wanted:
         d = action.data
         if not d.get("reply_owed") or d.get("status") != "open" or standing_hold(reader, d, now=now):
             continue
         source = reader.get("source", d["replies_to"]) if d.get("replies_to") else None
         read = read_source(ws, source, _stamp(source.data["received_at"])) if source is not None else None
-        subject = (read.subject if read is not None else "") or (source.data["title"] if source is not None else "")
+        if read is not None:  # a message with no subject is named by its own first words, never by a header line
+            subject = read.subject or first_words(read.new_text)
+        else:
+            subject = str(source.data["title"]) if source is not None else ""
         received = _stamp(source.data["received_at"]) if source is not None else UNDATED
         asker, sender, unknown, alike = d.get("asker"), None, None, None
         if read is not None and not asker:
@@ -350,6 +389,8 @@ def plan(ws: Any, reader: Any, now: datetime | None = None, people: Any = None) 
                 source.id if source is not None else None,
                 read,
                 bool(d.get("secret_left_out")) and not d.get("reply_reviewed"),
+                tuple((f.id, str(f.data["text"])) for f in _facts(reader, d)),
+                None if d.get("reply") else d.get("reply_needs"),
             )
         )
     return sorted(found, key=lambda x: (x.received, x.action))

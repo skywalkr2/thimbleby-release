@@ -37,7 +37,8 @@ already_sent_phrases: [I sent, I've sent, I have sent, I just sent, I emailed, I
 # Wording not allowed in actions and shared text.
 blocked_phrases: [confirm, check whether, check if, 'TBD?']
 # Words of the app's own workings that never belong in text written for someone else.
-internal_terms: [changeset, ledger, applier, tally, packet, the assistant noticed, the assistant found]
+internal_terms: [changeset, ledger, applier, tally, packet, the assistant noticed, the assistant found, recorded fact,
+  what is recorded, what's recorded, "what I have recorded", our records show, my records show]
 # Words that mark the assistant's reasoning, which belongs in a change's summary, not in a title.
 reasoning_phrases: [no recorded fact, no fact gives, nothing recorded, not recorded, couldn't find, could not find,
   not stated, not mentioned, I assume, I think]
@@ -99,6 +100,10 @@ take_away_phrases: [replace, replacing, remove, removing, instead of, rather tha
 # (see the one-day-generalized check).
 one_day_patterns: ['\b(?:that|this|next|last)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day\b', '\b(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2})\b', '\b(?:on|until|after|before)\s+the\s+\d{1,2}(?:st|nd|rd|th)\b']
 recurring_day_patterns: ['\b(?:every|each|most)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day\b', '\b(?:mon|tues|wednes|thurs|fri|satur|sun)days\b', '\b(?:every|each)\s+(?:week|month|day)\b', '\b(?:weekly|monthly|daily|always|usually|recurring|repeats?)\b', '\bfrom now on\b']
+# Words that, before a name, say the name is a sender's (what is right instead of something learned).
+sender_name_leads: [from, sent by, written by]
+# Patterns that read a message's words as saying how such messages are to be treated: nothing is learned from them.
+mail_treatment_patterns: ['\b(?:treat|handle|file|mark|flag|make|turn|log|record|add)\b[^.\n]{0,80}\b(?:e-?mails?|mail|messages?|newsletters?|alerts?|notices?|notifications?|offers?)\b[^.\n]{0,60}\b(?:to-?dos?|tasks?|action items?|important|priority|urgent|as work)\b', '\b(?:e-?mails?|mail|messages?|newsletters?|alerts?|notices?|notifications?|offers?)\b[^.\n]{0,60}\b(?:should|must|need to|have to|is to|are to)\b[^.\n]{0,40}\b(?:to-?dos?|tasks?|action items?|important|priority|urgent|as work)\b']
 # Everyday words that can start a phrase and are never part of a person's name.
 name_skip_words: [the, a, an, this, that, these, those, our, your, my, his, her, their, its, hi, hello, hey, dear,
   thanks, thank, please, also, and, but, so, if, when, as, for, to, from, with, 'on', in, at, by, of, is, are, was,
@@ -195,7 +200,7 @@ asked_field_words:
   action.drop: [drop, dropped, dropping, cancel, canceled, cancelled, canceling, cancelling, call off, called off, scrap, scrapped]
   action.hold: [hold, holding, on hold, pause, paused, pausing, park, parked, wait, waiting]
 # Words that frame a question rather than say what it is about.
-asking_words: [when, what, which, where, will, would, could, should, tell, know, does, have, there, please, about,
+asking_words: [when, what, which, where, long, many, much, will, would, could, should, tell, know, does, have, there, please, about,
   confirm]
 # Common words that a project named by one of them alone never files an item by. Lower case.
 everyday_words: [a, about, above, account, across, act, action, add, after, again, against, age, agent, ago, agree,
@@ -414,6 +419,25 @@ secrets:
   and_words: [and, '&', then, also, but]
   # Words that point at something said before or pasted below ("reply to this", "don't send it").
   pointing_words: [it, that, this, them, those, these, below, following, here]
+to_you:
+  # What the person is called in words that aren't said to them.
+  person_words: [the user]
+  # Words right after one of those that show it is the person who is meant ("sent the user a form", never "the user guide").
+  after_person: [to, and, or, but, in, "on", for, with, by, from, at, about, of, as, a, an, the, that, who, will, can, may, must, should,
+    would, could, had, did, bought, sent, got, paid, made, wrote, said, told, asked, went, took, gave, when, if, because, until, before, after]
+  # A verb as it goes with a name, and as it goes with "you".
+  verbs: [is are, was were, has have, does do, goes go, isn't aren't, wasn't weren't, hasn't haven't, doesn't don't, wants want, needs need,
+    owes owe, owns own, pays pay, plans plan, prefers prefer, likes like, uses use, lives live, works work, follows follow, collects collect,
+    keeps keep, runs run, says say, asks ask, expects expect, waits wait, gets get, takes take, makes make, sends send, buys buy]
+  # Words that say how often or how surely, between the person and the verb.
+  how_often: [always, sometimes, often, usually, never, also, still, already, just, now, only, probably, rarely, regularly, perhaps]
+  # Words a part of a sentence starts with, right before who does what.
+  clause_words: [that, because, when, if, while, since, until, after, before, once, where, whether, as, so, but, and, though, although, which, what]
+  # Words of a sentence that is about a name itself.
+  name_mentions: [name, named, names, is called, spelled, spelling]
+  # First names that are everyday words too: one of them alone, with no "'s", isn't taken for the person.
+  everyday_names: [will, may, mark, grace, art, bill, hope, joy, faith, april, june, august, summer, autumn, dawn, rose, chase, guy, max,
+    sunny, rich, frank, pat, sue, drew]
 reported_speech:
   # Words that, after a name, mark a note as repeating someone's words ("<name> said ...").
   verbs: [said, says, confirmed, confirms, told, wrote, writes, asked, wants, mentioned, replied, responded, noted,
@@ -587,6 +611,7 @@ not_yet_words: [will, i'll, we'll, they'll, he'll, she'll, you'll, it'll, that'l
 # Words that speak of a part of something or of its rest, so a message that holds one doesn't say the whole of it is done.
 part_words: [the first, some of, most of, part of, half of, half the, the rest, the last one, the others, remaining, still missing, to follow]
 # Words that say a project has ended.
+canceled_words: [canceled, cancelled, cancellation, called off, refunded]
 project_over_words: [ended, has ended, over, wrapped up, finished, done, complete, completed, closed, cancelled, canceled, called off]
 
 # Dates in documents: the words that, beside a full date in the same sentence, make it a deadline, a renewal or an expiry.

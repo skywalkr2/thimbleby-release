@@ -72,7 +72,14 @@ test("S-1977. a mail's row opens into every fact, item, word and question that c
 
   // Today asks for no approval of it, and leads to it from one place, with how much is new.
   const way = page.locator("[data-what-was-done]").getByRole("link");
-  await expect(way).toHaveText(/^What .+ did \(\d+ new\)$/, LOADED);
+  await expect(way).toHaveText(/^\d+ taken care of$/, LOADED);
+  // The menu's "What the assistant did" is another count, of what waits to be looked at: it says so, and no two links of one name
+  // stand with two numbers.
+  const menu = page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: /^What .+ did/ });
+  const waits = (await (await page.request.get("api/waiting", { headers: AUTH })).json()) as { changed: { total: number }; handled: { total: number } };
+  const looks = waits.changed.total + waits.handled.total;
+  await expect(menu).toHaveAccessibleName(looks > 0 ? new RegExp(`${looks} things? to look at$`) : /^What .+ did$/);
+  await expect(page.getByRole("link", { name: /^What .+ did/ })).toHaveCount(1);
   await nothingToApprove(page);
   await way.click();
   await expect(page).toHaveURL(/#work\/handled$/);
@@ -132,7 +139,7 @@ test("S-1977. a mail's row opens into every fact, item, word and question that c
   // Looking is all it took: back on Today nothing is counted as new.
   await page.getByRole("navigation").getByRole("link", { name: /^Today/ }).first().click();
   await screenReady(page);
-  await expect(page.locator("[data-what-was-done]").getByRole("link")).toHaveText(/^What .+ did$/, LOADED);
+  await expect(page.locator("[data-what-was-done]").getByRole("link")).toHaveText(/^Taken care of$/, LOADED);
 });
 
 for (const scheme of ["light", "dark"] as const) {

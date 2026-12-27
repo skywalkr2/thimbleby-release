@@ -1216,6 +1216,23 @@ class Tx:
         self._seen(kind, rows)
         return sorted((self._stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
 
+    def titled(self, words: Iterable[str]) -> list[Stored]:
+        """The live snapshots whose title holds one of these words, in any case and also inside a longer word, in id
+        order: found among the titles in their index, so only those that match are opened."""
+        wanted = tuple(sorted({form for w in words if w.strip() for form in (w.lower(), w.upper(), w.capitalize())}))
+        if not wanted:
+            return []
+        title = "json_extract(data, '$.title')"
+        holds = " OR ".join(f"instr({title}, ?) > 0 OR instr(lower({title}), ?) > 0" for _ in wanted)
+        sql = (
+            "SELECT * FROM records WHERE rowid IN (SELECT rowid FROM records INDEXED BY snapshot_title"
+            f" WHERE kind='snapshot' AND deleted=0 AND ({holds}))"
+        )
+        args = tuple(w for w in wanted for _ in range(2))
+        rows = self._remembered(("titled", sql, args), lambda: self._c.execute(sql, args).fetchall())
+        self._seen("snapshot", rows)
+        return sorted((self._stored(r) for r in rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
     def count(self, kind: str, equals: dict[str, Any]) -> int:
         """How many live records of a kind have the given top-level field values: the same match as `find`, counted in
         the database, so a large finished state is never read into memory."""
@@ -2000,12 +2017,15 @@ class Tx:
         """The live records of a kind whose stored text holds this text, found in the database and shared by the read
         scope like `shared_list` (none of them may be changed): the others are never read or parsed. A record that
         passes may hold the text anywhere in it, so the caller checks the value as it would on any record."""
-        rows = self._remembered(
-            ("mentioning", kind, text),
-            lambda: self._c.execute(
-                "SELECT * FROM records WHERE kind=? AND deleted=0 AND instr(data, ?) > 0", (kind, text)
-            ).fetchall(),
-        )
+        read = self._memo.table().get(("list", kind)) if self._memo is not None else None
+
+        def holding() -> list[Any]:
+            if read is not None:  # the scope has read the whole kind already: nothing more is asked of the file
+                return [r for r in read if not r["deleted"] and text in r["data"]]
+            sql = "SELECT * FROM records WHERE kind=? AND deleted=0 AND instr(data, ?) > 0"
+            return self._c.execute(sql, (kind, text)).fetchall()
+
+        rows = self._remembered(("mentioning", kind, text), holding)
         self._seen(kind, rows)
         return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
 

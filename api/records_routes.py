@@ -169,6 +169,7 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
                 body.id,
                 body.read_version,
                 with_message=body.with_message,
+                project=body.project,
                 now=worker.now(),
             )
         except (StoreError, ValueError) as err:

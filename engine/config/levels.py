@@ -219,6 +219,8 @@ FILES_ONLY = (
     "language.others_document_words",
     "language.away_words",
     "dispatch.ask.guide_max_tokens",
+    "dispatch.ask.older_results",
+    "dispatch.ask.older_chars",
     "ui.toast_seconds",
     "ui.toast_undo_seconds",
     "ui.short_wait_minutes",

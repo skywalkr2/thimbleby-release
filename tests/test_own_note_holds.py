@@ -582,7 +582,13 @@ def test_a_year_less_day_works_in_record_set_and_in_days_away(env):
         "evidence": {"quote": f"{project.data['name']} now opens March 14"},
     }
     cs, done = apply(
-        store, cfg, [moved], origin="pm", trust="trusted", source_id=source(store, trust="trusted"), raw=note
+        store,
+        cfg,
+        [moved],
+        origin="pm",
+        trust="trusted",
+        source_id=source(store, trust="trusted", kind="note:notes_edited"),
+        raw=note,
     )
     assert done == ["applied"]
     target = date.fromisoformat(store.read().get("project", project.id).data["target"])

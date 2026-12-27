@@ -2,7 +2,7 @@
 // No polling. The browser's own offline and online events count too, so a lost connection shows within moments.
 import { useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { asBackground, EVENTS_PATH } from "./api";
+import { ApiError, asBackground, EVENTS_PATH } from "./api";
 import { toldByWindow } from "./external-links";
 import TABLE from "./live-table.json";
 import { leaveFetching } from "./ready";
@@ -367,9 +367,10 @@ function burstBusy(client: QueryClient): boolean {
   return !!burst && (burst.busy || burst.timer !== undefined || burst.held.length > 0);
 }
 
-/** Whether a read the screen shows failed and has not answered well since: it is on screen (something watches it), and its last read ended in an error. */
+/** Whether a read the screen shows failed and has not answered well since: it is on screen (something watches it), and its last read ended in an error.
+ * An answer that there is no such thing is an answer, not a failed read. */
 export function readsFailed(client: QueryClient): boolean {
-  return client.getQueryCache().findAll({ type: "active" }).some((query) => query.state.status === "error" && query.state.fetchStatus === "idle");
+  return client.getQueryCache().findAll({ type: "active" }).some((query) => query.state.status === "error" && query.state.fetchStatus === "idle" && !(query.state.error instanceof ApiError && query.state.error.status === 404));
 }
 
 /** Resolves, with whether any read failed, when no read is out and no event's reads wait: the moment the data on screen has

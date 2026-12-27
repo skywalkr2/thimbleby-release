@@ -6,3 +6,9 @@
 /* A person's name cell: their initials, the name (a link to their page, wrapping onto more lines when long) and any tags (You, Left, Only watching). */
 .who { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; max-width: 100%; }
 .who a { min-height: var(--hit-min); display: inline-flex; align-items: center; line-height: var(--lh-sm); min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+/* In a table with no room to spare (the side menu kept open in a small window) the name comes first: its initials go, and a tag takes the
+   line under it. */
+@container (max-width: 30rem) {
+  .who { flex-wrap: wrap; }
+  .who [data-avatar] { display: none; }
+}

@@ -491,7 +491,7 @@ def _sections(store: Store, cfg: Config, today: date, *, split: bool) -> list[Se
                         back_open=owed.out and open_absence(owner["person"]),
                     ),
                     "holds_up_ids": list(held_up.get(a.id, [])),
-                    "sent_source": sent_link(a.id),
+                    "sent_source": sent_link(a.id) or (d.get("source") if d.get("asked_by_mail") else None),
                     "told_days": told_days,
                     "followed_up": last_chase,
                     "chases": len(chases),

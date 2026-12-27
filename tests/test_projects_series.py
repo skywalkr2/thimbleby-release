@@ -239,6 +239,6 @@ def test_another_project_field_from_the_assistant_still_applies(env):  # noqa: F
     _, _, store = env
     add(env, "Plain")
     project = projects(store)["Plain"]
-    op = {"op": "record.set", "kind": "project", "id": project.id, "field": "summary", "value": "A short summary."}
+    op = {"op": "record.set", "kind": "project", "id": project.id, "field": "language", "value": "en-GB"}
     assert apply(env, [op])[1] == ["applied"]
-    assert projects(store)["Plain"].data["summary"] == "A short summary."
+    assert projects(store)["Plain"].data["language"] == "en-GB"

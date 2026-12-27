@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type S } from "../lib/api";
 import { useReviewTime } from "../lib/review-time";
 import { useKnowledgeActs } from "../lib/knowledge-acts";
+import { useAfterWrong, type Place } from "../lib/after-wrong";
 import { isLearned, itemsOf, reachWords, sectionsOf, seenWords, usedWords, type Item } from "../lib/knowledge";
 import { outsideMark } from "../lib/outside-mark";
 import { useReachNames } from "../lib/reach";
@@ -16,16 +17,19 @@ import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { LoadFailed } from "../ui/LoadFailed";
 import { useLoadFailure } from "../lib/load-failure";
-import { Row } from "../ui/Row";
+import { Row, RowItem } from "../ui/Row";
 import { Skeleton } from "../ui/Skeleton";
 import { KeptDocuments, useKeptDocuments } from "./DocumentAuthor";
 import { Glossary } from "./Glossary";
 import { LimitForm } from "./NarrowForm";
 import { OriginLink } from "./Origin";
+import { RightInstead } from "./RightInstead";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import styles from "./Knowledge.module.css";
 
 import { PageHeader } from "../ui/PageHeader";
+const inUse = (item: Item) => item.status === "active";
+
 export function Knowledge(props: { onOpenReview: () => void }) {
   const words = useWords();
   const { t, tn } = words;
@@ -48,7 +52,10 @@ export function Knowledge(props: { onOpenReview: () => void }) {
   const now = new Date();
   const days = review.data?.days;
   const all = useMemo(() => (entries.data && rules.data ? itemsOf(entries.data, rules.data) : []), [entries.data, rules.data]);
-  const sections = sectionsOf(all, now, days);
+  // What was just said to be wrong keeps its place, as it was, for the box that asks what is right instead.
+  const after = useAfterWrong(all, inUse);
+  const places = new Map(after.places.map((p) => [p.item.id, p]));
+  const sections = sectionsOf(after.places.map((p) => p.item), now, days);
   const flagged = review.data ? review.data.flagged.length : 0;
   const moved = review.data?.moved ?? 0;
   const entriesFailure = useLoadFailure(entries);
@@ -61,16 +68,22 @@ export function Knowledge(props: { onOpenReview: () => void }) {
   // Nothing at all: no lesson, rule, word or past entry, no answer about a document, and none of the person's plain words.
   const empty =
     all.length === 0 && !documents.data?.length && !(plainWords && Array.isArray(plainWords.value) && plainWords.value.length > 0);
-  const shown = (item: Item) => ({ item, now, words, reach: reachWords(item.scope, reach.names, words), projects: reach.projectList, onActed: () => setActed((n) => n + 1) });
+  const shown = (item: Item) => ({ item, now, words, reach: reachWords(item.scope, reach.names, words, item.mail), projects: reach.projectList, onActed: () => setActed((n) => n + 1), wrong: after.wrong });
+  const instead = (place: Place<Item>) => (
+    <RowItem key={place.item.id}>
+      <RightInstead entry={place.item} text={place.item.term || place.item.text} said={place.said} onSaid={(entry) => after.said(place.item, entry)} />
+    </RowItem>
+  );
   const list = (items: Item[], label: string, as: "follows" | "idle" | "retired" | "setAside") => {
     const mark = outsideMark(items.map((i) => i.untrusted));
     return (
       <>
         {mark === "list" && <p className={styles.quiet}>{t("knowledge.outside")}</p>}
         <ul className={styles.list} aria-label={label}>
-          {items.map((item) => (
-            <KnowledgeRow key={item.id} {...shown(item)} as={as} marked={mark === "rows" && item.untrusted} />
-          ))}
+          {items.map((item) => {
+            const place = places.get(item.id);
+            return place && place.shows !== "item" ? instead(place) : <KnowledgeRow key={item.id} {...shown(item)} as={as} marked={mark === "rows" && item.untrusted} />;
+          })}
         </ul>
       </>
     );
@@ -128,10 +141,14 @@ export function Knowledge(props: { onOpenReview: () => void }) {
       )}
       <KeptDocuments onActed={() => setActed((n) => n + 1)} />
       {/* A learned-items list that could not be read does not stop a word being added. */}
-      {!loading && <Glossary entries={sections.words} now={now} onActed={() => setActed((n) => n + 1)} />}
+      {!loading && <Glossary entries={sections.words} now={now} onActed={() => setActed((n) => n + 1)} wrong={after.wrong} instead={(entry) => {
+        const place = places.get(entry.id);
+        return place && place.shows !== "item" ? instead(place) : null;
+      }} />}
       {!failed && !loading && (sections.idle.length > 0 || sections.retired.length > 0 || sections.setAside.length > 0) && (
-        <details className="more-options">
-          <summary>{t("knowledge.past.title")}</summary>
+        <details className={`more-options ${styles.past}`}>
+          {/* What is only not used in a while is still in use, so the title says that only when there is some. */}
+          <summary>{t(`knowledge.past.title${sections.idle.length === 0 ? "" : sections.retired.length + sections.setAside.length === 0 ? "_idle" : "_both"}`)}</summary>
           {sections.idle.length > 0 && (
             <div className={styles.group}>
               <h3>{t("knowledge.past.idle")}</h3>
@@ -167,6 +184,8 @@ function KnowledgeRow(props: {
   reach: string;
   projects: S["ProjectView"][];
   onActed: () => void;
+  /** "That's wrong": it is taken out, and its place asks what is right instead. */
+  wrong: (item: Item) => Promise<unknown>;
 }) {
   const { t } = props.words;
   const { item } = props;
@@ -177,7 +196,10 @@ function KnowledgeRow(props: {
     props.onActed();
   };
   const inUse = props.as === "follows" || props.as === "idle";
+  // A word is named by the word, with what it means under it, so the meaning is said once.
+  const name = item.term || item.text;
   const meta = [
+    item.term && item.meaning !== item.term ? item.meaning : "",
     // What is no longer used says so, so state is never color alone.
     props.as === "retired" ? t("knowledge.status.retired") : "",
     props.as === "setAside" ? t("knowledge.status.set_aside") : "",
@@ -192,7 +214,7 @@ function KnowledgeRow(props: {
   ].filter(Boolean);
   const menu: MenuAction[] = inUse ? [{ id: "narrow", label: t("knowledge.narrow"), run: () => setNarrowing(true) }] : [];
   const primary = inUse && item.activated ? (
-    <Button size="sm" data-key="primary" aria-label={t("knowledge.wrong_named", { text: item.text })} onClick={() => void done(acts.wrong(item))}>
+    <Button size="sm" data-key="primary" aria-label={t("knowledge.wrong_named", { text: item.text })} onClick={() => void props.wrong(item)}>
       {t("knowledge.wrong")}
     </Button>
   ) : inUse ? (
@@ -200,18 +222,15 @@ function KnowledgeRow(props: {
       {t("knowledge.retire")}
     </Button>
   ) : props.as === "retired" || props.as === "setAside" ? (
-    <Button size="sm" data-key="primary" aria-label={t("knowledge.reuse_named", { text: item.text })} onClick={() => void done(acts.reuse(item))}>
-      {t("knowledge.reuse")}
+    <Button size="sm" data-key="primary" aria-label={t(item.wasUsed ? "knowledge.reuse_named" : "knowledge.use_named", { text: name })} onClick={() => void done(acts.reuse(item, !item.wasUsed))}>
+      {t(item.wasUsed ? "knowledge.reuse" : "knowledge.use")}
     </Button>
   ) : null;
-  // A word or name says what the assistant takes it to mean, so the person can tell whether it is right.
-  const means = item.term && item.meaning && item.meaning !== item.term ? t("knowledge.thinks_means", { term: item.term, meaning: item.meaning }) : "";
-  const extra = narrowing || item.origin || means;
+  const extra = narrowing || item.origin;
   return (
-    <Row title={item.text} meta={meta.join(" · ")} primary={primary} menu={<RowMenu label={item.text} actions={menu} />}>
+    <Row title={name} meta={meta.join(" · ")} primary={primary} menu={<RowMenu label={name} actions={menu} />}>
       {extra && (
         <>
-          {means && <p className={styles.means} data-means="">{means}</p>}
           {narrowing && (
             <LimitForm
               item={item}

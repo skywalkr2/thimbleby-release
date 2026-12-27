@@ -3,10 +3,9 @@
 // record it is. Finished work is credited to the one who did it, with who said it was done, so a nudge is never completion.
 import type { ReactNode } from "react";
 import { type S } from "../lib/api";
-import { listOf } from "../lib/briefing-words";
+import { activityWords } from "../lib/activity-words";
 import { day, monthDay } from "../lib/dates";
 import { forMeeting } from "../lib/meetings";
-import { useFieldLabel } from "../lib/records";
 import { usePlaceText } from "../lib/place";
 import { useSaid } from "../lib/repeat";
 import { recordView, viewHref } from "../lib/views";
@@ -49,6 +48,22 @@ const joined = (parts: ReactNode[]): ReactNode =>
 
 export type ActivityPart = "open" | "repeat" | "completed" | "facts" | "activity";
 
+/** Who did what to which record, and that the assistant did it from something the person sent. */
+function Did(props: { entry: Page["activity"][number] }) {
+  const words = useWords();
+  const { t } = words;
+  const { entry } = props;
+  const { before, after } = activityWords(entry, words);
+  return (
+    <>
+      <span>{t("record.did", { who: entry.by_assistant ? t("record.by_assistant") : t("record.by_you"), what: before })}</span>{" "}
+      <strong>{shortTitle(entry.name) || t("record.activity.a_note")}</strong>
+      {after && <span>{after}</span>}
+      {entry.from_yours && <span> {t("record.activity.from", { what: t(`fact.src.yours.${entry.from_yours}`) })}</span>}
+    </>
+  );
+}
+
 /** `part` shows only what is open with the record ("open") or only the rest ("rest": what finished, the facts, the history), so
  * the page can put its own to-dos first and the history after; left out, all of it. `show` names the sections to show instead
  * (a person's tabs split them). `limit` shows only that many open items, then "See all" (`onSeeAll`); `how` says in a few words
@@ -67,25 +82,12 @@ export function RecordActivity(props: {
   /** Says "Nothing has happened here yet." when everything is empty, though the history itself is drawn elsewhere on the page. */
   emptyNote?: boolean;
 }) {
-  const { t, tn, has } = useWords();
+  const { t, tn } = useWords();
   const factLine = useFactLine();
   const place = usePlaceText();
   const { page } = props;
   const wants = (part: ActivityPart) => (props.show ? props.show.includes(part) : part === "open" ? props.part !== "rest" : props.part !== "open");
   const showOpen = wants("open");
-  const labelOf = useFieldLabel();
-  // What the change was, in a word, from the op that made it; one the sheet has no word for is just a change.
-  const verb = (op: string) => (has(`record.op.${op.split("#")[0]}`) ? t(`record.op.${op.split("#")[0]}`) : t("record.op.other"));
-  // A change with a word of its own (added, closed, asked) says that word; any other names every field it changed, by their
-  // labels, in a sentence a label of any shape fits ("changed owners and due date on"). The making of a record is "added".
-  const did = (e: Page["activity"][number]) => {
-    const own = e.op.split("#")[0];
-    const plain = own !== "record.edit" && has(`record.op.${own}`);
-    if (e.made && own === "question.add" && e.unsent) return t("record.op.question.add.unsent");
-    if (e.made) return plain ? verb(e.op) : t("record.op.added");
-    const fields = e.fields ?? [];
-    return !plain && fields.length > 0 ? t("record.did_field", { field: listOf(fields.map((f) => labelOf(f).toLocaleLowerCase())) }) : verb(e.op);
-  };
   // A second or later move of the same date, in the person's own history: "moved again (second time since Oct 6)".
   const movedAgain = (e: Page["activity"][number]) => {
     if (!e.moved_again || !e.moved_since) return null;
@@ -226,10 +228,7 @@ export function RecordActivity(props: {
                       <strong>{shortTitle(e.name) || t("record.activity.a_note")}</strong> <span>{t("record.activity.setup")}</span>
                     </>
                   ) : (
-                    <>
-                      <span>{t("record.did", { who: e.by_assistant ? t("record.by_assistant") : t("record.by_you"), what: did(e) })}</span>{" "}
-                      <strong>{shortTitle(e.name) || t("record.activity.a_note")}</strong>
-                    </>
+                    <Did entry={e} />
                   )}
                   {movedAgain(e) && <span> · {movedAgain(e)}</span>}
                 </>

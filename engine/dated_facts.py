@@ -10,10 +10,15 @@ Everything here is plain rules over explicit inputs; no AI runs and nothing is w
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from engine.document_dates import explicit_dates, find_dates
+from engine.storage import WriteContext
 
 #: The kinds of day a fact can carry, in the order the settings list them.
 KINDS = ("deadline", "renewal", "expiry", "warranty", "bill")
@@ -115,6 +120,11 @@ def fact_reminder(
     }
 
 
+def reminds(op: Mapping[str, Any]) -> bool:
+    """Whether an op of a change sets a reminder: it is said with the thing the reminder is for."""
+    return op.get("op") == "record.set" and op.get("field") == "remind_at" and bool(op.get("value"))
+
+
 def labeled_day(cfg: Any, text: str, day: date, now: datetime) -> tuple[str, str] | None:
     """For a to-do due on `day`: the kind of day and the exact words of the input that label that same day, when the
     input states one in a labeled sentence (a renewal date, an expiry, a warranty end, a cancel-by day, a bill's due
@@ -155,25 +165,204 @@ def action_reminder(
 
 
 def coming(reader: Any, cfg: Any, now: datetime) -> list[Any]:
-    """The dated facts whose reminder has come: a `remind_at` that has passed while the day it is for has not, newest
-    reminder first by their day. A fact a newer one replaced is left out."""
+    """The dated facts whose reminder has come, one for each thing (`coming_groups`), soonest first by their day."""
+    return [group[0] for group in coming_groups(reader, cfg, now)]
+
+
+def coming_groups(reader: Any, cfg: Any, now: datetime) -> list[list[Any]]:
+    """The dated facts whose reminder has come: a `remind_at` that has passed while the day it is for has not, soonest
+    first by their day. A fact a newer one replaced, and one the person put away (`put_away`), is left out. What two
+    messages say of one thing is one group, its oldest fact first (`one_each`)."""
     from engine import routines
-    from engine.facts import superseded_by
     from engine.today import zone
 
     here = zone(cfg)
-    today = now.astimezone(here).date()
     slots = routines.kept(reader)
     found = []
-    for fact in reader.shared_having("fact", ("remind_at",)):
-        d = fact.data
-        if not d.get("on") or not d.get("remind_at"):
+    for group in one_each(reader, cfg, _ahead(reader, now.astimezone(here).date())):
+        reminders = [f.data["remind_at"] for f in group if f.data.get("remind_at")]
+        if not reminders:
             continue
         # A reminder never reaches the person inside a routine they kept: it waits until the routine ends.
-        arrives = routines.clear_of(slots, datetime.fromisoformat(str(d["remind_at"])), here)
-        if arrives > now or date.fromisoformat(str(d["on"])) < today:
+        if min(routines.clear_of(slots, datetime.fromisoformat(str(r)), here) for r in reminders) <= now:
+            found.append(group)
+    away = put_away(reader)
+    kept = [g for g in found if not any(f.id in away for f in g)]
+    return sorted(kept, key=lambda g: (str(g[0].data["on"]), g[0].id))
+
+
+def _ahead(reader: Any, today: date) -> list[Any]:
+    """The dated facts whose day is today or later and that no newer fact replaced."""
+    from engine.facts import superseded_by
+
+    return [
+        f
+        for f in reader.shared_having("fact", ("on",))
+        if f.data.get("on") and date.fromisoformat(str(f.data["on"])) >= today and superseded_by(reader, f.id) is None
+    ]
+
+
+# ---- one thing, told twice -------------------------------------------------------------------------------------------
+
+
+def one_each(view: Any, cfg: Any, facts: list[Any]) -> list[list[Any]]:
+    """The facts, those about one thing together, oldest first in each group. Two facts are about one thing when they
+    give the same day and the same kind of day, come from one message or one sender, and each says nothing the other's
+    own words, quote or title doesn't; and when what is left of both messages names nothing different (another key,
+    another order, another product). Anything less sure is two."""
+    groups: list[list[Any]] = []
+    said: dict[str, _Said] = {}
+    for fact in sorted(facts, key=lambda f: (len(f.id), f.id)):
+        mine = said.setdefault(fact.id, _said(view, cfg, fact))
+        for group in groups:
+            if all(_one_thing(fact, mine, other, said[other.id]) for other in group):
+                group.append(fact)
+                break
+        else:
+            groups.append([fact])
+    return groups
+
+
+@dataclass(frozen=True)
+class _Said:
+    """What a fact and its message say, without the day itself: the words of the fact, those with its quote and its
+    message's title, the names and numbers among them, the source and the sender."""
+
+    words: frozenset[str]
+    around: frozenset[str]
+    naming: frozenset[str]
+    source: str | None
+    sender: str | None
+
+
+_WORD = re.compile(r"\w+(?:[.,:/@-]\w+)*")
+
+
+def _said(view: Any, cfg: Any, fact: Any) -> _Said:
+    from engine import filing
+    from engine.language_words import language_words
+
+    d = fact.data
+    day = date.fromisoformat(str(d["on"]))
+    small = {str(w).casefold() for w in language_words(cfg.language, "name_skip_words")}
+    source = view.get("source", d["source"]) if d.get("source") else None
+    title = str(source.data.get("title") or "") if source is not None else ""
+    quote = str((d.get("evidence") or {}).get("quote") or "")
+
+    def words(text: str) -> list[str]:
+        return [w for w in _WORD.findall(text) if w.casefold() not in small and not _is_the_day(w, day)]
+
+    own = words(str(d["text"]))
+    around = [*own, *words(quote), *words(title)]
+    return _Said(
+        frozenset(w.casefold() for w in own),
+        frozenset(w.casefold() for w in around),
+        frozenset(w.casefold() for w in around if any(c.isdigit() for c in w) or w[:1].isupper()),
+        d.get("source"),
+        filing.sender_of(view, d),
+    )
+
+
+def _is_the_day(word: str, day: date) -> bool:
+    """Whether a word only says the day itself: its month's name, or numbers that are all parts of the date."""
+    if word.casefold() in {day.strftime("%B").casefold(), day.strftime("%b").casefold()}:
+        return True
+    parts = re.split(r"[.,:/-]", re.sub(r"(?<=\d)(st|nd|rd|th)$", "", word.casefold()))
+    return all(p.isdigit() and int(p) in {day.year, day.year % 100, day.month, day.day} for p in parts)
+
+
+def _one_thing(a: Any, said_a: _Said, b: Any, said_b: _Said) -> bool:
+    if (str(a.data["on"]), a.data.get("on_kind")) != (str(b.data["on"]), b.data.get("on_kind")):
+        return False
+    one_message = said_a.source is not None and said_a.source == said_b.source
+    if not one_message and (said_a.sender is None or said_a.sender != said_b.sender):
+        return False
+    if not said_a.words or not (said_a.words <= said_b.around and said_b.words <= said_a.around):
+        return False
+    return not (said_a.naming - said_b.around and said_b.naming - said_a.around)
+
+
+# ---- what the person put away ----------------------------------------------------------------------------------------
+
+#: What the person can say of a dated fact on Today that takes it away: it is done, or they don't need it.
+DONE = "done"
+NOT_NEEDED = "not_needed"
+
+
+def put_away(view: Any) -> dict[str, str]:
+    """The dated facts the person put away and hasn't taken back: each id to what they said (`DONE`, `NOT_NEEDED`)."""
+    from engine.suggestions import TAKEN_BACK
+
+    found: dict[str, str] = {}
+    for signal in view.list("signal"):
+        d = signal.data
+        if d.get("note") in (None, TAKEN_BACK):
             continue
-        if superseded_by(reader, fact.id) is not None:
-            continue
-        found.append(fact)
-    return sorted(found, key=lambda f: (str(f.data["on"]), f.id))
+        if d["kind"] == NOT_NEEDED:
+            found.update(dict.fromkeys(d.get("refs") or [], NOT_NEEDED))
+        elif d["kind"] == "suggestion_dismissed" and '"date_reminder"' in d["note"]:
+            said = json.loads(d["note"])
+            if said.get("kind") == "date_reminder" and said.get("change") == DONE:
+                found.update(dict.fromkeys(d.get("refs") or [], DONE))
+    return found
+
+
+def off(view: Any, cfg: Any, today: date) -> set[str]:
+    """The dated facts nothing on Today or in the brief tells about now: those put away, those said to be shown later
+    and not back yet, and the others about the same thing."""
+    from engine import suggestions
+
+    away = set(put_away(view))
+    for key in suggestions.snoozed(view, today):
+        kind, _, fact = key.partition(":")
+        if kind == "date_reminder":
+            away.add(fact)
+    if not away:
+        return away
+    groups = one_each(view, cfg, _ahead(view, today))
+    return away | {f.id for group in groups if any(x.id in away for x in group) for f in group}
+
+
+def later_days(cfg: Any, day: date, today: date) -> list[dict[str, Any]]:
+    """The days "Remind me later" offers for a day still ahead: the ones the person's snoozes offer that come before it,
+    then the day itself. None on the day."""
+    ahead = (day - today).days
+    offered = sorted({n for n in cfg.steward.people.snooze_days if 0 < n < ahead} | ({ahead} if ahead > 0 else set()))
+    return [{"days": n, "on": (today + timedelta(days=n)).isoformat()} for n in offered]
+
+
+def put_fact_away(store: Any, cfg: Any, facts: list[str], how: str, now: datetime) -> str:
+    """Record that the person is done with a dated fact, or doesn't need it: no line tells about it any more, and the
+    fact stays on record. What they don't need is a correction the assistant learns from, for that sender and that kind
+    of day (`engine.learn`); a thing that is done teaches nothing. Returns the signal, which `take_back` undoes."""
+    from engine.learn import record
+
+    view = store.read()
+    first = view.get("fact", facts[0])
+    made = view.ledger(kind="fact", record_id=facts[0])
+    changeset = next((e["changeset"] for e in made if e.get("changeset")), None)
+    change = view.get("changeset", changeset) if changeset else None
+    if how == NOT_NEEDED:
+        kind, note = NOT_NEEDED, not_needed_note(view, first)
+    else:
+        kind = "suggestion_dismissed"
+        note = json.dumps({"kind": "date_reminder", "subject": f"date_reminder:{facts[0]}", "change": DONE})
+    data = {
+        "kind": kind,
+        "refs": facts,
+        "changeset": changeset if kind == NOT_NEEDED else None,
+        "run": change.data.get("run") if change is not None and kind == NOT_NEEDED else None,
+        "note": note,
+        "at": now.astimezone(UTC).isoformat(),
+    }
+    with store.transaction() as tx:
+        return record(tx, cfg, data, WriteContext(actor="pm", trust="trusted", op=f"date_reminder.{how}"), now)
+
+
+def not_needed_note(view: Any, fact: Any) -> str:
+    """The app's own words for what the person put away: the kind of day, who told of it, and what it said."""
+    from engine import filing
+
+    sender = filing.sender_name_of(view, fact.data)
+    told = f" from {sender}" if sender else ""
+    return f"Said they don't need this reminder ({fact.data.get('on_kind')}{told}): {fact.data['text']}"

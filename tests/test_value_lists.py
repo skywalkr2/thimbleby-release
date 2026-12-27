@@ -161,3 +161,20 @@ def test_the_assistant_is_told_the_values_a_field_takes(app):
         store.close()
     status = lists(c, api)["project-status"]["values"]
     assert "project.status: " + "; ".join(status) in block and "Use one of these exactly" in block
+
+
+def test_a_change_of_a_list_names_the_list_and_the_value_in_its_row(app):
+    """Two values added to two lists are two rows that say which list and what was added, never two alike; a change
+    saved with a summary that names neither reads the same."""
+    c, api, ws, _ = app
+    from engine.applier import apply_as_person
+
+    first, second = [name for name, one in lists(c, api).items() if not one["status"]][:2]
+    labels = {name: one["label"] for name, one in lists(c, api).items()}
+    assert c.post(f"{api}/lists/{first}/add", json={"value": " Catering  orders "}).status_code == 200
+    op = {"op": "list.add", "list": second, "value": "Rehearsals"}
+    apply_as_person(c.app.state.store, load_config(ws.config_dir, env={}), [op], "Added to a list")
+    rows = [r for r in c.get(f"{api}/changes").json() if (r["changeset"] or {}).get("ops")]
+    said = {r["title"]["topic"] for r in rows if r["title"]["kind"] == "screen"}
+    assert {f"Added Catering orders to {labels[first]}", f"Added Rehearsals to {labels[second]}"} <= said
+    assert "Added to a list" not in said

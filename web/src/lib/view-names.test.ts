@@ -1,5 +1,5 @@
 import { recordView } from "./views";
-import { wayBack } from "./view-names";
+import { backNameKey, wayBack } from "./view-names";
 
 // The way back from a record's page names only what the person's menu holds (S-1669): a person with nothing beside Personal
 // has no Projects in their menu, so no page of theirs offers "‹ Projects".
@@ -22,4 +22,11 @@ test("with sides the way back is the screen the page was opened from, else its o
   expect(wayBack("today", "project", AREA, WITH_SIDES)).toEqual({ view: "today", key: "nav.home" });
   // A screen the person came from is kept whoever they are.
   expect(wayBack("schedule", "project", PERSONAL, JUST_ME)).toEqual({ view: "schedule", key: "nav.schedule" });
+});
+
+test("any screen's way back to where a person with only their own life came from is named as their menu names it", () => {
+  expect(backNameKey("records/projects", JUST_ME)).toBe("nav.personal");
+  expect(backNameKey("records/projects", WITH_SIDES)).toBe("nav.projects");
+  expect(backNameKey("schedule", JUST_ME)).toBe("nav.schedule");
+  expect(backNameKey(null, JUST_ME)).toBeNull();
 });

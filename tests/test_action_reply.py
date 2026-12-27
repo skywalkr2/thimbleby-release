@@ -20,8 +20,8 @@ from tests.test_corrections import other_of, pm_of, problems, signals
 from tests.test_hold_drop_fold import data, env, made_by_a_run  # noqa: F401  (env is the shared fixture)
 
 TOKEN = "action-reply-token"
-DRAFT = "The proofs ship on the third (a recorded fact gives the date)."
-OWN = "Hi, the proofs ship on the third.\nI will confirm the courier."
+DRAFT = "Hi, the proofs ship on the third."
+OWN = "Hi, the proofs ship on the third for certain.\nI will confirm the courier."
 
 
 def reply_op(cfg, **more):

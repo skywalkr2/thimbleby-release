@@ -11,9 +11,9 @@ import pytest
 
 from api.app import create_app
 from engine import held_lapse, knowledge, proposals, today_queue
-from engine.applier import decline_held, undecline_held, undo
-from engine.settle_learned import settle_words
-from engine.storage import Store
+from engine.applier import apply_as_engine, decline_held, undecline_held, undo
+from engine.settle_learned import VIA, settle, settle_set_aside, settle_words
+from engine.storage import Store, WriteContext
 from engine.workspace import Workspace, init_workspace
 from tests.conftest import DEMO_B
 from tests.test_knowledge_records import _TEST, apply, source
@@ -197,3 +197,69 @@ def test_a_workspace_an_earlier_version_left_is_settled_when_the_app_starts(tmp_
     store = create_app(ws, cfg, "own-token", ui_dist=tmp_path / "no-ui", start_worker=False).state.store
     assert set(words(store)) == {"Lanternly"}
     store.close()
+
+
+#: The assistant's own write, of what a message said.
+_READ_IN = WriteContext("assistant", "untrusted", "glossary.add")
+LONG = "an electric and gas utility. It sends outage and storm notices to your account"
+
+
+def aside(store, term, meaning, **fields):
+    """A word an earlier version set aside whole, for how its meaning is worded."""
+    data = {"term": term, "meaning": meaning, "text": f"{term}: {meaning}", "status": "discarded"}
+    data |= {"discard_reason": "This could decide what is sent, and to whom", "learned_at": NOW, **fields}
+    with store.transaction() as tx:
+        made = tx.create("glossary_entry", {"origin": "input", "trust": "untrusted", **data}, _READ_IN)
+    return made.id
+
+
+def said(store, entry):
+    data = store.read().get("glossary_entry", entry).data
+    return data["status"], data["meaning"]
+
+
+def test_a_word_set_aside_whole_before_comes_into_use_by_what_it_is_once_with_undo(app):  # noqa: F811
+    client, store, cfg = app
+    utility = aside(store, "Harrow Power", LONG)
+    twice = aside(store, "Harrow Power", LONG)
+    paid = aside(store, "Northgate", "an electric utility. It is paid to account 12345")
+    asked = aside(store, "Lanternly", LONG, discard_reason=proposals.ASKED_REASON)
+    change = settle_set_aside(store, cfg, NOW)
+    assert said(store, utility) == ("active", "an electric and gas utility")
+    assert [said(store, e)[0] for e in (twice, paid, asked)] == ["discarded"] * 3
+    assert settle_set_aside(store, cfg, NOW) is None, "once"
+    assert client.post(f"/api/changesets/{change}/undo", json={}).status_code == 200
+    assert said(store, utility) == ("discarded", LONG)
+    settle_set_aside(store, cfg, NOW)
+    assert said(store, utility) == ("discarded", LONG), "what the person put back stays"
+
+
+def test_a_word_the_person_took_out_or_used_themselves_is_left(app):  # noqa: F811
+    client, store, cfg = app
+    entry = aside(store, "Harrow Power", LONG)
+    version = store.read().get("glossary_entry", entry).version
+    assert client.post(f"/api/knowledge/{entry}/reuse", json={"read_version": version}).status_code == 200
+    assert settle_set_aside(store, cfg, NOW) is None and said(store, entry) == ("active", LONG)
+    version = store.read().get("glossary_entry", entry).version
+    assert client.post(f"/api/knowledge/{entry}/wrong", json={"read_version": version}).status_code == 200
+    same = aside(store, "Harrow Power", "an electric and gas utility that offers approved roles")
+    assert settle_set_aside(store, cfg, NOW) is None
+    assert said(store, entry) == ("discarded", LONG) and said(store, same)[0] == "discarded"
+
+
+def test_a_word_an_earlier_start_closed_as_not_used_comes_into_use_by_what_it_is(app):  # noqa: F811
+    _, store, cfg = app
+    entry = aside(store, "Harrow Power", LONG, status="proposed", discard_reason=None)
+    closing = {"op": "record.edit", "record": {"kind": "glossary_entry", "id": entry}, "fields": {"status": "expired"}}
+    apply_as_engine(store, cfg, [closing | {"read_version": 1}], "Set it aside", via=VIA)
+    elsewhere = aside(store, "Lanternly", LONG, status="expired", discard_reason=None)
+    settle_set_aside(store, cfg, NOW)
+    assert said(store, entry) == ("active", "an electric and gas utility")
+    assert said(store, elsewhere)[0] == "expired", "closed for another reason"
+
+
+def test_a_word_still_waiting_comes_into_use_by_what_it_is(app):  # noqa: F811
+    _, store, cfg = app
+    entry = aside(store, "Harrow Power", LONG, status="proposed", discard_reason=None)
+    settle(store, cfg, NOW)
+    assert said(store, entry) == ("active", "an electric and gas utility")

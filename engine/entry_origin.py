@@ -45,6 +45,9 @@ OTHER_REFERENCE = (
     "the cancellation names a different booking reference than the entry's mail does, so it is not this booking"
 )
 
+#: How many days apart two deliveries from one sender may be for a cancellation to mean either.
+_NEAR = 45
+
 _MONTHS = [
     "january",
     "february",
@@ -116,6 +119,29 @@ def same_sender(ctx: Any, view: Any, first: str | None, second: str | None) -> b
     return one == other or (_domain(one) == _domain(other) and not is_public_domain(_domain(one), ctx.cfg))
 
 
+def delivery_numbers(entry: Any) -> str:
+    """The order and the tracking number a delivery holds, as words a reference is read from."""
+    held = entry.data.get("delivery") or {}
+    return "\n".join(f"order {held[name]}" for name in ("order", "tracking") if held.get(name))
+
+
+def _only_delivery_from(ctx: Any, view: Any, entry: Any, day: Any) -> bool:
+    """Whether this is the one delivery still on that its sender's mail made near its day, so a cancellation from the
+    same sender that names no number can mean no other."""
+    from engine.local_day import day_of
+    from engine.today import zone
+
+    here = zone(ctx.cfg)
+    return not any(
+        other.id != entry.id
+        and other.data.get("delivery")
+        and not other.data.get("cancelled")
+        and abs((day_of(other.data["start"], here) - day).days) <= _NEAR
+        and same_sender(ctx, view, entry.data.get("source"), other.data.get("source"))
+        for other in view.list("event")
+    )
+
+
 def cancel_match(view: Any, ctx: Any, entry: Any, quote: str, day: Any) -> tuple[str, str] | None:
     """Whether the mail that cancels an entry may call it off on its own, decided from the records and the two mails'
     own data, never from the words of the cancellation alone. None: it may. ("refuse", why): it names a different
@@ -124,7 +150,9 @@ def cancel_match(view: Any, ctx: Any, entry: Any, quote: str, day: Any) -> tuple
     when the sender has the same domain as the sender of the mail that made the entry (the very same address when
     that domain is a public mail domain anyone can sign up on) AND either the two mails share
     a reference, or the cancellation names both the entry's date and its place (an entry with no place needs the
-    reference); a date alone asks."""
+    reference); a date alone asks. A delivery is also called off when the cancellation names no number and it is the
+    only one that sender's mail has on the schedule near that day; and a shop and a delivery service number one order
+    each in their own way, so numbers that differ refuse only between mails of one sender."""
     from engine.intake import source_text
     from engine.related_mail import references_in
     from engine.set_aside import is_public_domain
@@ -142,10 +170,12 @@ def cancel_match(view: Any, ctx: Any, entry: Any, quote: str, day: Any) -> tuple
             str((entry.data.get("evidence") or {}).get("quote") or ""),
             str(made.data.get("title") or "") if made else "",
             source_text(ws, store, made.id) if made else "",
+            delivery_numbers(entry),
         ]
     )
     wanted, shown = references_in(booking_text, ctx.cfg.language), references_in(cancel_text, ctx.cfg.language)
-    if wanted and shown and not (wanted & shown):
+    differ = bool(wanted and shown) and not (wanted & shown)
+    if differ and not entry.data.get("delivery"):
         return "refuse", OTHER_REFERENCE
     mine_address = mail_sender(store, view, ws, made.id if made else None, "").strip().lower()
     theirs_address = mail_sender(store, view, ws, ctx.inputs.source, raw[:1000]).strip().lower()
@@ -158,6 +188,10 @@ def cancel_match(view: Any, ctx: Any, entry: Any, quote: str, day: Any) -> tuple
     # its sender.
     if mine != theirs or (is_public_domain(mine, ctx.cfg) and mine_address != theirs_address):
         return "ask", OTHER_SENDER_ASKS.format(**words)
+    if differ:
+        return "refuse", OTHER_REFERENCE
     if (wanted & shown) or (_names_day(cancel_text, day) and _names_place(cancel_text, entry.data.get("where"))):
+        return None
+    if entry.data.get("delivery") and not shown and _only_delivery_from(ctx, view, entry, day):
         return None
     return "ask", UNCLEAR_ASKS.format(**words)

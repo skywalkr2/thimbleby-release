@@ -211,7 +211,10 @@ test("reading: held is waiting, older mail waiting for the person's choice is th
   expect(worstState({ live: "live", status: status(), restartPhase: "idle", connections: "ok", reading: "older" })).toBe("reading_older");
   expect(readingState(read({}), { phase: "held", held: [{ why: "limit" }] })).toBe("waiting");
   expect(readingState(read({ older_waits: true }), { phase: "held", held: [{ why: "limit" }] })).toBe("waiting");
-  for (const [reading, kind] of [["waiting", "reading_waiting"], ["choice", "reading_choice"], ["behind", "reading_behind"], ["older", "reading_older"]] as const) {
+  // What the Morning brief calls not up to date is never "All good" here (S-1291).
+  expect(readingState(read({}), { phase: "complete", behind: ["Your calendar"] })).toBe("gap");
+  expect(readingState(read({}), { phase: "complete", behind: [] })).toBe("ok");
+  for (const [reading, kind] of [["waiting", "reading_waiting"], ["choice", "reading_choice"], ["behind", "reading_behind"], ["older", "reading_older"], ["gap", "reading_gap"]] as const) {
     expect(worstState({ live: "live", status: status(), restartPhase: "idle", reading })).toBe(kind);
     expect(isWarn(kind)).toBe(true);
     // Never red: waiting for the person's own choice or for the service is not a fault.

@@ -3460,6 +3460,63 @@
         "title": "ActionState",
         "type": "object"
       },
+      "ActivityDetail": {
+        "description": "A part of a change that is said in words of its own instead of by the field that holds it.",
+        "properties": {
+          "did": {
+            "description": "`put_on` and `taken_off` name a side; the others a contact detail.",
+            "enum": [
+              "put_on",
+              "taken_off",
+              "added",
+              "removed",
+              "changed"
+            ],
+            "title": "Did",
+            "type": "string"
+          },
+          "many": {
+            "default": false,
+            "description": "Whether it was more than one.",
+            "title": "Many",
+            "type": "boolean"
+          },
+          "side": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the side someone was put on or taken off.",
+            "title": "Side"
+          },
+          "what": {
+            "anyOf": [
+              {
+                "enum": [
+                  "email",
+                  "phone",
+                  "contact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The kind of contact detail.",
+            "title": "What"
+          }
+        },
+        "required": [
+          "did"
+        ],
+        "title": "ActivityDetail",
+        "type": "object"
+      },
       "ActivityEntry": {
         "description": "One change to the record, or to something open with it.",
         "properties": {
@@ -3472,8 +3529,17 @@
             "type": "string"
           },
           "by_assistant": {
+            "description": "False only for what the person pressed, typed or asked for. What the assistant made from a message the person sent is the assistant's, and `from_yours` says what it read.",
             "title": "By Assistant",
             "type": "boolean"
+          },
+          "details": {
+            "description": "What the change did that is said in words of its own, besides `fields`.",
+            "items": {
+              "$ref": "#/components/schemas/ActivityDetail"
+            },
+            "title": "Details",
+            "type": "array"
           },
           "fields": {
             "description": "Every field the change wrote, in the order it wrote them. One that only says how another is known is left out beside it.",
@@ -3482,6 +3548,22 @@
             },
             "title": "Fields",
             "type": "array"
+          },
+          "from_yours": {
+            "anyOf": [
+              {
+                "enum": [
+                  "email",
+                  "calendar"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The kind of the person's own input the assistant made the change from by itself.",
+            "title": "From Yours"
           },
           "id": {
             "title": "Id",
@@ -5714,6 +5796,45 @@
         "title": "AiCostsView",
         "type": "object"
       },
+      "AiKindCost": {
+        "description": "What one kind of work cost on one tier.",
+        "properties": {
+          "cost_per_day_usd": {
+            "description": "What those calls cost, per day there was any work.",
+            "title": "Cost Per Day Usd",
+            "type": "number"
+          },
+          "label": {
+            "description": "What an add-on calls it, or its name made readable.",
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "The kind of work; the screen words the core's own.",
+            "title": "Name",
+            "type": "string"
+          },
+          "runs": {
+            "description": "Calls made for it.",
+            "title": "Runs",
+            "type": "integer"
+          },
+          "unpriced_runs": {
+            "description": "Of those, calls whose cost isn't known, so the cost is the least it was.",
+            "title": "Unpriced Runs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "runs",
+          "unpriced_runs",
+          "cost_per_day_usd"
+        ],
+        "title": "AiKindCost",
+        "type": "object"
+      },
       "AiKindFit": {
         "description": "What the measurements hold for the model one tier uses, over the skills a kind of work needs (design 6.16).",
         "properties": {
@@ -6501,6 +6622,9 @@
             "title": "Confirm Above Usd",
             "type": "number"
           },
+          "costs": {
+            "$ref": "#/components/schemas/AiWorkCosts"
+          },
           "kinds": {
             "items": {
               "$ref": "#/components/schemas/AiWorkKindView"
@@ -6555,6 +6679,7 @@
         "required": [
           "kinds",
           "tiers",
+          "costs",
           "rules",
           "rules_source",
           "rule_suggestions",
@@ -7000,6 +7125,63 @@
         "title": "AiTestResult",
         "type": "object"
       },
+      "AiTierCost": {
+        "description": "What the calls on one tier cost a day, and the kinds of work they did, the dearest first.",
+        "properties": {
+          "cost_per_day_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None when the tier had no calls.",
+            "title": "Cost Per Day Usd"
+          },
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/AiKindCost"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What an add-on calls its own tier.",
+            "title": "Label"
+          },
+          "name": {
+            "description": "The tier's name in the settings; the screen words it.",
+            "title": "Name",
+            "type": "string"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "unpriced_runs": {
+            "description": "Of those, calls whose cost isn't known, so the cost is the least it was.",
+            "title": "Unpriced Runs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "runs",
+          "unpriced_runs"
+        ],
+        "title": "AiTierCost",
+        "type": "object"
+      },
       "AiTierView": {
         "description": "One tier: the account it uses and the stronger tier it tries once more on.",
         "properties": {
@@ -7014,24 +7196,6 @@
             ],
             "description": "The short name of the account that does its work; none when unset.",
             "title": "Account"
-          },
-          "cost_days": {
-            "default": 7,
-            "description": "The days the cost is worked out over (`ai.models.use_days`).",
-            "title": "Cost Days",
-            "type": "integer"
-          },
-          "cost_per_day_usd": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "What the tier's calls cost a day over those days; none when it had no calls.",
-            "title": "Cost Per Day Usd"
           },
           "escalate_source": {
             "description": "The layer that set `ai.tiers.<name>.escalate_to`.",
@@ -7060,18 +7224,6 @@
             "description": "The tier's name in the settings; the screen words it.",
             "title": "Name",
             "type": "string"
-          },
-          "runs": {
-            "default": 0,
-            "description": "Calls made on the tier over the last `cost_days` days.",
-            "title": "Runs",
-            "type": "integer"
-          },
-          "unpriced_runs": {
-            "default": 0,
-            "description": "Of those, calls whose cost isn't known, so the cost is the least it was.",
-            "title": "Unpriced Runs",
-            "type": "integer"
           }
         },
         "required": [
@@ -7107,6 +7259,35 @@
           "output_per_million"
         ],
         "title": "AiUseRateView",
+        "type": "object"
+      },
+      "AiWorkCosts": {
+        "description": "What each kind of work costs a day, from the recorded calls of the last `window_days` days.",
+        "properties": {
+          "days": {
+            "description": "The days of them on which there was any work: what a day's cost is worked out over.",
+            "title": "Days",
+            "type": "integer"
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/components/schemas/AiTierCost"
+            },
+            "title": "Tiers",
+            "type": "array"
+          },
+          "window_days": {
+            "description": "How many days back the calls are read (`ai.models.use_days`).",
+            "title": "Window Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "window_days",
+          "days",
+          "tiers"
+        ],
+        "title": "AiWorkCosts",
         "type": "object"
       },
       "AiWorkKindView": {
@@ -7328,6 +7509,18 @@
             "description": "For a question asking who a name is: true when the name is a business, not a person.",
             "title": "Business"
           },
+          "leave": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a question asking who a name is: true to leave the name as it is written. Nobody is added, the work that waited goes on without them where it can, and the name isn't asked about again for the same item.",
+            "title": "Leave"
+          },
           "pasted": {
             "default": "",
             "description": "What they brought into the box from somewhere else (pasted or dropped): read as outside content beside their own words.",
@@ -7536,6 +7729,53 @@
           }
         },
         "title": "AnsweredAnotherWayIn",
+        "type": "object"
+      },
+      "AnswersSentBack": {
+        "description": "How one kind of work's requests went over the report's days: counts and the names of checks only.",
+        "properties": {
+          "checks": {
+            "description": "The checks that sent answers back, the most frequent first.",
+            "items": {
+              "$ref": "#/components/schemas/CheckCount"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "read": {
+            "description": "How many requests were read.",
+            "title": "Read",
+            "type": "integer"
+          },
+          "sent_back_more": {
+            "description": "How many of them had more than one answer sent back.",
+            "title": "Sent Back More",
+            "type": "integer"
+          },
+          "sent_back_once": {
+            "description": "How many of them had one answer sent back.",
+            "title": "Sent Back Once",
+            "type": "integer"
+          },
+          "stronger": {
+            "description": "How many of them went on to the stronger model.",
+            "title": "Stronger",
+            "type": "integer"
+          },
+          "what": {
+            "description": "The task kind.",
+            "title": "What",
+            "type": "string"
+          }
+        },
+        "required": [
+          "what",
+          "read",
+          "sent_back_once",
+          "sent_back_more",
+          "stronger"
+        ],
+        "title": "AnswersSentBack",
         "type": "object"
       },
       "AnyChange": {
@@ -10861,6 +11101,17 @@
               }
             ]
           },
+          "next_meeting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BriefLineView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The day's next meeting, on a morning whose only news is a detail read in a mail: the day's sentence opens with it."
+          },
           "on_today": {
             "default": 0,
             "title": "On Today",
@@ -11310,6 +11561,14 @@
       },
       "ChangeItem": {
         "properties": {
+          "also_on": {
+            "description": "The other sides that show the row too: those of the mailboxes that hold the message, when its work is filed on another side.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Also On",
+            "type": "array"
+          },
           "approval": {
             "anyOf": [
               {
@@ -11818,6 +12077,14 @@
             "title": "Made",
             "type": "array"
           },
+          "named": {
+            "description": "The records the summary names, for their links.",
+            "items": {
+              "$ref": "#/components/schemas/SaidRecordView"
+            },
+            "title": "Named",
+            "type": "array"
+          },
           "omitted": {
             "description": "What the assistant left out of a corrected answer on purpose, each with its reason, so the card says what is not in the change and why.",
             "items": {
@@ -11873,6 +12140,25 @@
             ],
             "title": "Trust",
             "type": "string"
+          },
+          "words": {
+            "anyOf": [
+              {
+                "description": "own: the person's own, typed or in mail proven to be theirs. own_quoting: their mail, with somebody else's message quoted below, which alone is from outside. pasted: words the person pasted in.",
+                "enum": [
+                  "own",
+                  "own_quoting",
+                  "pasted",
+                  "outside"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whose words the change was read from, for the mark beside its account. Never how they are treated: that is `trust`.",
+            "title": "Words"
           }
         },
         "required": [
@@ -11886,14 +12172,36 @@
         "title": "ChangesetView",
         "type": "object"
       },
+      "CheckCount": {
+        "description": "One check and how many answers it sent back.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The check's own name, or `other` for one that has none.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "count"
+        ],
+        "title": "CheckCount",
+        "type": "object"
+      },
       "CheckProblem": {
         "description": "A source a check couldn't read: the kind, its label, why for a failed one, when it is tried again and when\nit was last read.",
         "properties": {
           "kind": {
+            "description": "behind: the reading works, but the others were read long after it.",
             "enum": [
               "failed",
               "offline",
-              "throttled"
+              "throttled",
+              "behind"
             ],
             "title": "Kind",
             "type": "string"
@@ -12039,10 +12347,37 @@
       },
       "CiteView": {
         "properties": {
+          "place": {
+            "anyOf": [
+              {
+                "enum": [
+                  "guide",
+                  "settings"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the words stand when that is no record; empty with no record when it isn't known.",
+            "title": "Place"
+          },
           "quote": {
             "description": "The exact words from the cited material; the input's own text, never checked.",
             "title": "Quote",
             "type": "string"
+          },
+          "record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SaidRecordView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record the words stand in, for its link."
           },
           "source": {
             "anyOf": [
@@ -12638,6 +12973,7 @@
             "type": "string"
           },
           "outside": {
+            "description": "Its words came from outside: not the person's own, and not words they pasted.",
             "title": "Outside",
             "type": "boolean"
           },
@@ -13220,6 +13556,31 @@
         "title": "DataLevelAllowed",
         "type": "object"
       },
+      "DateReminderIn": {
+        "additionalProperties": false,
+        "properties": {
+          "how": {
+            "description": "done: it is dealt with. not_needed: the person doesn't need it, which the assistant learns from for that sender and that kind of day.",
+            "enum": [
+              "done",
+              "not_needed"
+            ],
+            "title": "How",
+            "type": "string"
+          },
+          "key": {
+            "description": "The key of the date_reminder line on Today.",
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "how"
+        ],
+        "title": "DateReminderIn",
+        "type": "object"
+      },
       "DatedView": {
         "description": "A fact about a person that carries a date: `on` the next day it falls on (none when no month and day could be\nread), `yearly` when it comes round every year, with the words it rests on.",
         "properties": {
@@ -13451,7 +13812,7 @@
           },
           "history_results": {
             "default": 0,
-            "description": "For a conversation: how many older items may be added to the message.",
+            "description": "For a question or a conversation: how many older items may be added.",
             "title": "History Results",
             "type": "integer"
           },
@@ -15300,8 +15661,22 @@
         "type": "object"
       },
       "FeedbackProblems": {
-        "description": "GET /api/feedback/problems: the last failures Send feedback may add, newest first.",
+        "description": "GET /api/feedback/problems: the last failures Send feedback may add, newest first, and how often answers were\nsent back in the same days.",
         "properties": {
+          "answers": {
+            "description": "For each kind of work with a request in those days, the busiest first.",
+            "items": {
+              "$ref": "#/components/schemas/AnswersSentBack"
+            },
+            "title": "Answers",
+            "type": "array"
+          },
+          "days": {
+            "default": 0,
+            "description": "How many days back both look (`ui.feedback_problem_days`).",
+            "title": "Days",
+            "type": "integer"
+          },
           "problems": {
             "items": {
               "$ref": "#/components/schemas/FeedbackProblem"
@@ -15766,8 +16141,32 @@
         "title": "FiledMove",
         "type": "object"
       },
+      "FiledSuggested": {
+        "description": "A project an item seems to belong to, and the side it is on.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "side": {
+            "title": "Side",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "name",
+          "side"
+        ],
+        "title": "FiledSuggested",
+        "type": "object"
+      },
       "FiledView": {
-        "description": "Why the assistant filed an item under a project when words or a mail domain did (design 6.32): `by` is the\nsignal (`sender`: the person's word on where this sender's mail goes, `word` the address; `thread`: the rest of\nits conversation is there; `source`: the watched source it was read from, `word` its label; `domain`: the sender's\nmail domain;\n`alias`, `name`: a project's alias or name; `word`: a configured side word; `judgment`: the assistant's own\nplacing, no rule named anything, with `side_name` the side it is on) and `word` what matched, under\n`project_name`; `side_name` is that name again when the project is a side (a group, not a project), so it reads\n\"filed in <side>, not in a project\". `move_options` lists every other side it can move to (Personal first), each\nby its top project and name; `move_to` and `move_to_name` name the one when there is exactly one (a one-click\nmove) and are empty when there are several, which the person picks from. The item moves to a side in one step:\nPOST /api/records/edit with `{field: id}` (a list for `projects`) and `read_version` set to `version`. Absent once\nthe item is anywhere else.",
+        "description": "Why the assistant filed an item under a project when words or a mail domain did (design 6.32): `by` is the\nsignal (`sender`: the person's word on where this sender's mail goes, `word` the address; `thread`: the rest of\nits conversation is there; `source`: the watched source it was read from, `word` its label; `domain`: the sender's\nmail domain;\n`alias`, `name`: a project's alias or name; `word`: a configured side word; `message`: the message it came from is\nabout the project, `word` being what it called it; `judgment`: the assistant's own\nplacing, no rule named anything, with `side_name` the side it is on) and `word` what matched, under\n`project_name`; `side_name` is that name again when the project is a side (a group, not a project), so it reads\n\"filed in <side>, not in a project\". `move_options` lists every other side it can move to (Personal first), each\nby its top project and name; `move_to` and `move_to_name` name the one when there is exactly one (a one-click\nmove) and are empty when there are several, which the person picks from. The item moves to a side in one step:\nPOST /api/records/edit with `{field: id}` (a list for `projects`) and `read_version` set to `version`. Absent once\nthe item is anywhere else.",
         "properties": {
           "by": {
             "enum": [
@@ -15778,7 +16177,8 @@
               "alias",
               "name",
               "word",
-              "judgment"
+              "judgment",
+              "message"
             ],
             "title": "By",
             "type": "string"
@@ -15830,7 +16230,7 @@
           },
           "same_message": {
             "default": 0,
-            "description": "For `by` judgment: how many other open items from the same message or thread sit on the same side, which \"Wrong side?\" can move with it.",
+            "description": "For `by` judgment or message: how many other open items from the same message or thread sit on the same side, which \"Wrong side?\" can move with it.",
             "title": "Same Message",
             "type": "integer"
           },
@@ -15845,6 +16245,17 @@
             ],
             "description": "The same name when the project is a side, a group rather than a project.",
             "title": "Side Name"
+          },
+          "suggested": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FiledSuggested"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project on another side its message seems to be about, to move it to with one step (`filing/wrong-side` with its `side` and `project`)."
           },
           "version": {
             "title": "Version",
@@ -16090,6 +16501,18 @@
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A project of that side to move it to, when the person takes `filed.suggested`.",
+            "title": "Project"
           },
           "read_version": {
             "anyOf": [
@@ -19476,6 +19899,30 @@
             "title": "Sender Name",
             "type": "string"
           },
+          "sent_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For mail the person sent, who it went to (empty when that can't be read): shown in place of its sender, who is them. None for everything else.",
+            "title": "Sent To"
+          },
+          "sent_to_others": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many more it went to than the one named.",
+            "title": "Sent To Others"
+          },
           "side": {
             "anyOf": [
               {
@@ -19837,7 +20284,8 @@
                   "no",
                   "answered",
                   "dropped",
-                  "taken_out"
+                  "taken_out",
+                  "not_used"
                 ],
                 "type": "string"
               },
@@ -19845,7 +20293,7 @@
                 "type": "null"
               }
             ],
-            "description": "How it ended when it is not simply done: a held step waits, or the person said yes or no; a question waits, was answered or dropped; something learned was taken_out.",
+            "description": "How it ended when it is not simply done: a held step waits, or the person said yes or no; a question waits, was answered or dropped; something learned was taken_out, or was never in use (not_used).",
             "title": "Ended"
           },
           "index": {
@@ -19976,6 +20424,14 @@
             "description": "The request, which View result, View source and Ask to reconsider name.",
             "title": "Id",
             "type": "string"
+          },
+          "named": {
+            "description": "The records the sentence names, for their links.",
+            "items": {
+              "$ref": "#/components/schemas/SaidRecordView"
+            },
+            "title": "Named",
+            "type": "array"
           },
           "sentence": {
             "description": "What was taken care of, in one sentence.",
@@ -20361,6 +20817,14 @@
             ],
             "description": "For a named organization the evidence doesn't settle (`organization`): the organizations already kept that it could be. `item` is the name.",
             "title": "Choices"
+          },
+          "comes_with": {
+            "description": "For news of where a project stands (`step` `standing`): the other changes to the same project from the same input, which come in with this one's yes and go with its no.",
+            "items": {
+              "$ref": "#/components/schemas/HeldAsk"
+            },
+            "title": "Comes With",
+            "type": "array"
           },
           "day": {
             "anyOf": [
@@ -21431,6 +21895,12 @@
             "title": "Problems",
             "type": "array"
           },
+          "quiet": {
+            "default": 0,
+            "description": "Automatic messages in the same hours that were read and gave the person nothing: only counted.",
+            "title": "Quiet",
+            "type": "integer"
+          },
           "removed_items": {
             "default": 0,
             "description": "Items handed in as gone.",
@@ -21511,6 +21981,12 @@
             },
             "title": "Mailboxes",
             "type": "array"
+          },
+          "quiet": {
+            "default": 0,
+            "description": "Automatic messages in the same hours that were read and gave the person nothing: only counted.",
+            "title": "Quiet",
+            "type": "integer"
           },
           "set_aside": {
             "default": 0,
@@ -21788,9 +22264,10 @@
         "description": "An item's title in parts (design 7.14); the screen puts them into words: \"{kind} from {person} \u00b7 {topic}\".",
         "properties": {
           "kind": {
-            "description": "email, calendar or change (another watched item); note: the person's own words; question: what the person put to the assistant; screen: a change the person made on a screen (setting something up, an edit), worded by what it did; answer: the words typed to answer a question; pasted: someone else's words handed in; task: work the app started.",
+            "description": "email, calendar or change (another watched item); email_sent: mail the person sent, named by who it went to; note: the person's own words; question: what the person put to the assistant; screen: a change the person made on a screen (setting something up, an edit), worded by what it did; answer: the words typed to answer a question; pasted: someone else's words handed in; task: work the app started; own: a change the app made by itself, named by what it did (the topic).",
             "enum": [
               "email",
+              "email_sent",
               "calendar",
               "change",
               "note",
@@ -21798,10 +22275,23 @@
               "screen",
               "answer",
               "pasted",
-              "task"
+              "task",
+              "own"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "others": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For mail the person sent: how many more it went to than the one named.",
+            "title": "Others"
           },
           "person": {
             "anyOf": [
@@ -21812,7 +22302,7 @@
                 "type": "null"
               }
             ],
-            "description": "The id of who it came from, when known.",
+            "description": "The id of who it came from, when known; for mail the person sent, of who it went to.",
             "title": "Person"
           },
           "person_name": {
@@ -21836,7 +22326,7 @@
                 "type": "null"
               }
             ],
-            "description": "Who it came from as written, when not a known person.",
+            "description": "Who that is as written, when not a known person.",
             "title": "Sender"
           },
           "sender_address": {
@@ -22241,6 +22731,98 @@
         "title": "KnowledgeNarrow",
         "type": "object"
       },
+      "KnowledgeRight": {
+        "additionalProperties": false,
+        "description": "What is right instead of an entry the person took out with \"That's wrong\", in their own words.",
+        "properties": {
+          "confirmed": {
+            "default": false,
+            "description": "The person read them back, with where they apply, and said yes.",
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "words": {
+            "description": "The person's words, kept as they are.",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Words",
+            "type": "string"
+          }
+        },
+        "required": [
+          "words"
+        ],
+        "title": "KnowledgeRight",
+        "type": "object"
+      },
+      "KnowledgeRightAnswer": {
+        "description": "What came of it: the entry their words made and its change (one Undo), or, for words that would give power, why\nthey are read back first. `applies_to` and the mail fields say where they apply either way.",
+        "properties": {
+          "applies_to": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "changeset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changeset"
+          },
+          "entry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KnowledgeView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "only_conversation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Only Conversation"
+          },
+          "only_mail_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Only Mail From"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the words wait for a yes; empty once they are in use.",
+            "title": "Why"
+          }
+        },
+        "required": [
+          "applies_to"
+        ],
+        "title": "KnowledgeRightAnswer",
+        "type": "object"
+      },
       "KnowledgeTermAdd": {
         "additionalProperties": false,
         "description": "A word of the person's own and what it means here: kept as an active glossary entry in their words.",
@@ -22354,6 +22936,12 @@
               }
             ],
             "title": "Guard"
+          },
+          "handling": {
+            "default": false,
+            "description": "For a lesson: it says what to do with things (which mail is work, what to make of it), so it stands with how things are handled, not under the facts.",
+            "title": "Handling",
+            "type": "boolean"
           },
           "id": {
             "title": "Id",
@@ -22479,6 +23067,30 @@
               }
             ],
             "title": "Observation"
+          },
+          "only_conversation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "It is only for the conversation it was learned in, whose sender isn't known.",
+            "title": "Only Conversation"
+          },
+          "only_mail_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sender whose mail it is only for, by the name on file or the address.",
+            "title": "Only Mail From"
           },
           "origin": {
             "anyOf": [
@@ -22625,6 +23237,25 @@
           "version": {
             "title": "Version",
             "type": "integer"
+          },
+          "words": {
+            "anyOf": [
+              {
+                "description": "own: the person's own, typed or in mail proven to be theirs. own_quoting: their mail, with somebody else's message quoted below, which alone is from outside. pasted: words the person pasted in.",
+                "enum": [
+                  "own",
+                  "own_quoting",
+                  "pasted",
+                  "outside"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For one learned from an input: whose words that input holds.",
+            "title": "Words"
           }
         },
         "required": [
@@ -22954,7 +23585,7 @@
       "LastCheckView": {
         "properties": {
           "at": {
-            "description": "When the check ran.",
+            "description": "When the mailboxes were last read, asked for or not.",
             "format": "date-time",
             "title": "At",
             "type": "string"
@@ -22972,7 +23603,7 @@
             "type": "integer"
           },
           "new": {
-            "description": "New items handed in, never counting older mail.",
+            "description": "New items handed in, never counting older mail or mail the person sent.",
             "title": "New",
             "type": "integer"
           },
@@ -23943,17 +24574,19 @@
         "type": "object"
       },
       "MadeView": {
-        "description": "A draft or file a change made, for the \"Made:\" link on the change's card: `label` says what it is for (the\nrecord a draft is for, or the file's name) and `record` is where the person opens it.",
+        "description": "A draft, file, drafted reply or drafted message a change made, for the way to it on the change's card: `label`\nsays what it is for (the record a draft is for, the file's name, the words of the to-do that carries the reply, or\nthe message's subject) and `record` is where the person opens it (an `act` opens where it waits to go out).",
         "properties": {
           "id": {
-            "description": "The draft's version, or the file.",
+            "description": "The draft's version, the file, the to-do that carries the reply, or the message.",
             "title": "Id",
             "type": "string"
           },
           "kind": {
             "enum": [
               "draft",
-              "file"
+              "file",
+              "reply",
+              "message"
             ],
             "title": "Kind",
             "type": "string"
@@ -25237,9 +25870,22 @@
       "NotNowIn": {
         "properties": {
           "key": {
-            "description": "The key of the suggestion line on Today that the person puts off.",
+            "description": "The key of the line on Today that the person puts off.",
             "title": "Key",
             "type": "string"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a date_reminder line: the day it comes back, one of the days it offers (`snooze_days`).",
+            "title": "Until"
           }
         },
         "required": [
@@ -25360,6 +26006,25 @@
             ],
             "title": "Trust",
             "type": "string"
+          },
+          "words": {
+            "anyOf": [
+              {
+                "description": "own: the person's own, typed or in mail proven to be theirs. own_quoting: their mail, with somebody else's message quoted below, which alone is from outside. pasted: words the person pasted in.",
+                "enum": [
+                  "own",
+                  "own_quoting",
+                  "pasted",
+                  "outside"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a note kept from an input: whose words that input holds.",
+            "title": "Words"
           }
         },
         "required": [
@@ -26701,7 +27366,7 @@
                 "type": "null"
               }
             ],
-            "description": "For a question that is over with no answer to it: `said_no`, the person said no to the same words before; `asked`, the same words already ask it in another message; `settled`, something newer settled it; `not_added`, someone the person never wrote to, who isn't asked about; `no_answer`, an earlier version closed it because nobody answered. Nothing changed, and Undo asks it.",
+            "description": "For a question that is over with no answer to it: `said_no`, the person said no to the same words before; `asked`, the same words already ask it in another message; `settled`, something newer settled it; `not_added`, someone the person never wrote to, a business, or someone they took out; `no_answer`, an earlier version closed it because nobody answered. Nothing changed, and Undo asks it.",
             "title": "Lapsed"
           },
           "meta": {
@@ -28980,6 +29645,18 @@
             "description": "Its feed is the person's own and carries no signature, so nothing vouches for what installs.",
             "title": "Unsigned"
           },
+          "update_ready": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The catalog lists a newer version than the one on this computer, for this app's version.",
+            "title": "Update Ready"
+          },
           "updated": {
             "title": "Updated",
             "type": "string"
@@ -28987,6 +29664,18 @@
           "version": {
             "title": "Version",
             "type": "string"
+          },
+          "waiting_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The version already on this computer that runs after the next restart, when another runs now.",
+            "title": "Waiting Version"
           },
           "what": {
             "$ref": "#/components/schemas/PackSummary"
@@ -30958,6 +31647,18 @@
       },
       "PersonView": {
         "properties": {
+          "added_after": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For someone the assistant added by itself: how many messages the person had sent them by then.",
+            "title": "Added After"
+          },
           "aliases": {
             "default": [],
             "items": {
@@ -31004,6 +31705,18 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "is_new": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The assistant added them and the person has not opened or changed the entry yet.",
+            "title": "Is New"
           },
           "is_pm": {
             "default": false,
@@ -31125,6 +31838,18 @@
             "default": false,
             "title": "Track Only",
             "type": "boolean"
+          },
+          "unlisted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kept only so that what they owe has someone to be on (an address with no name, a business): lists of people leave them out until the person names them.",
+            "title": "Unlisted"
           },
           "version": {
             "description": "The version of the person's record as read; sent back with a change.",
@@ -32064,6 +32789,14 @@
       "ProjectEndingView": {
         "description": "A project ending that waits for the person (design 6.7): the open `items` it would drop, each of which the person\ncan keep, and what add-ons' records `left_open` on the project whichever way it goes.",
         "properties": {
+          "comes_with": {
+            "description": "What else the same input says of where the project stands, which comes in when it ends.",
+            "items": {
+              "$ref": "#/components/schemas/HeldAsk"
+            },
+            "title": "Comes With",
+            "type": "array"
+          },
           "drop_notes": {
             "anyOf": [
               {
@@ -34792,7 +35525,7 @@
         "type": "object"
       },
       "QueueLineView": {
-        "description": "One line of Today's queue (design 7.7), in rank order. The screen words it from `kind` and the counts. `stuck`\nis background work that stopped checking in (`waiting_since`, when it last did; the screen offers Restart\nnow). `restart`\nis work held until the person restarts the app (`count` waiting; the screen offers Restart now, which is\nPOST /api/restart); `limit` is queued work the day's or month's spending limit has no room for (`text` is `day` or\n`month`, `count` the requests held, `until` when the limit lifts; it goes by itself then, or when the limit is\nraised), `paused` is an AI account waiting for its usage limit to reset (`account`, `until`, `count`\nwaiting), after which the work runs again by itself; `borrow` asks whether another kind of work's free account\n(`account`, `model`) may take the `tier`'s work that waits on the paused account named in `text`, until `until`,\nwhen that account's limit resets (`count` waiting items it would take, `estimate_usd`, `unpriced`; the answer is\nPOST /api/ai/borrow); `offline` is work that has waited for the network longer than\nthe configured time (`count` waiting, `waiting_since`), which runs again by itself once the network is back;\n`catch_up_go` is the learning runs for the catch-up list held together for one go (`count`, `estimate_usd`,\n`unpriced`; the go is POST /api/knowledge/catch-up/go); `intake_go` is a newly added source (`source`, `subject` its\nlabel) whose first read is held for one go (`count` items, `estimate_usd` and `unpriced` for the total, `days` how\nfar back its mail was read, none for a source with no mail; the go is POST /api/watch/{source}/intake/go);\n`older_read` is a read of a source's older mail (`source`, `subject` its label) that stopped partway and ran out of\ntries (`count` items taken in so far, `problem_kind` why it stopped, `waiting_since` when); the line's button\ncarries it on from where it stopped, POST /api/watch/{source}/older-read/continue;\n`no_effect` is the person's answer or correction to a question that was handled twice and changed nothing\n(`subject` the question's title, `question` its id, `text` the person's own words, cut short; the line opens the\nquestion to answer again, and Leave it is POST /api/requests/{request}/dismiss);\n`sent_folder` is a connected mailbox that reads no sent folder, so promises the person makes in their own mail\ncan't be found (`source` its first source's id, `subject` the mailbox's name; it opens where the source's folders\nare chosen, and Dismiss is POST /api/watch/{source}/sent-folder/dismiss, which ends it for good);\n`folder_rename` offers once to rename a folder made under the product's earlier name (`state` backups or\nworkspace, `subject` the folder as it is named now, `text` as it would be named; Rename is POST\n/api/folder-offers/{state}/rename and Keep POST /api/folder-offers/{state}/keep; nothing moves without the\nperson's yes, and the workspace folder is renamed the next time the app starts);\n`update` offers a newer version of the app (`subject` its version, `names` up to five lines of what changed, `at`\nits date, `text` the page of everything that changed, none when there is none); Later is POST\n/api/update/{subject}/later with Undo at /api/update/{subject}/later/undo, and Update and restart is POST\n/api/update/{subject}/install (`state` manual when this copy isn't the installed app: the line then has no\ninstall, only the page); `updated` says the app was updated (`subject` its version, `names` what changed, `text`\nthe page of everything that changed, `at` when), shown once: Got it is POST /api/update/updated/seen;\n`restore` is a restore of a backup copy over the workspace (`state` pending, restored or not_restored, `at` the\nmoment the workspace goes back to or went back to, `text` the folder holding what was there before, or why the swap\ndidn't happen); Restart now is POST /api/restart, Cancel is POST /api/backups/restore/cancel, Put back what was\nthere before is POST /api/restore/put-back and Dismiss is POST /api/restore/dismiss;\n`intake_review` is what the first read of a newly added source found (`source`, `subject`, `count` items with\nsomething to look over, `outcome` their results counted, `items` what needs a look), one line in place of a line\nfor each; the list opens on Today and Dismiss lets it go (POST /api/changesets/dismiss); `batches` is\nthe batches left unopened for `ui.today.fold_batches_after_days`, folded into one line (`count` of them, each in\n`parts`, oldest first); `sends` is the lines of messages to send, one for each person, folded into one when\n`ui.today.fold_sends_from` or more people have some (`count` the items in all, each person's line in `parts`,\n`ready_since` the oldest day any became ready; it opens Follow-ups, To send); `credential` is a key or sign-in that\nstops working on\n`due` or already has (`credential_kind`, `credential_name`, `waiting_days` left, below zero once past, and\n`places`, everywhere the same credential is used); `switch_failed` is a switch of the `tier`'s account or model\nwhose check found problems or couldn't finish (the new `account`, the earlier one in `text`, `count` and `names`\nof what didn't come out right, `check_failed` when it couldn't finish; Switch back is POST\n/api/ai/switch/{tier}/back and Keep it POST /api/ai/switch/{tier}/keep); `account_move` is a saved account\n(`account`, its service's name in `subject`) that uses the generic connection to a service that has its own (the\nread-back is GET /api/ai/accounts/{account}/move, Move is POST to it and Not now POST .../move/not-now);\n`model_watch` is news about an account's models (`account`, the tiers in `names`): with `state` newer, a newer model\nof each tier's own family exists (`candidates`, by tier), `usd_per_day` what it would change in cost per day at\nthe current use (none when a price isn't known), `reason` why it isn't moved to on its own (asks, costs_more,\nprice_unknown, check_failed with `count` cases and `check_failed` when the check couldn't finish, or check_cost\nwith the check's `estimate_usd`); Switch is the settings' own switch with its check and Not now is POST\n/api/ai/model-watch/{account}/{state}/not-now; with `state` price, a tier's current model went up in price by\n`usd_per_day`; `cost_gap` is an account (`account`) whose provider charged well above the app's own figure on\n`count` settled days (`provider_usd` against `app_usd` over them; Open shows the comparison in Settings, Not now is\nPOST /api/ai/costs/{account}/not-now); `cost_read_failed` is an account whose report of what its provider charged\nfailed three reads in a row (`account`, `state` the kind of failure: auth, no_key, quota, rate_limited,\nprovider_down, timeout, offline, invalid_output or other); `model_moved` is a tier (`tier`) moved on its own to a\nnewer model of its family after a check passed (the new `account`, the earlier one in `text`, `usd_per_day` the\nchange in cost; Switch back and Keep are the switch routes above); `identity` is a command-line agent\naccount (`account`) whose sign-in changed (`state` changed: the sign-in found now in `text`, the recorded one in\n`subject`; Keep is POST /api/ai/accounts/{account}/identity/keep, Sign in again opens the account) or isn't set\nfor the level of the work waiting on it (`state` level: `text` the sign-in, none when unknown, `names` the levels\nof the waiting work, `count` the requests); `work_access` is an account (`account`) the person answered \"Not now\"\nabout reading their work mail and notes (Allow is POST /api/ai/accounts/{account}/allow-work, with Undo, and the\nline goes once the account may see the internal level); `no_account` is work with no AI account\nat all (`count` kinds of work, their tiers in `names`, the first in `tier`); `pack_tier` is a tier an add-on\ndeclared for its own work (`tier` its id, `subject` its label, `count` its kinds of work) that the person hasn't\nmapped to an account, so that work runs on the core tier named in `text` until they do (GET /api/ai/pack-tiers\nlists it for mapping); `slow_work` is background work that now runs in the app itself, more slowly, because the\nprograms it builds the assistant's packets in stopped working (`text` says why in plain words, `since` when); it\ngoes after a restart or when the settings change; `failing_step` is parts of the background work that keep failing\nwhile the rest goes on (`names` the parts: backup, reading, synced_folder, export, notices, requests or other;\n`count` how many, `waiting_since` when the first began to), which clears once they work, once a report went, or by\nNot now (POST /api/report/failing/seen); `addon_off` is an add-on the app turned off while it runs, or\nthe parts of a running one it turned off (`subject` its name, `text` why; Start again is POST\n/api/packs/{name}/start-again); `extractor` is a kind of file that\nisn't being read (`file_kind`, and `text` says why), which clears once a file of that kind reads well, or one file\nthat couldn't be read for a cause of its own (`subject` its name, `file` the copy kept, `text` why), or, with no\nname, how many more there are (`count`), which goes when it is put away (POST /api/files/unread/put-away with\n`unread`);\n`source_unread` is a watched source that has failed for longer than its usual gap (`source` its id, `subject` its\nlabel, `problem_kind` the kind of failure, `text` what went wrong and what to do, `waiting_since` when it was last\nread, or first tried when it never was), which clears once it is read again; `promise` is one open action that\nneeds a look: the person's own past its date, or one someone else owes with its date near or past, or with none and\nnothing heard for a while (its id in `actions`, its words in `text` and `subject`, its day in `due`, none when it is\nundated, `waiting_days` past that day, below zero while it is ahead, or days with nothing heard when undated, and\n`person`, the one to chase, none when it is the person's own; its choices are the action's own routes and GET\n/api/promises/{id} says why it exists); `reminder` is an open action whose reminder has reached the person (its id\nin `actions`, its words in `text` and `subject`, `at` the moment it was set for, `late` when it came due while the\napp or the computer was not running, and `snoozes` the choices that still have a time, each with the moment it\nmoves the reminder to; a snooze is POST /api/reminders/{id}); `reminder_digest` is the reminders that waited, shown\ntogether: those that fell in quiet hours (`late` false) or, when the person chose one summary, those missed while\nthe computer slept (`late` true), each in `reminders`; `reply` is a reply the person owes, one open action (its id\nin `actions`, its words in `text`, the message's `subject`, who it is to in `person` or, for nobody known, `sender`\nas written, and the drafted `reply` with `reply_reviewed`; Copy reply and Edit are POST /api/actions/{id}/reply, No\nreply needed is POST /api/actions/{id}/drop and Answered another way is POST /api/replies/{id}/answered, each with\nUndo); `work_draft` is what the assistant wrote for one to-do and waits to be used or dropped (`draft` its version,\nlooked over with GET /api/text-versions/{id}/review); `sent_check` asks whether a message the person copied went\nout (`sent_copy` its copy's id, `person` who it\nwas for, `questions` and `actions` what it covered; the answers are POST /api/copies/{id}/settle with `how`,\neach undone by POST /api/copies/{id}/unsettle; it is there only while a sent folder is being read and no sent\nmessage has matched the copy); `since_yesterday` is what the assistant or a rule did that the person hasn't looked\nover, one line for all of it (`count` entries, counted by act in `outcome`; Look over opens GET\n/api/since-yesterday, and opening it is POST /api/since-yesterday/seen);\n`away` is one row for the lines that waited for the person's working hours (or\nfor quiet hours to end) and arrived together with them (`count` of them, `since` the moment the hours began\nand `at` when the first of them came in; Look over opens Came in with what arrived between the two; it goes\nwith the day);\n`escalate` suggests asking someone else about one thing (`text` its words, in `questions` or `actions` its id,\n`person` who hasn't answered, `count` the follow-ups it has had, `waiting_days` the days since the last word; Pick\nwho is POST /api/questions/{id}/reroute for a question and POST /api/records/edit on the action's owners for an\naction, each with Undo; nothing is ever sent); `capacity` says the to-dos due today need more time than the calendar\nleaves (`minutes` free, `needed_minutes` needed, `count` to-dos proposed to move with their ids in `actions`, and in\n`due` the day to offer; the proposal is GET /api/capacity and each move is the person's own date change, with Undo);\n`clash` is two meetings that overlap or leave too little time to get from one place to the next (`state` overlap or\ntravel, `minutes`, `text` and `other` the two titles, `due` the day and `at` the later one's start,\n`entry` the entry to open); `tie` is a calendar entry proposed for an open to-do whose words and the entry's\ntitle contain one another on its day (the to-do's id in `actions` and its words in `text`, the entry in `entry`\nand its title in `other`, `due` the day; Tie it is POST /api/actions/{id}/tie and Not this is\nPOST /api/actions/{id}/not-this, both with Undo); `attention` is the question of whether to quiet a kind of\nsuggestion the person keeps putting off (the kind in `text`, how many times in `count`, `state` quiet or stopped;\nQuiet them is POST /api/attention/{kind}/quiet or /stop, Keep showing is POST /api/attention/{kind}/keep, both\nwith Undo); `stale` is the person's own open to-dos nobody has touched for\n`ui.today.stale_after_days` (`count` of them, their ids in `actions`, `waiting_days` the oldest's days untouched;\nLook over opens GET /api/open-items narrowed to them); `pattern` is\nsomething the person keeps putting off (`state` moved, redated or replies; `count` how many times or how many\nreplies, `text` the first to-do's words, `person` who the replies are owed to, the to-dos' ids in `actions`) with\nits `choices`; a `stale` line also carries `choices`; `unfiled` is\nwhat the assistant filed under no project (`count` items, never zero: with none there is no line; they are listed\nby GET /api/unfiled; `state` which_side when a business is set, so the line is the one question of which side\nthey belong to, the business's name in `subject`); `nudge` is the one follow-up line for a person the person is\nwaiting on (`person`, `count` their items, `overdue` how many are past their date with the oldest in `due`,\n`waiting_days` the longest wait; it opens the one message to them, GET /api/followups); `backup` is no backup\nthat works, or one place that is behind (`state`: unset, never, failed, overdue, smaller or settings, whose copy\nholds settings that can't be used, with why in `text`; `age_hours` since the\nlast copy that worked there, and with more than one place its name in `subject`; Back up now is POST /api/backup);\n`invitation` is a calendar entry that came as an invitation, has not been answered and starts within\n`steward.meetings.invitation_days_ahead` days (`event`, its title in `text`, who invited in `subject`, `at` when it\nstarts; it opens the entry's page, where Accept, Maybe, Decline and Propose a time draft the answer for the\nperson's yes, and it goes once the person has answered); `meeting_prep` is a calendar entry with other people on it\nthat starts soon (`event`, its title in `text`, `at`\nwhen it starts, `names` the known people coming, `count` how many others are on it and `open_items` how many things\nare open with them; it opens GET /api/meetings/{id}/prep and goes when the entry starts); `meeting_capture` is an\nentry with other people on it that has ended with nothing written down (`event`, `text`, `at` when it ended; it\ngoes when the person writes down what happened or says there is nothing to note, POST /api/meetings/{id}/capture);\n`quiet_promise` is an open promise with no news for `steward.people.quiet_promise_days` (its id in `actions`, its\nwords in `text`, `person` to follow up with, `state` to when the person promised it to them and from when they\npromised it to the person, `due` and `waiting_days` with no news; GET /api/people/{id}/memory says what else is\nopen with them); `whose` asks who something is from, or which side they are on, for `count` items made with their\nplace left open (their words in `names`, the first in `text`; `state` new, who, side, sender or item, `subject` the\nsender as the message names them, `sender_address`, `person` once they are known; it opens GET /api/whose and is\nanswered with POST /api/whose/answer, with Undo); `same_person` asks whether two are one person: `person` with the\nname in `subject` is the entry that would stay, `other` the second entry's name or the name a sender writes under\n(with `sender_address`), `state` why it is asked (name, address, fits) and `text` what they share (GET\n/api/same-person, answered with POST /api/same-person/answer, with Undo); `terms` is the questions the\nassistant asked about unknown words,\nas one line (`count` of them, their ids in `questions`; each is answered or dropped with the question routes, and a\ndropped one is never asked again); `project_ending` is an ending of the project named in `subject` that was read\nfrom an input and waits for the person, with the open items it would drop (`count`, their ids in `actions` and\n`questions`); the changeset is in `changeset` and the held op in `op`; GET\n/api/changesets/{id}/ops/{index}/project-ending lists the items to keep and what the add-ons leave open, and POST to\nit keeps the ticked items and ends the project with the rest.",
+        "description": "One line of Today's queue (design 7.7), in rank order. The screen words it from `kind` and the counts. `stuck`\nis background work that stopped checking in (`waiting_since`, when it last did; the screen offers Restart\nnow). `restart`\nis work held until the person restarts the app (`count` waiting; the screen offers Restart now, which is\nPOST /api/restart); `limit` is queued work the day's or month's spending limit has no room for (`text` is `day` or\n`month`, `count` the requests held, `until` when the limit lifts; it goes by itself then, or when the limit is\nraised), `paused` is an AI account waiting for its usage limit to reset (`account`, `until`, `count`\nwaiting), after which the work runs again by itself; `borrow` asks whether another kind of work's free account\n(`account`, `model`) may take the `tier`'s work that waits on the paused account named in `text`, until `until`,\nwhen that account's limit resets (`count` waiting items it would take, `estimate_usd`, `unpriced`; the answer is\nPOST /api/ai/borrow); `offline` is work that has waited for the network longer than\nthe configured time (`count` waiting, `waiting_since`), which runs again by itself once the network is back;\n`catch_up_go` is the learning runs for the catch-up list held together for one go (`count`, `estimate_usd`,\n`unpriced`; the go is POST /api/knowledge/catch-up/go); `intake_go` is a newly added source (`source`, `subject` its\nlabel) whose first read is held for one go (`count` items, `estimate_usd` and `unpriced` for the total, `days` how\nfar back its mail was read, none for a source with no mail; the go is POST /api/watch/{source}/intake/go);\n`older_read` is a read of a source's older mail (`source`, `subject` its label) that stopped partway and ran out of\ntries (`count` items taken in so far, `problem_kind` why it stopped, `waiting_since` when); the line's button\ncarries it on from where it stopped, POST /api/watch/{source}/older-read/continue;\n`no_effect` is the person's answer or correction to a question that was handled twice and changed nothing\n(`subject` the question's title, `question` its id, `text` the person's own words, cut short; the line opens the\nquestion to answer again, and Leave it is POST /api/requests/{request}/dismiss);\n`sent_folder` is a connected mailbox that reads no sent folder, so promises the person makes in their own mail\ncan't be found (`source` its first source's id, `subject` the mailbox's name; it opens where the source's folders\nare chosen, and Dismiss is POST /api/watch/{source}/sent-folder/dismiss, which ends it for good);\n`folder_rename` offers once to rename a folder made under the product's earlier name (`state` backups or\nworkspace, `subject` the folder as it is named now, `text` as it would be named; Rename is POST\n/api/folder-offers/{state}/rename and Keep POST /api/folder-offers/{state}/keep; nothing moves without the\nperson's yes, and the workspace folder is renamed the next time the app starts);\n`update` offers a newer version of the app (`subject` its version, `names` up to five lines of what changed, `at`\nits date, `text` the page of everything that changed, none when there is none); Later is POST\n/api/update/{subject}/later with Undo at /api/update/{subject}/later/undo, and Update and restart is POST\n/api/update/{subject}/install (`state` manual when this copy isn't the installed app: the line then has no\ninstall, only the page); `updated` says the app was updated (`subject` its version, `names` what changed, `text`\nthe page of everything that changed, `at` when), shown once: Got it is POST /api/update/updated/seen;\n`restore` is a restore of a backup copy over the workspace (`state` pending, restored or not_restored, `at` the\nmoment the workspace goes back to or went back to, `text` the folder holding what was there before, or why the swap\ndidn't happen); Restart now is POST /api/restart, Cancel is POST /api/backups/restore/cancel, Put back what was\nthere before is POST /api/restore/put-back and Dismiss is POST /api/restore/dismiss;\n`intake_review` is what the first read of a newly added source found (`source`, `subject`, `count` items with\nsomething to look over, `outcome` their results counted, `items` what needs a look), one line in place of a line\nfor each; the list opens on Today and Dismiss lets it go (POST /api/changesets/dismiss); `batches` is\nthe batches left unopened for `ui.today.fold_batches_after_days`, folded into one line (`count` of them, each in\n`parts`, oldest first); `sends` is the lines of messages to send, one for each person, folded into one when\n`ui.today.fold_sends_from` or more people have some (`count` the items in all, each person's line in `parts`,\n`ready_since` the oldest day any became ready; it opens Follow-ups, To send); `credential` is a key or sign-in that\nstops working on\n`due` or already has (`credential_kind`, `credential_name`, `waiting_days` left, below zero once past, and\n`places`, everywhere the same credential is used); `switch_failed` is a switch of the `tier`'s account or model\nwhose check found problems or couldn't finish (the new `account`, the earlier one in `text`, `count` and `names`\nof what didn't come out right, `check_failed` when it couldn't finish; Switch back is POST\n/api/ai/switch/{tier}/back and Keep it POST /api/ai/switch/{tier}/keep); `account_move` is a saved account\n(`account`, its service's name in `subject`) that uses the generic connection to a service that has its own (the\nread-back is GET /api/ai/accounts/{account}/move, Move is POST to it and Not now POST .../move/not-now);\n`model_watch` is news about an account's models (`account`, the tiers in `names`): with `state` newer, a newer model\nof each tier's own family exists (`candidates`, by tier), `usd_per_day` what it would change in cost per day at\nthe current use (none when a price isn't known), `reason` why it isn't moved to on its own (asks, costs_more,\nprice_unknown, check_failed with `count` cases and `check_failed` when the check couldn't finish, or check_cost\nwith the check's `estimate_usd`); Switch is the settings' own switch with its check and Not now is POST\n/api/ai/model-watch/{account}/{state}/not-now; with `state` price, a tier's current model went up in price by\n`usd_per_day`; `cost_gap` is an account (`account`) whose provider charged well above the app's own figure on\n`count` settled days (`provider_usd` against `app_usd` over them; Open shows the comparison in Settings, Not now is\nPOST /api/ai/costs/{account}/not-now); `cost_read_failed` is an account whose report of what its provider charged\nfailed three reads in a row (`account`, `state` the kind of failure: auth, no_key, quota, rate_limited,\nprovider_down, timeout, offline, invalid_output or other); `model_moved` is a tier (`tier`) moved on its own to a\nnewer model of its family after a check passed (the new `account`, the earlier one in `text`, `usd_per_day` the\nchange in cost; Switch back and Keep are the switch routes above); `identity` is a command-line agent\naccount (`account`) whose sign-in changed (`state` changed: the sign-in found now in `text`, the recorded one in\n`subject`; Keep is POST /api/ai/accounts/{account}/identity/keep, Sign in again opens the account) or isn't set\nfor the level of the work waiting on it (`state` level: `text` the sign-in, none when unknown, `names` the levels\nof the waiting work, `count` the requests); `work_access` is an account (`account`) the person answered \"Not now\"\nabout reading their work mail and notes (Allow is POST /api/ai/accounts/{account}/allow-work, with Undo, and the\nline goes once the account may see the internal level); `no_account` is work with no AI account\nat all (`count` kinds of work, their tiers in `names`, the first in `tier`); `pack_tier` is a tier an add-on\ndeclared for its own work (`tier` its id, `subject` its label, `count` its kinds of work) that the person hasn't\nmapped to an account, so that work runs on the core tier named in `text` until they do (GET /api/ai/pack-tiers\nlists it for mapping); `slow_work` is background work that now runs in the app itself, more slowly, because the\nprograms it builds the assistant's packets in stopped working (`text` says why in plain words, `since` when); it\ngoes after a restart or when the settings change; `failing_step` is parts of the background work that keep failing\nwhile the rest goes on (`names` the parts: backup, reading, synced_folder, export, notices, requests or other;\n`count` how many, `waiting_since` when the first began to), which clears once they work, once a report went, or by\nNot now (POST /api/report/failing/seen); `addon_off` is an add-on the app turned off while it runs, or\nthe parts of a running one it turned off (`subject` its name, `text` why; Start again is POST\n/api/packs/{name}/start-again); `addon_update` is a newer version of an add-on that is on, one line for each\nrelease file (`subject` the add-on whose install takes the file, `names` every one it updates, `text` the version\nhere, `version` the one offered; Update is POST /api/packs/{subject}/install and Not now is POST\n/api/packs/{subject}/update/later, with Undo at .../later/undo); `extractor` is a kind of file that\nisn't being read (`file_kind`, and `text` says why), which clears once a file of that kind reads well, or one file\nthat couldn't be read for a cause of its own (`subject` its name, `file` the copy kept, `text` why), or, with no\nname, how many more there are (`count`), which goes when it is put away (POST /api/files/unread/put-away with\n`unread`);\n`source_unread` is a watched source that has failed for longer than its usual gap (`source` its id, `subject` its\nlabel, `problem_kind` the kind of failure, `text` what went wrong and what to do, `waiting_since` when it was last\nread, or first tried when it never was), which clears once it is read again; `promise` is one open action that\nneeds a look: the person's own past its date, or one someone else owes with its date near or past, or with none and\nnothing heard for a while (its id in `actions`, its words in `text` and `subject`, its day in `due`, none when it is\nundated, `waiting_days` past that day, below zero while it is ahead, or days with nothing heard when undated, and\n`person`, the one to chase, none when it is the person's own; its choices are the action's own routes and GET\n/api/promises/{id} says why it exists); `reminder` is an open action whose reminder has reached the person (its id\nin `actions`, its words in `text` and `subject`, `at` the moment it was set for, `late` when it came due while the\napp or the computer was not running, and `snoozes` the choices that still have a time, each with the moment it\nmoves the reminder to; a snooze is POST /api/reminders/{id}); `reminder_digest` is the reminders that waited, shown\ntogether: those that fell in quiet hours (`late` false) or, when the person chose one summary, those missed while\nthe computer slept (`late` true), each in `reminders`; `reply` is a reply the person owes, one open action (its id\nin `actions`, its words in `text`, the message's `subject`, who it is to in `person` or, for nobody known, `sender`\nas written, and the drafted `reply` with `reply_reviewed`; Copy reply and Edit are POST /api/actions/{id}/reply, No\nreply needed is POST /api/actions/{id}/drop and Answered another way is POST /api/replies/{id}/answered, each with\nUndo); `work_draft` is what the assistant wrote for one to-do and waits to be used or dropped (`draft` its version,\nlooked over with GET /api/text-versions/{id}/review); `sent_check` asks whether a message the person copied went\nout (`sent_copy` its copy's id, `person` who it\nwas for, `questions` and `actions` what it covered; the answers are POST /api/copies/{id}/settle with `how`,\neach undone by POST /api/copies/{id}/unsettle; it is there only while a sent folder is being read and no sent\nmessage has matched the copy); `since_yesterday` is what the assistant or a rule did that the person hasn't looked\nover, one line for all of it (`count` entries, counted by act in `outcome`; Look over opens GET\n/api/since-yesterday, and opening it is POST /api/since-yesterday/seen);\n`away` is one row for the lines that waited for the person's working hours (or\nfor quiet hours to end) and arrived together with them (`count` of them, `since` the moment the hours began\nand `at` when the first of them came in; Look over opens Came in with what arrived between the two; it goes\nwith the day);\n`escalate` suggests asking someone else about one thing (`text` its words, in `questions` or `actions` its id,\n`person` who hasn't answered, `count` the follow-ups it has had, `waiting_days` the days since the last word; Pick\nwho is POST /api/questions/{id}/reroute for a question and POST /api/records/edit on the action's owners for an\naction, each with Undo; nothing is ever sent); `capacity` says the to-dos due today need more time than the calendar\nleaves (`minutes` free, `needed_minutes` needed, `count` to-dos proposed to move with their ids in `actions`, and in\n`due` the day to offer; the proposal is GET /api/capacity and each move is the person's own date change, with Undo);\n`clash` is two meetings that overlap or leave too little time to get from one place to the next (`state` overlap or\ntravel, `minutes`, `text` and `other` the two titles, `due` the day and `at` the later one's start,\n`entry` the entry to open); `tie` is a calendar entry proposed for an open to-do whose words and the entry's\ntitle contain one another on its day (the to-do's id in `actions` and its words in `text`, the entry in `entry`\nand its title in `other`, `due` the day; Tie it is POST /api/actions/{id}/tie and Not this is\nPOST /api/actions/{id}/not-this, both with Undo); `attention` is the question of whether to quiet a kind of\nsuggestion the person keeps putting off (the kind in `text`, how many times in `count`, `state` quiet or stopped;\nQuiet them is POST /api/attention/{kind}/quiet or /stop, Keep showing is POST /api/attention/{kind}/keep, both\nwith Undo); `stale` is the person's own open to-dos nobody has touched for\n`ui.today.stale_after_days` (`count` of them, their ids in `actions`, `waiting_days` the oldest's days untouched;\nLook over opens GET /api/open-items narrowed to them); `pattern` is\nsomething the person keeps putting off (`state` moved, redated or replies; `count` how many times or how many\nreplies, `text` the first to-do's words, `person` who the replies are owed to, the to-dos' ids in `actions`) with\nits `choices`; a `stale` line also carries `choices`; `unfiled` is\nwhat the assistant filed under no project (`count` items, never zero: with none there is no line; they are listed\nby GET /api/unfiled; `state` which_side when a business is set, so the line is the one question of which side\nthey belong to, the business's name in `subject`); `nudge` is the one follow-up line for a person the person is\nwaiting on (`person`, `count` their items, `overdue` how many are past their date with the oldest in `due`,\n`waiting_days` the longest wait; it opens the one message to them, GET /api/followups); `backup` is no backup\nthat works, or one place that is behind (`state`: unset, never, failed, overdue, smaller or settings, whose copy\nholds settings that can't be used, with why in `text`; `age_hours` since the\nlast copy that worked there, and with more than one place its name in `subject`; Back up now is POST /api/backup);\n`invitation` is a calendar entry that came as an invitation, has not been answered and starts within\n`steward.meetings.invitation_days_ahead` days (`event`, its title in `text`, who invited in `subject`, `at` when it\nstarts; it opens the entry's page, where Accept, Maybe, Decline and Propose a time draft the answer for the\nperson's yes, and it goes once the person has answered); `meeting_prep` is a calendar entry with other people on it\nthat starts soon (`event`, its title in `text`, `at`\nwhen it starts, `names` the known people coming, `count` how many others are on it and `open_items` how many things\nare open with them; it opens GET /api/meetings/{id}/prep and goes when the entry starts); `meeting_capture` is an\nentry with other people on it that has ended with nothing written down (`event`, `text`, `at` when it ended; it\ngoes when the person writes down what happened or says there is nothing to note, POST /api/meetings/{id}/capture);\n`quiet_promise` is an open promise with no news for `steward.people.quiet_promise_days` (its id in `actions`, its\nwords in `text`, `person` to follow up with, `state` to when the person promised it to them and from when they\npromised it to the person, `due` and `waiting_days` with no news; GET /api/people/{id}/memory says what else is\nopen with them); `whose` asks who something is from, or which side they are on, for `count` items made with their\nplace left open (their words in `names`, the first in `text`; `state` new, who, side, sender or item, `subject` the\nsender as the message names them, `sender_address`, `person` once they are known; it opens GET /api/whose and is\nanswered with POST /api/whose/answer, with Undo); `same_person` asks whether two are one person: `person` with the\nname in `subject` is the entry that would stay, `other` the second entry's name or the name a sender writes under\n(with `sender_address`), `state` why it is asked (name, address, fits) and `text` what they share (GET\n/api/same-person, answered with POST /api/same-person/answer, with Undo); `terms` is the questions the\nassistant asked about unknown words,\nas one line (`count` of them, their ids in `questions`; each is answered or dropped with the question routes, and a\ndropped one is never asked again); `project_ending` is an ending of the project named in `subject` that was read\nfrom an input and waits for the person, with the open items it would drop (`count`, their ids in `actions` and\n`questions`); the changeset is in `changeset` and the held op in `op`; GET\n/api/changesets/{id}/ops/{index}/project-ending lists the items to keep and what the add-ons leave open, and POST to\nit keeps the ticked items and ends the project with the rest.",
         "properties": {
           "account": {
             "anyOf": [
@@ -35372,6 +36105,7 @@
               "failing_step",
               "ended",
               "addon_off",
+              "addon_update",
               "forget_unfinished",
               "source_unread",
               "review",
@@ -35436,11 +36170,19 @@
             "description": "For a line about one item: who made it, read from the change that made it and the item itself, for the inspector to say (never put in anything copied, shared or sent). None for a line about several things and for an item no maker is known for."
           },
           "mail": {
-            "description": "For an area line: the subjects of the messages waiting with the offer until it is answered, newest first.",
+            "description": "For an area line: the subjects of the messages waiting with the offer until it is answered, newest first, one for the messages of one case, order or saved search.",
             "items": {
               "type": "string"
             },
             "title": "Mail",
+            "type": "array"
+          },
+          "mail_told": {
+            "description": "For an area line: of how many messages each of `mail` is one row, in order.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Mail Told",
             "type": "array"
           },
           "minutes": {
@@ -35480,11 +36222,19 @@
             "title": "Moved"
           },
           "names": {
-            "description": "For a switch_failed line: what the check found didn't come out right, by name, the first few. For a side_needed line and a person_side line: the names of the sides in `choices`, in the same order. For a sent_folder line that covers several mailboxes: their names.",
+            "description": "For a switch_failed line: what the check found didn't come out right, by name, the first few. For a side_needed line and a person_side line: the names of the sides in `choices`, in the same order. For a sent_folder line that covers several mailboxes: their names. For an addon_update line: the add-ons the file updates, as its catalog names them.",
             "items": {
               "type": "string"
             },
             "title": "Names",
+            "type": "array"
+          },
+          "names_told": {
+            "description": "For an area line: of how many items each of `names` is one row, in order.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Names Told",
             "type": "array"
           },
           "needed_by": {
@@ -35948,6 +36698,14 @@
             "description": "For a reply line: the reply the assistant drafted, none when no recorded fact holds the answer.",
             "title": "Reply"
           },
+          "reply_actions": {
+            "description": "For the question of who something is from: the to-dos among what waits on it that are replies owed, whose drafts can be read before it is answered (GET /api/actions/{id}/reply).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Reply Actions",
+            "type": "array"
+          },
           "reply_address": {
             "anyOf": [
               {
@@ -35972,6 +36730,14 @@
             "description": "For a reply line: what the message asks, in the assistant's own recorded words; none when it recorded none (the screen then shows `reply_message`, marked as from outside).",
             "title": "Reply Asks"
           },
+          "reply_from": {
+            "description": "For a reply line: the facts the draft's answer comes from, for the person alone; never part of the reply.",
+            "items": {
+              "$ref": "#/components/schemas/ReplyFactView"
+            },
+            "title": "Reply From",
+            "type": "array"
+          },
           "reply_leaves_out": {
             "description": "For a reply line: who on the message a reply to everyone can't reach, as their address can't be read, each as the message wrote them.",
             "items": {
@@ -35991,6 +36757,18 @@
             ],
             "description": "For a reply line: the first lines of the message's own new text, outside words, shown beside the reply box; none when the message can't be read.",
             "title": "Reply Message"
+          },
+          "reply_needs": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a reply line with no draft: what the person has to add, in a few words that finish \"You'll need to add ...\"; none when the assistant said nothing of it.",
+            "title": "Reply Needs"
           },
           "reply_reviewed": {
             "anyOf": [
@@ -36207,7 +36985,7 @@
             "title": "Since"
           },
           "snooze_days": {
-            "description": "For a quiet_promise line: the days it can be snoozed for, each with the day it comes back (POST /api/quiet-promises/{id}/snooze, taken back by POST /api/suggestions/not-now/{signal}/undo).",
+            "description": "For a quiet_promise line: the days it can be snoozed for, each with the day it comes back (POST /api/quiet-promises/{id}/snooze, taken back by POST /api/suggestions/not-now/{signal}/undo). For a date_reminder line: the days Remind me later offers (POST /api/suggestions/not-now with `until`).",
             "items": {
               "$ref": "#/components/schemas/SnoozeDayView"
             },
@@ -36514,6 +37292,18 @@
             "description": "For a model_watch or model_moved line: what the change costs per day at the current use, in US dollars (below zero: less); none when a price isn't known.",
             "title": "Usd Per Day"
           },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For an addon_update line: the version offered.",
+            "title": "Version"
+          },
           "views": {
             "description": "The ids of the views its project is in (design 6.32); empty when its project is in none. A view only changes what a screen shows.",
             "items": {
@@ -36557,6 +37347,20 @@
             ],
             "description": "When the oldest request waiting for the network began waiting (offline), on the person's own clock (their time zone).",
             "title": "Waiting Since"
+          },
+          "ways": {
+            "description": "How the person can put the line away, beyond the buttons of its own kind. leave_name: leave the name it asks about as it is written (POST /api/questions/{id}/answer with `leave`). later: it goes and comes back by itself (POST /api/suggestions/not-now). done and not_needed: a dated fact that is dealt with, or that the person doesn't need (POST /api/date-reminders/put-away). Each has Undo.",
+            "items": {
+              "enum": [
+                "leave_name",
+                "done",
+                "later",
+                "not_needed"
+              ],
+              "type": "string"
+            },
+            "title": "Ways",
+            "type": "array"
           },
           "what": {
             "anyOf": [
@@ -37299,6 +38103,14 @@
       "ReadingStandingView": {
         "description": "Every source's reading phase in one (design 6.32): the header, Today, setup and the account card all tell this\nfrom the one acquisition snapshot.",
         "properties": {
+          "behind": {
+            "description": "Labels of sources that are not up to date for the day and not only being worked on, by the judgment the Morning brief names its gaps with.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Behind",
+            "type": "array"
+          },
           "held": {
             "description": "The sources that are held.",
             "items": {
@@ -38443,6 +39255,42 @@
         "title": "Reply",
         "type": "object"
       },
+      "ReplyFactView": {
+        "description": "A fact the answer in a drafted reply comes from: its id, which the screen opens, and its words.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ],
+        "title": "ReplyFactView",
+        "type": "object"
+      },
+      "ReplyOwedView": {
+        "description": "The reply a to-do owes, for its own page: the same line Today shows, or none when it owes none now (it is no\nreply, it is closed, or it is on hold).",
+        "properties": {
+          "line": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QueueLineView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "ReplyOwedView",
+        "type": "object"
+      },
       "ReportFacts": {
         "description": "GET /api/report/facts: what goes to the makers besides the person's words and the problem lines. `kind` says what\nis being written; the details, the answer and the slow screens are read for a problem only, and empty otherwise.",
         "properties": {
@@ -39553,6 +40401,49 @@
         "title": "RuntimeConfig",
         "type": "object"
       },
+      "SaidRecordView": {
+        "description": "A record a sentence of the assistant's names, for its link: `words` stand in the sentence as they are.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "instead": {
+            "description": "What to say in place of `words` while the screen doesn't show that side.",
+            "title": "Instead",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "side": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The side the record is on; empty when it is on none.",
+            "title": "Side"
+          },
+          "words": {
+            "description": "The record's title as it stands in the sentence, in its quotes.",
+            "title": "Words",
+            "type": "string"
+          }
+        },
+        "required": [
+          "words",
+          "kind",
+          "id",
+          "instead"
+        ],
+        "title": "SaidRecordView",
+        "type": "object"
+      },
       "SamePersonAnswer": {
         "description": "`same` yes makes one entry, or puts the sender's address on the entry there is; no is never asked again.\n`keep` is the entry that stays when it isn't the one offered.",
         "properties": {
@@ -40586,7 +41477,7 @@
             "type": "string"
           },
           "outside": {
-            "description": "It is outside content, so work made from it is treated as untrusted.",
+            "description": "Its words came from outside: not the person's own, and not words they pasted.",
             "title": "Outside",
             "type": "boolean"
           },
@@ -44753,6 +45644,17 @@
             "title": "Received At",
             "type": "string"
           },
+          "sent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemTitle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For mail the person sent: its title, naming who it went to."
+          },
           "side": {
             "anyOf": [
               {
@@ -44803,6 +45705,25 @@
               }
             ],
             "title": "Url"
+          },
+          "words": {
+            "anyOf": [
+              {
+                "description": "own: the person's own, typed or in mail proven to be theirs. own_quoting: their mail, with somebody else's message quoted below, which alone is from outside. pasted: words the person pasted in.",
+                "enum": [
+                  "own",
+                  "own_quoting",
+                  "pasted",
+                  "outside"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whose words it holds, for the mark beside its title.",
+            "title": "Words"
           }
         },
         "required": [
@@ -44840,7 +45761,7 @@
         "type": "object"
       },
       "SpendStatus": {
-        "description": "What the assistant's work has cost today and this month (UTC), against the configured limits.",
+        "description": "What the assistant's work has cost in the person's today and this month, against the configured limits.",
         "properties": {
           "day_resets_at": {
             "default": "",
@@ -48396,6 +49317,17 @@
           "open": {
             "$ref": "#/components/schemas/WaitingCount",
             "description": "To-dos and questions: what waits on the person themselves."
+          },
+          "people": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitingCount"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "People: who the assistant added and the person has not opened or changed yet."
           }
         },
         "required": [
@@ -49579,6 +50511,22 @@
             ],
             "description": "Removing it would delete a saved password or key from this computer at once, because its kept secrets have no grace period for Undo (`storage.kept_secrets.undo_grace_minutes` is 0). The screen asks first and says so; with False or none it removes at once with Undo.",
             "title": "Removal Deletes Sign In"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sent",
+                  "deleted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a mail source the app started beside a mailbox holds: sent mail, or mail they deleted.",
+            "title": "Role"
           },
           "secrets": {
             "description": "Where each secret setting it has set is read from.",
@@ -51289,6 +52237,44 @@
       }
     },
     "/api/actions/{action_id}/reply": {
+      "get": {
+        "description": "The reply a to-do owes and its draft, as Today shows it, for the to-do's own page: also while Today keeps the\nline back, and before it is known who asked.",
+        "operationId": "reply_owed_api_actions__action_id__reply_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action_id",
+            "required": true,
+            "schema": {
+              "title": "Action Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplyOwedView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reply Owed"
+      },
       "post": {
         "description": "Approve the reply the assistant drafted for an action as it is, or replace it with the person's own words;\neither marks it reviewed, with Undo. Rewording a draft records a draft_edited correction naming the change and\nrun that made the action, with the text as the person used it.",
         "operationId": "review_reply_api_actions__action_id__reply_post",
@@ -56705,6 +57691,45 @@
         "summary": "Restore"
       }
     },
+    "/api/date-reminders/put-away": {
+      "post": {
+        "description": "A renewal, expiry, warranty end, bill or deadline on Today that is done, or that the person doesn't need:\nits line goes at once and nothing tells of it again; the fact stays on record. Undo is\nPOST /api/suggestions/not-now/{signal}/undo.",
+        "operationId": "put_away_api_date_reminders_put_away_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DateReminderIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotNowDone"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Away"
+      }
+    },
     "/api/delivery-carriers": {
       "get": {
         "description": "The carriers a delivery can be given: the shipped ones, an add-on's and the workspace's own.",
@@ -57679,7 +58704,7 @@
     },
     "/api/feedback/problems": {
       "get": {
-        "description": "The failures of the last `ui.feedback_problem_days` days, newest first and at most `ui.feedback_problem_max`:\nfailed AI calls, account checks and source reads, and errors in the app. Each has when, what was being done,\nthe account's service, adapter and program version, the request's settings, the status and the error kind;\nnever the service's own words. A failure that happened again is one line with how many times and when first and\nlast. Secrets, addresses, paths and the names of the workspace's own people, projects and files are masked;\nnothing the person wrote or read is in it. The app sends nothing: the person sends it.",
+        "description": "The failures of the last `ui.feedback_problem_days` days, newest first and at most `ui.feedback_problem_max`:\nfailed AI calls, account checks and source reads, and errors in the app. Each has when, what was being done,\nthe account's service, adapter and program version, the request's settings, the status and the error kind;\nnever the service's own words. A failure that happened again is one line with how many times and when first and\nlast. Secrets, addresses, paths and the names of the workspace's own people, projects and files are masked;\nnothing the person wrote or read is in it. With them, for each kind of work, how often answers were sent back\nin the same days and by which checks. The app sends nothing: the person sends it.",
         "operationId": "feedback_problems_api_feedback_problems_get",
         "responses": {
           "200": {
@@ -61062,6 +62087,56 @@
         "summary": "Reuse"
       }
     },
+    "/api/knowledge/{entry_id}/right": {
+      "post": {
+        "description": "What is right instead, after \"That's wrong\": the person's words are kept as theirs in the entry's place, for\nthe sender, project or side they name, else for the entry's own. Words that would give power come back with why\nand where they would apply, and are used once sent again with `confirmed`. Undoing \"That's wrong\" takes them\nback too.",
+        "operationId": "right_api_knowledge__entry_id__right_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "title": "Entry Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeRight"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeRightAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Right"
+      }
+    },
     "/api/knowledge/{entry_id}/take-back-guesses": {
       "post": {
         "description": "Take back every guess the entry made at once: each open to-do it marked gets the owners it would have had\nand loses the mark, as one change with one Undo. It teaches nothing new.",
@@ -62847,6 +63922,86 @@
         "summary": "Uninstall"
       }
     },
+    "/api/packs/{pack_id}/update/later": {
+      "post": {
+        "description": "Leave the newer version of an add-on for now: Today offers it again when a newer one comes. Undo is POST\n/packs/{pack_id}/update/later/undo.",
+        "operationId": "put_off_api_packs__pack_id__update_later_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Off"
+      }
+    },
+    "/api/packs/{pack_id}/update/later/undo": {
+      "post": {
+        "description": "Take Not now back: the update is on Today again.",
+        "operationId": "put_off_undo_api_packs__pack_id__update_later_undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Off Undo"
+      }
+    },
     "/api/panels": {
       "get": {
         "description": "The screens running plugins add; with a project, only those its add-on lists on that project.",
@@ -63551,6 +64706,86 @@
           }
         },
         "summary": "Restore Person"
+      }
+    },
+    "/api/people/{pid}/seen": {
+      "post": {
+        "description": "The person opened this entry: when the assistant added it, it is no longer new.",
+        "operationId": "person_seen_api_people__pid__seen_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "title": "Pid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Person Seen"
+      }
+    },
+    "/api/people/{pid}/take-back": {
+      "post": {
+        "description": "Undo for one person the assistant added by itself: they go, and are never added again. The change it returns\ncan be undone, which brings them back.",
+        "operationId": "take_back_person_api_people__pid__take_back_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pid",
+            "required": true,
+            "schema": {
+              "title": "Pid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonSaved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Take Back Person"
       }
     },
     "/api/plugin-actions": {
@@ -69871,7 +71106,7 @@
     },
     "/api/suggestions/not-now": {
       "post": {
-        "description": "Put a suggestion line off until something about it changes, or a question off Today for the days in\n`steward.attention.question_again_days`. It records a signal and changes nothing else.",
+        "description": "Put a suggestion line off until something about it changes, or a line that waits off Today until it comes\nback by itself (`engine.line_ways`). It records a signal and changes nothing else.",
         "operationId": "not_now_api_suggestions_not_now_post",
         "requestBody": {
           "content": {
@@ -70726,6 +71961,18 @@
               "description": "Only the mailboxes that serve this side (its id, or `unassigned`), or that serve none.",
               "title": "Side"
             }
+          },
+          {
+            "description": "The messages that are only counted (`quiet`), every one, instead of those listed.",
+            "in": "query",
+            "name": "quiet",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "The messages that are only counted (`quiet`), every one, instead of those listed.",
+              "title": "Quiet",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -70789,6 +72036,25 @@
           }
         },
         "summary": "Today Held"
+      }
+    },
+    "/api/today/held/show": {
+      "post": {
+        "description": "Show on Today, now, what waits for the person's working hours. What comes in later still waits. Nothing is\nsent or changed by it.",
+        "operationId": "today_held_show_api_today_held_show_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldWork"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Today Held Show"
       }
     },
     "/api/today/learning": {
@@ -71686,7 +72952,7 @@
     },
     "/api/waiting": {
       "get": {
-        "description": "How many things wait on each screen that lists them: What changed (finished work not shown yet),\nFollow-ups (ready to send), To-dos and questions (waiting on the person) and Handled for you (handled since the\nperson last opened it). Each carries a count for every side, which includes what is on no side.",
+        "description": "How many things wait on each screen that lists them: What changed (finished work not shown yet),\nFollow-ups (ready to send), To-dos and questions (waiting on the person), Handled for you (handled since the\nperson last opened it) and People (added by the assistant, not looked at yet). Each carries a count for every\nside, which includes what is on no side.",
         "operationId": "counts_api_waiting_get",
         "responses": {
           "200": {

@@ -1,6 +1,7 @@
 // Tables beside the detail pane (design 7.13, 7.14; findings 3.3 and C49): a row opens the pane without a button of its own;
 // with the pane beside the table only the priority columns stay, the rest behind the column picker; when even those do
 // not fit, the pane overlays the table; no break inside a word; the organizations are a table.
+import { PANE_QUERY } from "../lib/widths";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -16,7 +17,7 @@ const firstOrg = org("ORG-1", "Org one", 2);
 
 /** The window is wide: the split is `width` pixels, and the media query for a pane beside the list matches. */
 function wide(width: number) {
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: /min-width:\s*1024px/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PANE_QUERY, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
     return this.hasAttribute("data-split") ? width : 0;
   });
@@ -122,7 +123,7 @@ test("beside the pane only the priority columns stay, and the column picker brin
 
 test("when even the priority columns don't fit beside the pane, the pane overlays the table and every column stays", async () => {
   const user = userEvent.setup();
-  wide(900);
+  wide(800);
   projectsApi();
   renderApp(<Projects />);
   const tr = await rowOf("Harbor");

@@ -254,6 +254,9 @@ const reviewR4 = { port: 8728 + offset };
 // The bug hunt's worst-case workspace (five sides, 50+ to-dos, a week of clashes, reviews held under several sides, three accounts):
 // the fixes of hunt H1 are proved on it, in order, because they close, undo and add.
 const worstCase = { port: 8726 + offset };
+// The walk of the main screens in the engine of the Mac app's window: the worst case, with paused to-dos, a side's projects and a week
+// of deliveries.
+const macScreens = { port: 8844 + offset };
 
 // The browser tests ask the fake services for what they were asked; they read where from here.
 process.env.JOURNEY_FAKE_PORT = String(journeys.fakePort);
@@ -518,6 +521,13 @@ export const allProjects = [
     use: { baseURL: `http://127.0.0.1:${worstCase.port}/` },
     dependencies: ["worst-case"],
   },
+  // The walk of every main screen and the layouts it guards, in the engine of the Mac app's window and in Chromium. WebKit takes no
+  // clipboard permission and no Chromium flag; Chromium shows its scroll bars, which a test run hides otherwise. The walk itself runs
+  // first, on the workspace as it was seeded.
+  { name: "mac-walk", testMatch: /mac-walk\.spec\.ts/, use: { ...devices["Desktop Safari"], baseURL: `http://127.0.0.1:${macScreens.port}/`, permissions: [], launchOptions: {} } },
+  { name: "mac-walk-chromium", testMatch: /mac-walk\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${macScreens.port}/`, launchOptions: { executablePath, ignoreDefaultArgs: ["--hide-scrollbars"] } } },
+  { name: "mac-screens", testMatch: /mac-screens-.*\.spec\.ts/, use: { ...devices["Desktop Safari"], baseURL: `http://127.0.0.1:${macScreens.port}/`, permissions: [], launchOptions: {} } },
+  { name: "mac-screens-chromium", testMatch: /mac-screens-.*\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${macScreens.port}/`, launchOptions: { executablePath, ignoreDefaultArgs: ["--hide-scrollbars"] } } },
   {
     name: "journeys-first-evening",
     testMatch: /journeys-first-evening\.spec\.ts/,
@@ -877,6 +887,14 @@ export const allServers = [
       cwd: "..",
       // Ready when the seed's own background work (the stand-in sign-ins and what is read from them) is over.
       url: `http://127.0.0.1:${worstCase.port}/__e2e/worst-case-ready`,
+      reuseExistingServer: false,
+      timeout: 90_000,
+    }),
+    on(macScreens.port, {
+      command: `uv run python -m tests.e2e_server --port ${macScreens.port} --base-path / --worst-case --mac-screens --clock-at ${daytimeAt}`,
+      cwd: "..",
+      // Ready when the seed's own background work (the stand-in sign-ins and what is read from them) is over.
+      url: `http://127.0.0.1:${macScreens.port}/__e2e/worst-case-ready`,
       reuseExistingServer: false,
       timeout: 90_000,
     }),

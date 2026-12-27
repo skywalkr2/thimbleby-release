@@ -298,12 +298,12 @@ test("a pack with no page, or one that isn't a web address, offers no link", asy
   expect(document.querySelector("a[href^='javascript']")).toBeNull();
 });
 
-test("an installed pack that is off says how to turn it on, and a newer version shows as a line with the way to get it in the menu", async () => {
+test("an installed pack that is off says how to turn it on, and a newer version shows on its row with the way to get it as the main button", async () => {
   const { user } = open(
     view({
       available: [
         pack("off", { installed_version: "1.0.0", enabled: false }),
-        pack("old", { installed_version: "0.9.0", enabled: true, version: "1.0.0", install: "upgrade old" }),
+        pack("old", { installed_version: "0.9.0", enabled: true, version: "1.0.0", update_ready: true, install: "upgrade old" }),
         pack("current", { installed_version: "1.0.0", enabled: true }),
       ],
     }),
@@ -317,8 +317,7 @@ test("an installed pack that is off says how to turn it on, and a newer version 
   const old = await row("Name of old");
   expect(old).toHaveTextContent("Update available: 0.9.0 → 1.0.0");
   expect(within(old).queryByRole("button", { name: "How to get Name of old" })).toBeNull();
-  await user.click(within(old).getByRole("button", { name: "More actions for Name of old" }));
-  await user.click(await screen.findByRole("menuitem", { name: "How to get the update" }));
+  await user.click(within(old).getByRole("button", { name: "How to get the update of Name of old" }));
   expect(await screen.findByText("upgrade old")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Close" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -1503,4 +1502,69 @@ test("an add-on that is on but that the app stopped says Stopped with why, offer
   expect(await screen.findByText("Beta is running again.")).toBeInTheDocument();
   await calls.user.click(within(await row("Name of listed")).getByRole("button", { name: "Start Name of listed again" }));
   expect(await screen.findByText("Name of listed starts again after a restart.")).toBeInTheDocument();
+});
+
+// The update of an add-on is one press on its row, and the row says where it stands until the new version runs.
+const updatable = (id: string, extra: Partial<Pack> = {}) => pack(id, { installable: true, installed_version: "1.0.0", version: "1.1.0", update_ready: true, enabled: true, ...extra });
+const running = (name: string, version: string): Packs["installed"][number] => ({ ...installedRows(true)[0], name, version, state: "enabled", enabled: true, reason: null });
+const shown = (el: HTMLElement) => {
+  const copy = el.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll("details").forEach((d) => d.remove());
+  return copy.textContent ?? "";
+};
+
+test("an update is the row's main button, with the version here and the one offered in sight, and the row follows it until the new version runs (S-2821)", async () => {
+  let version = "1.0.0";
+  let answer: () => void = () => {};
+  let instance = "one";
+  fakeApi({
+    "GET packs": () =>
+      version === "1.0.0"
+        ? view({ available: [updatable("mail")], installed: [running("mail", "1.0.0")] })
+        : view({ available: [pack("mail", { installed_version: "1.1.0", version: "1.1.0", enabled: true })], installed: [running("mail", "1.1.0")] }),
+    "GET runtime-config": () => ({ instance }),
+    "POST packs/mail/install": () => new Promise((resolve) => (answer = () => resolve({ name: "mail", version: "1.1.0", needs_restart: false, applying: true, libraries: [] }))),
+  });
+  renderApp(
+    <RestartProvider hellos={0} pollSeconds={0.02}>
+      <Addons />
+    </RestartProvider>,
+  );
+  const user = userEvent.setup();
+  const mail = await row("Name of mail");
+  expect(shown(mail)).toContain("Update available: 1.0.0 → 1.1.0");
+  const update = within(mail).getByRole("button", { name: "Update Name of mail to 1.1.0" });
+  expect(update).toHaveAttribute("data-key", "primary");
+  expect(mail.querySelectorAll('[data-key="primary"]')).toHaveLength(1);
+  await user.click(update);
+  await waitFor(() => expect(shown(mail)).toContain("Updating from 1.0.0 to 1.1.0…"));
+  answer();
+  // Installed, and the app is taking it in: the row still says so, and offers no second Update.
+  await new Promise((done) => window.setTimeout(done, 60));
+  expect(shown(mail)).toContain("Updating from 1.0.0 to 1.1.0…");
+  expect(within(mail).queryByRole("button", { name: "Update Name of mail to 1.1.0" })).toBeNull();
+  version = "1.1.0";
+  instance = "two";
+  expect(await screen.findByText("Name of mail is updated to 1.1.0.")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("listitem", { name: "Name of mail" })).toHaveTextContent("Version 1.1.0"));
+  expect(screen.queryByText(/Updating from/)).toBeNull();
+});
+
+test("add-ons that come in one file have one Update between them (S-2821)", async () => {
+  const { calls, user } = open(
+    view({ available: [updatable("mail", { file: "f1" }), updatable("diary", { file: "f1" })], installed: [running("mail", "1.0.0"), running("diary", "1.0.0")] }),
+    { "POST packs/mail/install": () => ({ name: "duo", version: "1.1.0", needs_restart: true, applying: null, libraries: [] }) },
+  );
+  const update = await screen.findByRole("button", { name: "Update Name of mail and Name of diary to 1.1.0" });
+  expect(screen.getAllByRole("button", { name: /^Update / })).toHaveLength(1);
+  expect(screen.getAllByText("Update available: 1.0.0 → 1.1.0")).toHaveLength(1);
+  await user.click(update);
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST packs/mail/install")).toHaveLength(1));
+  expect(await screen.findByText(/Version 1\.1\.0 of Name of mail and Name of diary is installed\. It runs after a restart\./)).toBeInTheDocument();
+});
+
+test("with everything listed installed and current the screen says so, never that nothing is listed (S-2821)", async () => {
+  open(view({ available: [pack("mail", { installed_version: "1.0.0", enabled: true })], installed: [running("mail", "1.0.0")] }));
+  expect(await screen.findByText("Every add-on listed is installed and up to date.")).toBeInTheDocument();
+  expect(screen.queryByText("No add-ons are listed yet.")).toBeNull();
 });

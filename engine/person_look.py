@@ -29,7 +29,7 @@ from typing import Any
 
 from engine import contact_tally, mail_headers, sides
 from engine import people_suggestions as ps
-from engine.contacts import all_values
+from engine.contacts import all_values, waits_for_a_name
 from engine.names import People, is_full_name
 from engine.proposals import _decisions, _norm
 from engine.storage import WriteContext
@@ -39,6 +39,7 @@ from engine.untrusted import neutralize
 TASK = "knowledge-person"
 _ENGINE = WriteContext(actor="engine", trust="trusted", op="person_look.queue")
 _DONE = WriteContext(actor="engine", trust="trusted", op="person_look.finish")
+_SEEN = WriteContext(actor="pm", trust="trusted", op="person.seen")
 #: The states in which a look is still open: queued, with the assistant, or waiting for the person's go.
 OPEN_STATES = ("queued", "running", "needs_you", "review")
 NOTHING_NEW = "Nothing new to suggest."
@@ -55,10 +56,49 @@ def _one_line(text: str) -> str:
 
 
 def _on_file(store: Any) -> dict[str, str]:
-    """Each address of a person on file (lower case) to that person's id."""
+    """Each address of a person on file (lower case) to that person's id. An entry that waits for a name counts for
+    nobody yet: the look may find the name."""
     return {
-        v.lower(): p.id for p in store.read().list("person") for v in all_values(p.data.get("how_to_reach")) if "@" in v
+        v.lower(): p.id
+        for p in store.read().list("person")
+        if not waits_for_a_name(p.data)
+        for v in all_values(p.data.get("how_to_reach"))
+        if "@" in v
     }
+
+
+def nameless(view: Any, address: str) -> Any | None:
+    """The entry that waits for a name and stands for this address, or None."""
+    return next(
+        (
+            p
+            for p in view.shared_list("person")
+            if waits_for_a_name(p.data) and address.lower() in {v.lower() for v in all_values(p.data["how_to_reach"])}
+        ),
+        None,
+    )
+
+
+def taken_back(view: Any) -> set[str]:
+    """The addresses of the people the assistant added by itself and the person took out again: never added again."""
+    return {
+        v.lower()
+        for p in view.list("person", include_deleted=True)
+        if p.deleted and p.data.get("added_after") is not None
+        for v in all_values(p.data.get("how_to_reach"))
+    }
+
+
+def _can_be_added(view: Any, cfg: Any, contact: contact_tally.Contact) -> bool:
+    """Whether an address may be added as a person: a name stands beside it, and it is a person's, not a business's."""
+    from engine import organizations
+
+    words = {w.strip().lower() for w in cfg.ui.walkthrough.not_people_names if w.strip()}
+    return (
+        contact_tally.shows_a_name(contact.shown, contact.address)
+        and not contact_tally.is_a_business(contact.shown, contact.address, words)
+        and organizations.find(view, contact.shown) is None
+    )
 
 
 def _already_decided(view: Any) -> set[str]:
@@ -113,7 +153,7 @@ def _counts_of(lines: list[str]) -> dict[str, list[int]]:
 
 def _offered_addresses(view: Any) -> set[str]:
     """The addresses a person offer was made for, whatever became of it: waiting, kept, left out or taken back."""
-    return {str(o.data["address"]).lower() for o in view.list("person_offer", include_deleted=True)}
+    return {str(o.data["address"]).lower() for o in view.list("person_offer", include_deleted=True)} | taken_back(view)
 
 
 #: Lines that stand in for the tally and the repeating entries (set by the evaluation harness, which has no mailbox):
@@ -132,9 +172,10 @@ def shown_contacts(store: Any, cfg: Any, own: str | None = None) -> list[tuple[c
     """The tally entries a run is shown with the id of the person on file for each: not kept apart, with at least
     `person_look_min_messages` messages, at most `person_look_entries`. Newcomers come first: those the person writes
     to, then those no look has read, each group the most dealt with first. People on file follow (they are who routing
-    may name), at most `person_look_on_file` of them and never more than half. A newcomer is left out when a glossary
-    entry already names them or the person discarded one, or an earlier look already read their address with the
-    counts it has now (`own` is the look being made now)."""
+    may name), at most `person_look_on_file` of them and never more than half. A newcomer the person writes
+    to is left out while they can't be added (no name is known for the address, or it is a business's: `_can_be_added`),
+    and any newcomer when a glossary entry already names them or the person discarded one, or an earlier look already
+    read their address with the counts it has now (`own` is the look being made now)."""
     settings = cfg.dispatch.knowledge
     on_file = _on_file(store)
     decided = _already_decided(store.read())
@@ -147,7 +188,12 @@ def shown_contacts(store: Any, cfg: Any, own: str | None = None) -> list[tuple[c
             continue
         person = on_file.get(c.address)
         unchanged = (c.address, None) in asked or (c.address, (c.from_them, c.to_them)) in asked
-        if person is None and (_norm(c.name) in decided or c.address in offered or unchanged):
+        if person is None and (
+            _norm(c.name) in decided
+            or c.address in offered
+            or unchanged
+            or (c.wrote_to and not _can_be_added(store.read(), cfg, c))
+        ):
             continue
         found.append((c, person))
     # The tally comes most dealt with first. When more stand than a run is shown, those the person writes to come
@@ -622,14 +668,18 @@ def count(ctx: Any, ops: list[Any]) -> None:
 
 
 def _count(store: Any, cfg: Any) -> Counted:
-    """Someone kept apart, or whom a glossary entry names or the person discarded, shows no messages: a look doesn't add
-    them."""
+    """Someone kept apart, whom a glossary entry names or the person discarded, or who can't be added (no name, or a
+    business) shows no messages: a look doesn't add them."""
     if _stand_in_lines is not None:
         return Counted({a: (f, t) for a, (f, t) in _counts_of(_stand_in_lines[0]).items()}, {})
     decided = _already_decided(store.read())
     contacts = contact_tally.tally(store, cfg)
     return Counted(
-        {c.address: (c.from_them, c.to_them) for c in contacts if c.apart is None and _norm(c.name) not in decided},
+        {
+            c.address: (c.from_them, c.to_them)
+            for c in contacts
+            if c.apart is None and _norm(c.name) not in decided and _can_be_added(store.read(), cfg, c)
+        },
         {c.address: c.sides for c in contacts},
     )
 
@@ -672,7 +722,7 @@ def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
     for person in _sorted_out(ctx, op)[0]:
         address = person.address.strip().lower()
         from_them, to_them = _counted(ctx).messages.get(address, (0, 0))
-        may_be = _who_they_may_be(people, person.name)
+        may_be = _who_they_may_be(tx, people, person.name)
         if to_them < 1 or may_be == people.pm:
             continue
         offer = tx.create(
@@ -699,12 +749,14 @@ def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
     return made
 
 
-def _who_they_may_be(people: Any, name: str) -> str | None:
+def _who_they_may_be(view: Any, people: Any, name: str) -> str | None:
     """The one person on file a name may be of, the likeliest when it fits several, or None."""
     if not people.may_be_on_file(name):
         return None
     found = people.resolve(name)
-    return found.person or next(iter(found.candidates), None)
+    # An entry kept only for an address is nobody by name, so no name is ever taken for it.
+    likely = [p for p in (found.person, *found.candidates) if p is not None]
+    return next((p for p in likely if not waits_for_a_name(view.get("person", p).data)), None)
 
 
 def note_likely(store: Any, cfg: Any) -> int:
@@ -752,6 +804,51 @@ def waiting_offers(store: Any) -> list[Any]:
     """The offers waiting for the person, the ones from the most messages first, then by name."""
     found = waiting_offers_in(store.read())
     return sorted(found, key=lambda o: (-(o.data["from_them"] + o.data["to_them"]), o.data["name"].lower(), o.id))
+
+
+def is_new(person: dict[str, Any]) -> bool:
+    """Whether the assistant added someone by itself and the person has neither opened nor changed the entry since."""
+    return (
+        person.get("added_after") is not None
+        and not person.get("seen_at")
+        and not person.get("unlisted")
+        and not person.get("forgotten_on")
+    )
+
+
+def mark_seen(store: Any, person_id: str, today: date) -> bool:
+    """The person opened or changed an entry the assistant added: it is no longer new. Whether anything changed."""
+    with store.transaction() as tx:
+        found = tx.get("person", person_id)
+        if found is None or not is_new(found.data):
+            return False
+        tx.update("person", person_id, {"seen_at": today}, _SEEN, read_version=found.version)
+    return True
+
+
+def take_back(store: Any, cfg: Any, person_id: str) -> str:
+    """Take back one person the assistant added by itself, for good: the entry goes, or, when something still names
+    them, it stays for that alone and People leaves it out. A signal counts it and teaches nothing: they are never added
+    by themselves again, which is what it teaches. Returns the change's id (Undo brings
+    them back); raises `StoreError` for somebody the assistant didn't add."""
+    from engine.applier import apply_as_person
+    from engine.dispatcher import signal
+    from engine.records import referrers
+    from engine.storage import StoreError
+
+    view = store.read()
+    person = view.get("person", person_id)
+    if person is None or person.data.get("added_after") is None or person.data.get("unlisted"):
+        raise StoreError(sides.word(cfg, "people.not_added_by_me"))
+    record = {"record": {"kind": "person", "id": person_id}, "read_version": person.version}
+    named = referrers(view, "person", person_id)
+    op = {"op": "record.edit", "fields": {"unlisted": True}, **record} if named else {"op": "record.delete", **record}
+    name = person.data["full_name"]
+    changeset = apply_as_person(
+        store, cfg, [op], f"Took {name} out of People", all_or_nothing=True, corrections=False, edit_signals="none"
+    )
+    signal(store, "discarded", [person_id], note=f"Not one of the person's people: {name}")
+    return changeset
 
 
 def added(store: Any) -> int:
@@ -894,7 +991,13 @@ def _add(tx: Any, ctx: Any, offer: Any, chosen: dict[str, Any], w: Any) -> list[
     kind = contact_kind(ctx.cfg, "email")
     if kind and "@" in address:
         data["how_to_reach"] = {kind: [address]}
-    person = tx.create("person", data, w)
+    if not yes:
+        data["added_after"] = offer.data["to_them"]
+    waiting = nameless(tx, address)
+    if waiting is None:
+        person = tx.create("person", data, w)
+    else:
+        person = tx.update("person", waiting.id, {**data, "unlisted": False}, w, read_version=waiting.version)
     tx.update("person_offer", offer.id, {"status": "kept", "person": person.id}, w, read_version=offer.version)
     return [{"kind": "person", "id": person.id}, {"kind": "person_offer", "id": offer.id}]
 
@@ -1095,7 +1198,8 @@ def cost_of_a_week(ws: Any, store: Any, cfg: Any, router: Any, now: datetime | N
         return WeeklyCost("runs", None, None, looks)
     task = packet.task
     tokens = estimate_tokens(len(task.instructions) + len(task.stable) + len(task.request))
-    price = router.estimate_for(TASK, tokens, data_level=level)
+    stable = estimate_tokens(len(task.instructions) + len(task.stable))
+    price = router.estimate_for(TASK, tokens, data_level=level, stable=stable)
     if price is None:
         return WeeklyCost("unknown", None, None, looks)
     return WeeklyCost("money", price, price * looks, looks)

@@ -79,42 +79,77 @@ test.describe("Hand something in", () => {
     await expect.poll(() => handed).toBe(1);
   });
 
-  test("with words in the box, closing asks first, and Keep editing keeps them", async ({ page }) => {
+  test("the X, Escape, a click outside and Back each close it at once with a pasted mail in it, and it is there when it is opened again (S-2842)", async ({ page }, info) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page);
-    await page.getByRole("button", { name: "Hand something in" }).first().click();
-    const drawer = page.getByRole("dialog", { name: "Hand something in" });
-    await drawer.getByLabel("Paste or type it here").fill("A note I have not handed in");
-    await page.keyboard.press("Escape");
-    await expect(drawer.getByRole("alert")).toBeVisible();
-    await drawer.getByRole("button", { name: "Keep editing" }).click();
-    await expect(drawer.getByLabel("Paste or type it here")).toHaveValue("A note I have not handed in");
-  });
-
-  test("the X asks right under itself with words in the box, Keep editing puts the cursor back, and with none it closes at once", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await signIn(page);
-    await page.getByRole("button", { name: "Hand something in" }).first().click();
     const drawer = page.getByRole("dialog", { name: "Hand something in" });
     const box = drawer.getByLabel("Paste or type it here");
-    await box.fill("A note I have not handed in");
-    const close = drawer.getByRole("button", { name: "Close" });
-    await close.click();
-    const ask = drawer.getByRole("alert");
-    await expect(ask).toContainText("Discard what you typed?");
-    // The question sits just under the X, above the box, never at the foot out of sight.
-    const x = (await close.boundingBox())!;
-    const question = (await ask.boundingBox())!;
-    expect(question.y).toBeGreaterThan(x.y);
-    expect(question.y - (x.y + x.height)).toBeLessThan(80);
-    expect(question.y).toBeLessThan((await box.boundingBox())!.y);
-    await expect(drawer.getByRole("button", { name: "Keep editing" })).toBeFocused();
-    await drawer.getByRole("button", { name: "Keep editing" }).click();
-    await expect(box).toBeFocused();
-    await box.fill("");
-    await close.click();
-    await expect(drawer).toBeHidden();
+    const opener = page.getByRole("button", { name: "Hand something in" }).first();
+    const mail = "From: Dana Lark\nSubject: Proofs\nWhen do the proofs go out?";
+    await opener.click();
+    await box.evaluate((area: HTMLTextAreaElement, words) => {
+      area.focus();
+      document.execCommand("insertText", false, words); // brought in at once, as a paste is
+    }, mail);
+    const ways: Array<[string, () => Promise<unknown>]> = [
+      ["the X", () => drawer.getByRole("button", { name: "Close" }).click()],
+      ["Escape", () => page.keyboard.press("Escape")],
+      ["a click outside", () => page.mouse.click(200, 450)],
+      ["Back", () => page.goBack()],
+    ];
+    for (const [way, close] of ways) {
+      await expect(box, way).toHaveValue(mail);
+      await close();
+      await expect(drawer, way).toHaveCount(0);
+      const said = page.locator("[data-toast]").filter({ hasText: "What you had is kept." });
+      await expect(said, way).toBeVisible();
+      if (way === "the X") await page.screenshot({ path: info.outputPath("handin-kept.png") });
+      await opener.click();
+      await expect(said, way).toHaveCount(0);
+    }
+    await expect(box).toHaveValue(mail);
+    await drawer.getByRole("button", { name: "Cancel" }).click();
+    await opener.click();
+    await expect(box).toHaveValue("");
   });
+
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    test(`at ${width}px any other sheet with words in it asks under the X where it is seen, and a second X closes it (S-2842)`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height });
+      await signIn(page, "records/people");
+      const opener = page.getByRole("button", { name: "Add", exact: true });
+      await opener.click();
+      await page.getByRole("menuitem", { name: "Person", exact: true }).click();
+      const drawer = page.getByRole("dialog", { name: "Add a person" });
+      const box = drawer.getByLabel("Full name");
+      await box.fill("Dana Lark");
+      const close = drawer.getByRole("button", { name: "Close" });
+      await close.click();
+      const ask = drawer.getByRole("alert");
+      await expect(ask).toContainText("Discard what you typed?");
+      // The question sits just under the X, above the form, on a surface of its own, never at the foot out of sight.
+      const x = (await close.boundingBox())!;
+      const question = (await ask.boundingBox())!;
+      expect(question.y).toBeGreaterThan(x.y);
+      expect(question.y - (x.y + x.height)).toBeLessThan(80);
+      expect(question.y).toBeLessThan((await box.boundingBox())!.y);
+      const surface = (selector: string) => drawer.locator(selector).evaluate((el) => getComputedStyle(el).backgroundColor);
+      expect(await surface("[data-drawer-guard]")).not.toBe(await drawer.evaluate((el) => getComputedStyle(el.closest("[data-overlay]")!).backgroundColor));
+      expect(await noSidewaysScroll(page)).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: info.outputPath(`sheet-asks-${width}.png`) });
+      await expect(drawer.getByRole("button", { name: "Keep editing" })).toBeFocused();
+      await drawer.getByRole("button", { name: "Keep editing" }).click();
+      await expect(box).toBeFocused();
+      await close.click();
+      await expect(ask).toBeVisible();
+      // A press of its own, later than a double click: the question has been seen.
+      await expect(async () => {
+        await close.click({ timeout: 1000 });
+        await expect(drawer).toHaveCount(0, { timeout: 200 });
+      }).toPass();
+      await expect(opener).toBeFocused();
+    });
+  }
 
   test("is a full-screen sheet on a phone, with no sideways scrolling", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });

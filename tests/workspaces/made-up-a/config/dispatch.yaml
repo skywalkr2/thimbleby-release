@@ -17,6 +17,8 @@ cleaning:
   compare_sources: 200      # the most saved messages a quoted earlier message is compared with: same subject or sender first, then the newest
 ask:
   guide_max_tokens: 14000   # the whole guide is read by every question while it is this many tokens or fewer
+  older_results: 6         # what was read before and matches a question goes with it, at most this many
+  older_chars: 4000        # and at most this many characters
 knowledge:
   glossary_all_below: 150
   facts_budget: 4000

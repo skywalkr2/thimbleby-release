@@ -267,8 +267,8 @@ _TALLY_LINE = re.compile(
 )
 #: The most people the stand-in offers from one look, and the fewest messages (both ways added) it takes as a pattern.
 _LOOK_MOST, _LOOK_FEWEST = 5, 3
-#: The hints that say a sender is a machine or a list; the stand-in has no judgment, so it leaves these out.
-_MACHINE_HINTS = ("automated sender", "marked bulk mail", "mail of a kind the app tracks")
+#: The hints that say a sender is a machine, a list or a business; the stand-in has no judgment, so it leaves these out.
+_MACHINE_HINTS = ("name has a company word", "automated sender", "marked bulk mail", "mail of a kind the app tracks")
 
 
 def knowledge_person(request: str) -> dict[str, Any]:

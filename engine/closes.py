@@ -208,17 +208,6 @@ def persons_own(changeset: dict[str, Any], origin: str | None, source: Any) -> b
     return bool(changeset.get("action")) or origin == "pm" or changeset.get("by_rule") == ANSWERED_RULE or sent_by_you
 
 
-def change_is_persons(view: Any, changeset_id: str | None) -> bool:
-    """`persons_own` for one change, read by its id; False for no change or one that is gone."""
-    cs = view.get("changeset", changeset_id) if changeset_id else None
-    if cs is None:
-        return False
-    request = view.get("request", cs.data["request"]) if cs.data.get("request") else None
-    origin = request.data.get("origin") if request is not None else None
-    source = view.get("source", request.data["source"]) if request is not None and request.data.get("source") else None
-    return persons_own(cs.data, origin, source)
-
-
 #: The status a closing op leaves its record in, by the kind of record and how it closed.
 _LEFT_AS = {
     ("action", "closed"): "done",

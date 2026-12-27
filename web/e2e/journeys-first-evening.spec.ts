@@ -164,10 +164,10 @@ test.describe.serial("journey: a first evening", () => {
     expect(await widerThanWindow(page, "People")).toEqual([]);
     const addRow = main.getByRole("form", { name: "Add someone" });
     await addRow.getByLabel("Name").fill(friend);
-    await choose(addRow.getByLabel("Who they are"), { label: "my friend" });
+    await choose(addRow.getByLabel("Who they are"), { label: "your friend" });
     await addRow.getByRole("button", { name: "Add", exact: true }).click();
     // The people added so far are their own list; the suggestions above it may still show the same name for a moment.
-    await expect(main.getByRole("region", { name: "The people in your life" }).getByRole("listitem").filter({ hasText: friend })).toContainText("my friend");
+    await expect(main.getByRole("region", { name: "The people in your life" }).getByRole("listitem").filter({ hasText: friend })).toContainText("your friend");
     await visit(page);
     await main.getByRole("button", { name: "Continue" }).click();
     // 5. Backups.

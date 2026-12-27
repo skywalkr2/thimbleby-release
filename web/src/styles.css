@@ -4,9 +4,11 @@
 
 * { box-sizing: border-box; }
 html, body { background: var(--canvas); color: var(--text); margin: 0; }
-/* Where scroll bars are always drawn, the page's keeps its room when there is nothing to scroll, so a group opened in a list moves
-   nothing sideways. Not in a narrow window, where a sheet takes the screen from edge to edge. */
-@media (min-width: 768px) { html { scrollbar-gutter: stable; } }
+/* Where scroll bars are always drawn, the page keeps the bar's room while it has none (`--bar-room`, lib/media.ts), so a page that starts to
+   scroll, a group opened in a list and an open sheet move nothing sideways. The room is a part of the page and not the window's own
+   (scrollbar-gutter, which a sheet's own code would set too), so the header and the shade of an open sheet reach the window's edge. */
+html { scrollbar-gutter: auto !important; }
+body { padding-inline-end: var(--bar-room, 0px); }
 /* While toasts show, a row the cursor reaches scrolls clear of their stack (WCAG 2.4.11); the stack's height is set by the toasts. */
 html[data-toasts] { scroll-padding-bottom: calc(var(--toast-h, 0px) + var(--space-6)); }
 html[data-toasts][data-narrow] { scroll-padding-bottom: calc(var(--toast-h, 0px) + var(--bottombar-h) + var(--space-6)); }
@@ -303,8 +305,12 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 /* A block of settings side by side (the spending limits): each box keeps its own label, saving mark and refusal. */
 .setting-block { display: grid; gap: var(--space-2); border-top: 1px solid var(--border); padding-top: var(--space-3); min-width: 0; }
 .setting-block .hint { max-width: var(--measure); margin: 0; }
-.setting-block-row { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); align-items: flex-start; min-width: 0; }
-.setting-block-row > .setting { border-top: 0; padding-top: 0; flex: 0 1 16rem; min-width: min(16rem, 100%); }
+/* The boxes side by side share their lines (label, help, box, what is said under it), so a label that takes two lines, or one with
+   "Changed" and Reset beside it, moves every box down with its own and they stay on one line. */
+.setting-block-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 16rem)); column-gap: var(--space-5); min-width: 0; }
+.setting-block-row > .setting { border-top: 0; padding-top: 0; grid-row: span 5; grid-template-rows: subgrid; align-content: start; margin-block-end: var(--space-1); }
+/* The help keeps its line when it is empty: a changed box has its default there for a screen reader, and the others have nothing. */
+.setting-block-row > .setting.beside > .setting-help:empty { display: block; }
 /* Two short settings on one row, each with its own label, help and save; a window too narrow for both stacks them. */
 /* A line said once for a whole list, with its one action beside it; the action wraps under the words in a narrow window. */
 .hint-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-block: var(--space-2); }

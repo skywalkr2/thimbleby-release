@@ -93,6 +93,20 @@ class Hit:
     state: str | None = None  # for a to-do, a question or a calendar entry, how it stands, with its owner and its day
 
 
+@dataclass(frozen=True)
+class FoundWords:
+    """What a search showed a run beside its request: the words, the saved input they are from when they are one's, and
+    whether they came from outside."""
+
+    words: str
+    source: str | None
+    outside: bool
+
+
+def shown_words(hits: Iterable[Hit]) -> tuple[FoundWords, ...]:
+    return tuple(FoundWords(h.text, h.id if h.record_kind == "source" else None, h.untrusted) for h in hits)
+
+
 class Found(list[Hit]):
     """The results of a search, best first, with what the reader must know to trust that there is nothing else."""
 
@@ -641,7 +655,12 @@ class _States:
         ]
 
     def _event(self, doc: _Doc) -> list[str]:
-        return ["called off"] if doc.stored.data.get("cancelled") else []
+        data = doc.stored.data
+        delivery = data.get("delivery") or {}
+        return [
+            "called off" if data.get("cancelled") else "",
+            f"delivery {str(delivery['status']).replace('_', ' ')}" if delivery.get("status") else "",
+        ]
 
 
 def search(
@@ -709,10 +728,32 @@ def known_answer(
     return None
 
 
-def line_of(hit: Hit) -> str:
-    """A result as one line of text a model reads: what it is, how it stands, its words, and what replaced it, marked
-    as outside content when it is."""
-    body = f"{hit.id} ({_label(hit)}{f'; {hit.state}' if hit.state else ''}): {hit.text}"
+def day_of_hit(store: Store, hit: Hit) -> tuple[str, str]:
+    """When what a result says was last said, as the person's day and the exact time: when an input arrived, when a
+    fact's input did, and else when the record last changed. Both empty when nothing tells."""
+    view, here = store.read(), zone_of(_cfg_of(store))
+    stored = view.get(hit.record_kind, hit.id)
+    if stored is None or hit.kind == "knowledge":
+        return "", ""
+    source = stored if hit.record_kind == "source" else None
+    if source is None and hit.record_kind == "fact" and stored.data.get("source"):
+        source = view.get("source", stored.data["source"])
+    if source is not None:
+        said = source.data["received_at"]
+    else:
+        rows = view.ledger(kind=hit.record_kind, record_id=hit.id)
+        said = rows[-1]["at"] if rows else ""
+    try:
+        return (day_of(said, here).isoformat(), said) if said else ("", "")
+    except ValueError:
+        return "", ""
+
+
+def line_of(hit: Hit, day: str = "") -> str:
+    """A result as one line of text a model reads: what it is, its day when one is given, how it stands, its words, and
+    what replaced it, marked as outside content when it is."""
+    about = "; ".join(part for part in (_label(hit), day, hit.state) if part)
+    body = f"{hit.id} ({about}): {hit.text}"
     if hit.replaced_by:
         body += f" Replaced by {hit.replaced_by}: {hit.replaced_text}"
     if hit.discarded:

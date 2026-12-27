@@ -17,6 +17,8 @@ export function AllDayStrip(props: {
   date: string;
   label: string;
   today: boolean;
+  /** The day is one of several side by side. */
+  tight?: boolean;
   items: Array<{ item: Entry; count: number; items?: Entry[] }>;
   /** The words for a day nobody works, named first in the band, above the hours, where it covers nothing. */
   off?: string;
@@ -65,7 +67,7 @@ export function AllDayStrip(props: {
       )}
       {props.items.map(({ item: e, count, items }, n) => (
         <li key={`${entryKey(e, props.date)}:${n}`} data-strip-row="">
-          <EntryButton entry={e} date={props.date} calendars={props.calendars} time={false} count={count} heldIn={items ? calendarsOf(items) : undefined} selected={props.selected === entryKey(e, props.date)} onOpen={props.onOpen} t={t} />
+          <EntryButton entry={e} date={props.date} calendars={props.calendars} time={false} tight={props.tight} count={count} heldIn={items ? calendarsOf(items) : undefined} selected={props.selected === entryKey(e, props.date)} onOpen={props.onOpen} t={t} />
         </li>
       ))}
       {more > 0 && (

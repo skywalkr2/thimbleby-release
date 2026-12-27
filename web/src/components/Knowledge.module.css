@@ -19,4 +19,10 @@
 .addrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-3) 0 0; }
 .addrow input { flex: 1 1 14rem; min-width: 0; }
 .quiet { margin: 0 0 var(--space-4); color: var(--text-muted); }
-.means { margin: var(--space-1) 0 0; color: var(--text); }
+/* A heading stands clear of the one under it, and a group's heading of its list. */
+.part > h2, .words > h2 { margin-bottom: var(--space-3); }
+.words > h3 { margin: var(--space-4) 0 var(--space-2); }
+.group > h3 { margin-bottom: var(--space-2); }
+.past > .group:first-of-type { margin-top: var(--space-3); }
+.wordsHead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-3); margin: 0 0 var(--space-3); }
+.wordsHead h2 { margin: 0; }

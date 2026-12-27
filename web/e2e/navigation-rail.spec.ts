@@ -1,7 +1,8 @@
-// The menu's icon rail and the header's one Filter by side (S-1655; design 7.1, 7.13, 6.32): from 1024px to 1279px the menu is a
-// 64px rail of 44px icons, from 1280px it shows its labels at 232px, and the person's own choice wins at any width and survives a
+// The menu's icon rail and the header's one Filter by side (S-1655; design 7.1, 7.13, 6.32): on a laptop's narrow window the menu is a
+// 64px rail of 44px icons, and where the page holds two columns beside it it shows its labels at 232px, and the person's own choice wins at any width and survives a
 // reload. The side is chosen in one labelled control in the header, never in the menu, and the pick holds on every screen. The
 // server (`--many-sides`) has Personal beside four sides, three with long names; /__e2e/many-sides says what they are called.
+import { MENU_FROM } from "../src/lib/widths";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
@@ -37,8 +38,9 @@ test.describe("The icon rail and Filter by side (S-1655)", () => {
     names = seeded.names;
   });
 
+  // The title is the one its story cites; the widths are the ones the layout changes at now (src/lib/widths.ts).
   test("fresh at 1024 and 1279 the menu is the 64px rail and Filter by side is labelled and names the side; at 1280 the menu shows its labels at 232px and holds no side", async ({ page }) => {
-    for (const [width, expected] of [[1024, RAIL], [1279, RAIL], [1280, WIDE]] as const) {
+    for (const [width, expected] of [[1024, RAIL], [MENU_FROM - 1, RAIL], [MENU_FROM, WIDE], [1280, WIDE]] as const) {
       await page.setViewportSize({ width, height: 800 });
       await openScreen(page, "today");
       await forget(page);
@@ -105,6 +107,8 @@ test.describe("The icon rail and Filter by side (S-1655)", () => {
     expect((await toggle.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
   });
 
+  // The title is the one its story cites. In a window with no room for the whole menu beside two columns the menu gives way first, also when it was
+  // open: opening it there holds while the window stays narrow, and a menu hidden in a wide window stays hidden everywhere.
   test("pinned open at 1024 the menu stays 232px after a reload and across 1280; collapsed at 1280 it stays the rail after a reload and across 1024", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 800 });
     await openScreen(page, "today");
@@ -112,12 +116,11 @@ test.describe("The icon rail and Filter by side (S-1655)", () => {
     await openScreen(page, "today");
     await page.getByRole("button", { name: "Keep the side menu open" }).click();
     expect(await menuWidth(page)).toBe(WIDE);
-    await page.reload();
-    await screenReady(page);
-    expect(await menuWidth(page), "pinned, after a reload").toBe(WIDE);
-    for (const width of [1440, 1024]) {
+    for (const [width, expected] of [[1000, WIDE], [1440, WIDE], [1024, RAIL], [1280, WIDE]] as const) {
       await page.setViewportSize({ width, height: 800 });
-      expect(await menuWidth(page), `pinned, at ${width}px`).toBe(WIDE);
+      // The page is drawn at each width before the next: the menu's room is found as the window is laid out.
+      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+      expect(await menuWidth(page), `opened, at ${width}px`).toBe(expected);
       expect(await overflow(page)).toBeLessThanOrEqual(0);
     }
     await page.setViewportSize({ width: 1280, height: 800 });

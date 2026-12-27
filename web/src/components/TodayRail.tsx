@@ -1,8 +1,8 @@
-// Today's cards beside and under the queue (design 7.7). From 1280px the Schedule and Came in stand under the list in the wide middle,
+// Today's cards beside and under the queue (design 7.7). With two columns or three the Schedule and Came in stand under the list in the wide middle,
 // side by side (drawn into `daySlot`), and the right column holds the Briefing (the morning brief or the evening wrap-up) first,
-// then This week and how far setup is. Under 1280px they are one column under the list in that same order, and on the phone each
+// then This week and how far setup is. With one they are one column under the list in that same order, and on the phone each
 // folds to one line. The Schedule card is always drawn; the others are drawn when they have something, and a right column with
-// nothing in it gives its width to the middle. From 1280px a line the person opens shows in the right column in place of its cards,
+// nothing in it gives its width to the middle. With two a line the person opens shows in the right column in place of its cards,
 // so the list, the Schedule and Came in hold still. The right column stays in view while the page scrolls, as long as all of it
 // fits in the window. A card below another waits, unseen, until the one above it has answered, so nothing on the page is pushed
 // down while it loads. When nothing but the Schedule's own "nothing today" is there and the queue is empty, one line says so. What
@@ -31,12 +31,12 @@ export function TodayRail(props: {
   workspace?: string;
   onOpenRecord?: (kind: string, id: string) => void;
   queueEmpty?: boolean;
-  /** The element a line's items are drawn into, from 1280px, and whether a line is open there (the cards then give way to it). */
+  /** The element a line's items are drawn into, beside the list, and whether a line is open there (the cards then give way to it). */
   detailRef?: Ref<HTMLDivElement>;
   detailOpen?: boolean;
   /** The element the setup card is drawn into, after the other cards. */
   setupRef?: Ref<HTMLDivElement>;
-  /** Where the Schedule and Came in are drawn from 1280px: under the list, in the middle (null until that place is on the page).
+  /** Where the Schedule and Came in are drawn beside a right column: under the list, in the middle (null until that place is on the page).
    * Not given, they are the first of the rail's own cards. */
   daySlot?: HTMLElement | null;
   /** Whether the list above the cards has not answered yet: the cards under it wait, unseen, so its rows never push them down. */

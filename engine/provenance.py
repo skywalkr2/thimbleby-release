@@ -144,6 +144,16 @@ def project_sides(view: Any, cfg: Any) -> Any:
     return side_of
 
 
+def title_of_source(view: Any, source: Any) -> str:
+    """What a source is called where an item from it is shown: its title, or no more than its kind when the work being
+    done is for sides the source isn't on. A message's subject says what the message is about, and a record whose id a
+    packet shows counts as one the work has read (`packet.reads_of`), which this one isn't."""
+    scope = current()
+    if scope is not None and scope.hides_record(source):
+        return "a message on another side"
+    return str(source.data["title"])
+
+
 def sides_of_source(view: Any, cfg: Any, ref: str | None, side_of: Any = None) -> frozenset[str] | None:
     """The sides a source serves: that of a saved source by the projects it names, else the sides a watched source
     serves. None when none can be told."""
@@ -479,6 +489,7 @@ def _tied_sides(view: Any, cfg: Any, stored: Any) -> frozenset[str] | None:
             unresolved = True
         else:
             found.add(side)
+    filed_on, found = found, set()
     refs = _evidence_refs(data)
     for ref in refs:
         resolved: frozenset[str] | None = None
@@ -507,9 +518,20 @@ def _tied_sides(view: Any, cfg: Any, stored: Any) -> frozenset[str] | None:
             found |= resolved
         elif pointed:
             unresolved = True
+    if not (data.get("mail") and found and _between_own(view, cfg, filed_on | found)):
+        found |= filed_on
     if found or unresolved and data.get("origin") not in ("person", "pack", "seed"):
         return frozenset(found)
     return frozenset(found) if found else None
+
+
+def _between_own(view: Any, cfg: Any, found: set[str]) -> bool:
+    """Whether these sides are all the person's own life or own businesses, between which a message in one mailbox may
+    be about a project of another (`mail_project`). A lesson kept for one sender's mail about such a project is then
+    used where that mail is read, though it is filed on the project."""
+    from engine import mail_project
+
+    return found <= mail_project.own_life(view, cfg)
 
 
 # ---- the scope of a packet -----------------------------------------------------------------------------------------

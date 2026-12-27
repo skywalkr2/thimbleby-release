@@ -187,10 +187,6 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     expect(links["Offer for account 2"]).toBe(`${MAIL}/u/1/#inbox/a1-promo`);
 
     // On the screen: the side filter says Not assigned, and each choice lists its own mailing and no other.
-    await page.addInitScript(() => {
-      (window as unknown as { __opened: unknown[][] }).__opened = [];
-      window.open = ((...args: unknown[]) => ((window as unknown as { __opened: unknown[][] }).__opened.push(args), null)) as typeof window.open;
-    });
     await page.goto(`?token=${info.token}#work/handled`);
     await expect(page.getByRole("heading", { level: 2, name: "Taken care of" })).toBeVisible(LOADED);
     // A page loaded straight onto Handled stays on what the assistant did when the count arrives (S-1059), so the set-aside mail is chosen.
@@ -228,11 +224,10 @@ test.describe.serial("review RE3: what each account is for, and what Handled for
     await expect(pane).toHaveCount(0);
     // Go to mail opens the link the source gave for the message in the account it names, not the browser's first mail account.
     await rowTwo.getByRole("button", { name: "More actions for Offer for account 2" }).click();
-    await page.getByRole("menuitem", { name: "Open the message" }).click();
-    // The menu closes first, then the action runs.
-    await expect
-      .poll(() => page.evaluate(() => (window as unknown as { __opened: unknown[][] }).__opened), { timeout: 10_000 })
-      .toEqual([[`${MAIL}/u/1/#inbox/a1-promo`, "_blank", "noopener,noreferrer"]]);
+    const inMail = page.getByRole("menuitem", { name: /^Open in your mail/ });
+    await expect(inMail).toHaveAttribute("href", `${MAIL}/u/1/#inbox/a1-promo`);
+    await expect(inMail).toHaveAttribute("target", "_blank");
+    await page.keyboard.press("Escape");
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 
     // A side said later moves the mail already read: Connections gives the second account its side, and with no new read the

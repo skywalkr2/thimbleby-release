@@ -71,14 +71,14 @@
      fixed column with empty margins. Only running prose is limited, by --measure, inside its pane. */
   --header-row-h: 56px;        /* the header's main row */
   --header-h: var(--header-row-h);
-  --sidebar-w: 232px;          /* left navigation, expanded (>= 1280px) */
-  --sidebar-w-collapsed: 64px; /* icons only (below 1280px, or collapsed by the person) */
+  --sidebar-w: 232px;          /* left navigation, with labels */
+  --sidebar-w-collapsed: 64px; /* icons only (no room for labels, or collapsed by the person) */
   --bottombar-h: 64px;         /* phone bottom bar */
   --gutter: 24px;              /* between panes and grid columns */
   --page-pad: 24px;            /* inside the content area */
   --section-gap: var(--space-6); /* between a page's sections (a heading with its list, card or form is one section): one rhythm on every page */
   --rail-w: clamp(320px, 22vw, 440px);     /* Today context rail, list detail panes */
-  --detail-w: clamp(420px, 26vw, 600px);   /* inspector pane (>= 1680px) */
+  --detail-w: clamp(420px, 26vw, 600px);   /* inspector pane, a list's pane at its widest */
   --drawer-w: 480px;                       /* a drawer from the right edge (a sheet from the bottom on a phone) */
   --settings-nav-w: 220px;
   --field-max: 560px;          /* one text input; forms lay out in 2 columns of these when wide */
@@ -153,7 +153,7 @@
   --row-px: var(--space-4); --row-gap: var(--space-3);
   /* The row the cursor is on, or that is open in a pane: a soft tint and a 2px bar at its left edge. Its buttons stay the same weight. */
   --row-selected-bg: color-mix(in srgb, var(--accent-soft) 55%, transparent); --row-selected-bar: inset 2px 0 0 var(--accent);
-  --pill-h: 22px; --pill-px: 8px;
+  --pill-h: 22px; --pill-px: 8px; --pill-py: 3px;
   --card-p: var(--space-4);
   /* The same principle in the shared parts (design 7.14, Density): a table cell's, a pane's, a listed entry's and a dialog's vertical
      space, a form field's gap and the side navigation's entry height. Compact tightens them here, once. */

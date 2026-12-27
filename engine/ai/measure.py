@@ -29,7 +29,7 @@ import os
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -225,8 +225,7 @@ def held_by_limit(store: Any, cfg: Any, requests: list[Any], now: Any) -> tuple[
     """Which spending limit holds these waiting requests, and when it lifts, as `(period, moment)`; None when nothing is
     held by a limit (a request caught mid-attempt by the worker's retries doesn't lift a hold). Held means a limit is
     used up, or the least any waiting request is estimated to cost is more than the limits leave. The day's limit lifts
-    at the next UTC midnight (the spending totals are counted by UTC day) and the month's at the start of the next UTC
-    month."""
+    at the person's next midnight and the month's at the start of their next month, as the totals count them."""
     if not requests:
         return None
     reached = limit_reached(store, cfg, now)
@@ -238,12 +237,8 @@ def held_by_limit(store: Any, cfg: Any, requests: list[Any], now: Any) -> tuple[
         if min(low) <= room.today_usd + 1e-9:
             return None
         reached = LIMIT_MONTH if room.month_usd <= room.today_usd else LIMIT_DAY
-    moment = now.astimezone(UTC)
-    if reached == LIMIT_MONTH:
-        first = moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        return "month", (first + timedelta(days=32)).replace(day=1)
-    midnight = datetime(moment.year, moment.month, moment.day, tzinfo=UTC)
-    return "day", midnight + timedelta(days=1)
+    span = spending.period(cfg, now)
+    return ("month", span.next_month) if reached == LIMIT_MONTH else ("day", span.next_day)
 
 
 def limit_words(cfg: Config, reason: str) -> str:
@@ -328,7 +323,7 @@ class Meter:
         if self.reason is not None:
             raise Stopped("This check was stopped.")
         try:
-            return spending.admit(self.store, self.cfg.ai.budgets, TASK, amount, self.now(), about=about, flat=flat)
+            return spending.admit(self.store, self.cfg, TASK, amount, self.now(), about=about, flat=flat)
         except spending.BudgetReached as err:
             self.reason = {"month": LIMIT_MONTH, "day": LIMIT_DAY}.get(err.period or "", UNFINISHED)
             raise

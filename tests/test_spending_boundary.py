@@ -102,14 +102,14 @@ def test_a_call_whose_estimate_would_pass_the_months_or_its_kinds_limit_is_refus
 
 
 def test_a_call_with_no_known_price_starts_only_while_the_limit_has_room(cfg, store):  # noqa: F811
-    budgets = limits(cfg).ai.budgets
+    limits(cfg)
     spend(store, SPENT)
-    hold = spending.admit(store, budgets, "notes", None, NOW)
+    hold = spending.admit(store, cfg, "notes", None, NOW)
     assert hold.usd == 0.0
     spending.release(hold)
     spend(store, LIMIT - SPENT)
     with pytest.raises(BudgetReached, match="used up") as refused:
-        spending.admit(store, budgets, "notes", None, NOW)
+        spending.admit(store, cfg, "notes", None, NOW)
     assert refused.value.period == "day"
 
 
@@ -123,7 +123,7 @@ def test_a_cost_above_its_estimate_is_counted_and_stops_the_next_call(cfg, store
     router.call(task(0.04), request_id="REQ-1")
     (run,) = runs(store)
     assert run["cost_usd"] > LIMIT, "the run is recorded at what it cost, not at what was held"
-    assert spending.totals(store, NOW)[0] == pytest.approx(run["cost_usd"])
+    assert spending.totals(store, cfg, NOW)[0] == pytest.approx(run["cost_usd"])
     with pytest.raises(BudgetReached, match="used up"):
         router.call(task(0.01), request_id="REQ-2")
     assert len(seen) == 1
@@ -223,7 +223,7 @@ def test_a_call_cut_off_by_sleep_counts_its_estimate_and_stays_no_work(cfg, stor
     (run,) = runs(store)
     assert run["no_work"] is True and run["error_kind"] == "no_work"
     assert run["cost_usd"] == pytest.approx(0.08) and run["cost_basis"] == spending.MAYBE_CHARGED
-    assert spending.totals(store, NOW)[0] == pytest.approx(0.08), "the limits count it"
+    assert spending.totals(store, cfg, NOW)[0] == pytest.approx(0.08), "the limits count it"
     assert request_spent(store, "REQ-1") == 0.0, "the request's own amount still leaves it out"
 
 
@@ -284,7 +284,7 @@ def test_an_account_check_is_admitted_and_its_calls_are_recorded_as_runs(cfg, st
     assert all(r["tier"] == CHECK_TASK and r["request"] is None and r["outcome"] == "ok" for r in counted)
     real = (500 * 2.0) / 1e6
     assert all(r["cost_usd"] == pytest.approx(real) and r["cost_basis"] is None for r in on_main)
-    assert spending.totals(store, datetime.now(UTC))[1] == pytest.approx(sum(r["cost_usd"] or 0 for r in counted))
+    assert spending.totals(store, cfg, datetime.now(UTC))[1] == pytest.approx(sum(r["cost_usd"] or 0 for r in counted))
 
 
 def test_an_account_check_the_limits_have_no_room_for_sends_nothing(cfg, store):  # noqa: F811
@@ -327,7 +327,7 @@ def test_a_transcription_with_no_cost_in_its_answer_is_recorded_at_its_estimate(
         minutes = len(test_capture.SOUND) * 8 / (cfg.steward.capture.audio_kbps * 1000) / 60
         assert run["outcome"] == "ok" and run["cost_usd"] == pytest.approx(minutes * price)
         assert run["cost_basis"] == spending.ESTIMATED
-        assert spending.totals(store, datetime.now(UTC))[0] == pytest.approx(minutes * price)
+        assert spending.totals(store, cfg, datetime.now(UTC))[0] == pytest.approx(minutes * price)
         assert spending.held(store) == []
     finally:
         set_responder(None)

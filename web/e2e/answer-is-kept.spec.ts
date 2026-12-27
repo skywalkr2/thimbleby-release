@@ -9,8 +9,8 @@ const YES = "Yes, approve it. I'll follow up with the printer on Friday";
 
 test("a yes that also names a later day is taken as the answer, and words that only put it off say until when", async ({ page }) => {
   test.setTimeout(120_000);
-  // The form opens under the line below 1280px, where these checks look for it.
-  await page.setViewportSize({ width: 1200, height: 900 });
+  // The form opens under the line where Today is one column, where these checks look for it.
+  await page.setViewportSize({ width: 960, height: 900 });
   await openScreen(page, "today");
   const answers: Response[] = [];
   page.on("response", (r) => {

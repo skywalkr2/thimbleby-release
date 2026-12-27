@@ -116,3 +116,35 @@ def test_a_calendar_never_checked_is_waiting_in_the_brief_and_not_read_in_the_he
         assert bc.covered(brief.build(ws, store, cfg, bc.NOW, "morning"))["cal"].status == "waiting"
     finally:
         store.close()
+
+
+def _calendar(tmp_path, *reads, failed_entry=False):
+    """The brief's status of a calendar after these reads (minutes ago, outcome), and whether the header tells it."""
+    ws, cfg = bc._build(tmp_path)
+    store = Store(ws.db_path, cfg=cfg, clock=bc.Clock())
+    try:
+        bc.read(store, "mail")
+        for minutes, outcome in reads:
+            error = {} if outcome == "ok" else {"error_kind": "outage", "error": "x"}
+            bc.read(store, "cal", bc.NOW - timedelta(minutes=minutes), outcome=outcome, **error)
+        bc.todays_entry(store)
+        if failed_entry:
+            bc.waiting_request(store, "cal", "failed")
+        found = acquisition.snapshot(store, cfg, bc.NOW)
+        label = next(p.label for p in found.sources if p.source == "cal")
+        coverage = bc.covered(brief.build(ws, store, cfg, bc.NOW, "morning"))["cal"]
+        return coverage.status, label in found.standing.behind
+    finally:
+        store.close()
+
+
+def test_one_failed_check_soon_after_a_good_one_is_no_gap_in_the_brief_or_the_header(tmp_path):
+    assert _calendar(tmp_path, (16, "ok"), (1, "failed")) == ("current", False)
+
+
+def test_a_failed_check_long_after_the_last_good_one_is_told_by_the_brief_and_the_header(tmp_path):
+    assert _calendar(tmp_path, (600, "ok"), (1, "failed")) == ("waiting", True)
+
+
+def test_an_entry_whose_reading_failed_is_told_by_the_brief_and_the_header(tmp_path):
+    assert _calendar(tmp_path, (1, "ok"), failed_entry=True) == ("partial", True)

@@ -464,7 +464,7 @@ test.describe.serial("journey: real-sized mailbox", () => {
     // person had is gone or changed under them, never that the count stays what it was.
     const lineKeys = () => page.locator("[data-queue-line][data-line-key]").evaluateAll((els) => els.map((e) => e.getAttribute("data-line-key") ?? ""));
     const before = await lineKeys();
-    await changed.getByRole("button", { name: "Look over" }).click();
+    await changed.getByRole("button", { name: "Look over", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible(LOADED);
     await page.evaluate(() => void (window.location.hash = "today"));
     // Opening the list marks it seen, which the server's queue says by no longer holding the line: that is what the screen's "Settled

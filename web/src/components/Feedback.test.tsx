@@ -13,10 +13,10 @@ const SUBJECT = "Feedback on Thimbleby";
 
 type Problem = S["FeedbackProblem"];
 
-function open(props: { to?: string | null; view?: View; version?: string; problems?: Problem[] } = {}) {
+function open(props: { to?: string | null; view?: View; version?: string; problems?: Problem[]; answers?: S["FeedbackProblems"]["answers"] } = {}) {
   fakeApi({
     "GET panels": () => [{ name: "plan", title: "The plan", tab: "work" }],
-    ...(props.problems ? { "GET feedback/problems": () => ({ problems: props.problems }) } : {}),
+    ...(props.problems ? { "GET feedback/problems": () => ({ problems: props.problems, days: 3, answers: props.answers ?? [] }) } : {}),
   });
   const onClose = vi.fn();
   renderApp(<Feedback onClose={onClose} view={props.view ?? "records/files"} version={props.version ?? "9.8.7"} to={"to" in props ? props.to : TO} />);
@@ -296,4 +296,14 @@ test("when the counts can't be read the form offers nothing about them", async (
   await user.type(await screen.findByLabelText("What happened, or what would help?"), "x");
   expect(screen.queryByLabelText(/Missed something/)).toBeNull();
   expect(preview().value).toBe("x\n\nScreen: Files");
+});
+
+test("the message's details say how often answers were sent back and by which checks, and it can be left out", async () => {
+  const { user } = open({ problems: [], answers: [{ what: "notes", read: 5, sent_back_once: 1, sent_back_more: 0, stronger: 0, checks: [{ name: "evidence", count: 1 }] }] });
+  const choice = await screen.findByLabelText("Include how often answers were sent back");
+  expect(details().value).toBe(
+    `${VERSION}\n\nAnswers sent back, days looked at: 3\nnotes: 5 read, 1 sent back once, 0 sent back more than once, 0 went to the stronger model\nSent back by: evidence (1)`,
+  );
+  await user.click(choice);
+  expect(details().value).toBe(VERSION);
 });

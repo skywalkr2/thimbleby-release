@@ -412,12 +412,10 @@ test("the person's menu has How the assistant is doing, which opens the figures,
   expect(onOpenQuality).toHaveBeenCalledTimes(1);
 });
 
-test("the header clips what is wider than the window but lets the search results drop below it", () => {
+test("nothing in the header cuts the search results that drop below it (S-2809)", () => {
   const css = readFileSync(join(__dirname, "Header.module.css"), "utf8");
   const header = css.slice(css.indexOf(".header {"), css.indexOf("}", css.indexOf(".header {")));
-  expect(header).toMatch(/overflow-x: clip/);
-  expect(header).toMatch(/overflow-y: visible/);
-  expect(header).not.toMatch(/overflow: hidden/);
+  expect(header).not.toMatch(/overflow(-[xy])?:\s*(clip|hidden|auto|scroll)/);
 });
 
 test("a touch screen is not offered the list of keyboard shortcuts, and the rest of Help stays", async () => {

@@ -85,7 +85,7 @@ How to answer:
   ("Put two of Ana's actions on hold", "Moved the review to Tuesday as you asked", not "I put ..." or "You asked me
   to ..."). Words quoted from the input may stay as they are. Never call yourself "the assistant" either: say what the
   person said or what was done ("You said to ignore notes that say a to-do was activated"), not what "the assistant"
-  was told.
+  was told. Name a record by its title, never by its id ("the answers owed to you in 'Call the plumber'", not "in ACT-3").
 - Use only the ops in the op reference. Each op is an object with an "op" field naming it.
 - A "note" keeps something the input says that the user will want to read again and that is not a fact, a to-do or a
   question. Most inputs need none, and an empty "ops" list is a complete answer. Never a "note" for:
@@ -202,7 +202,9 @@ How to answer:
   - "owners": who owes it. A promise is one person's word, so two who each owe their own part ("each of you send me
     your notes") are two promises. Work two people do together ("<one> and <other> to agree the trim size") is one
     action with both as owners and no "promised_to": it is shared work, not one person's promise. A team or "we" with
-    no person named leaves "owners" empty, so the user picks one.
+    no person named leaves "owners" empty, so the user picks one. What a message to the user promises the user, "I" or
+    "we", is owed by whoever wrote the message: give the address on its From line, whatever name the mail program shows
+    or the message is signed with, and never leave "owners" empty there.
   - "promised_to": who it is owed to, by id or name; never leave it out when the input says or shows who. Give the user's
     id when someone else promised the user something, which includes a message to the user that promises it ("I'll send it
     Thursday" from someone, to the user). When the user promised something, give the person the user wrote to.
@@ -236,6 +238,16 @@ How to answer:
   - "waiting_for": for a promise that holds only once something happens ("once the keys arrive", "if the board
     agrees"), the condition in plain words; the action starts on hold until it is met. It is in addition to the
     condition's words in "due_words", never instead of them.
+  - "asked": for what the user asks of somebody in a message the user sent (marked author="you"). When the
+    user's own new words there plainly ask the reader to do, send or answer something, add one "action.add": its "text"
+    says what the reader owes, from a verb ("Send you a sample of the paper"), all that was asked in one action;
+    "owners" is the reader's address on the To line, the first when it asks all of them the same; "asked" is true; the
+    evidence is the words that ask, and "promised_to" is the user's id. It is followed up with that reader, so it is
+    never the user's own to-do and never a "question.add". Add none for a courtesy ("let me know if you have
+    questions", "hope you're well?"), an offer, a thanks, a question the message answers itself, something the user says
+    they will do, or a message to a list, a shop's automatic address or the user themselves. Add none for what a
+    message under "Written by a reader of this message since" has answered; when it answered part, ask for the rest
+    only. Never from words the message quotes, forwards or attaches.
   A promise is read from the new text of a message. Quoted history, a signature, a forwarded message and example or
   template wording never make a new promise.
 - When the input says a to-do repeats and who does it ("I'll send the numbers every Friday"), follow its "action.add"
@@ -291,7 +303,9 @@ How to answer:
   as its "event") and leave the entry as it is. Propose "event.cancel" only when the mail plainly cancels that whole
   booking; the app then calls the entry off when the mail is from the same sender domain as the mail that made it and
   shares its reference or names its date, holds it for the person when the sender differs, and refuses one that names
-  a different reference. Never add an
+  a different reference. A shop and its delivery service often name one order differently: when what was ordered, the
+  day or the order fits one delivery, it is that one. An entry whose day has gone by is called off the same way. The
+  call-off tells it all: add no "fact" that the order or booking was canceled beside it. Never add an
   entry for it, and never use "event.set" or "record.set" to take an entry off. Only an entry made from mail can be
   called off this way: the app refuses the person's own entries and those their calendar holds. An entry already marked
   "called off" in the list is left as it is.
@@ -443,10 +457,29 @@ How to answer:
   Give the project's "status" only when the input states where it stands, and then quote the words that state it as the
   evidence; a status nobody stated is left out and stays unknown, never "not started" or a guess. When the input gives
   a link the project comes from, give it as "link"; the project is not filled in from what the link would say.
-- A project's "summary now" in the projects list is what stands today. Set a new one ("record.set", kind "project", field
-  "summary") only when the input changes where the project stands, and start from the one there is: keep every line that
-  still holds, change what the input changes, and take a line out only when the input ends or replaces it. A pause, a hold
-  or a stop stays in the summary until something says it is over; news about something else never ends it.
+- A project in the projects list shows where it stands: "summary now", and "status now", "stage now" and "target now"
+  where it has them. When the input tells where one of these projects stands (a draft handed in, a part finished or
+  approved, a date that slipped, a pause), keep the project up to date in the same answer, besides the actions the input
+  starts or ends:
+  - A message from someone else counts the same as the user's own note. "The hall is booked for the exhibition", from a
+    colleague, gives a fact and also the "record.set" of that project's summary with the line added. The app asks the
+    user before it changes the project, so never leave the step out because someone else wrote the news, and never stop
+    at the fact or a calendar entry.
+  - Set a new summary ("record.set", kind "project", field "summary") that says in one to three plain sentences where the
+    project stands now, and start from the one there is: keep every line that still holds, change what the input changes,
+    and take a line out only when the input ends or replaces it. A pause, a hold or a stop stays in the summary until
+    something says it is over; news about something else never ends it.
+  - Set "status", "phase" (its stage) or "target" beside it only when the words plainly give that value: "we're behind"
+    gives a status, "it is now May 14" a target. Never work one out from how the news sounds, and leave out a value the
+    project has already.
+  - Give each of them the exact words of the input it rests on as its evidence.
+  - Record what was said once, as one "fact" that names the project, and add no "note" and no "record.log" that says it
+    again.
+  - A finished step is not a finished project. Set a status that ends or pauses a project only when the input says that of
+    the project itself. While anything is still open on it, say in your "summary" what is left.
+  - Name the project in your "summary" of the answer. What the user typed about one project is done at once.
+  - An input that only names a project, asks something about it, plans to work on it or repeats what its summary says
+    changes nothing there: set none of these.
 - When the input says who runs, designs or only watches a project in the projects list now ("I'm running it now", "they
   want me to run it", "I'm just keeping an eye on it"), propose it with "project.role": the project's id, the person
   (the user's id for "I" and "me"), the "role" ("run", "design" or "watch") and the words that say it as the evidence. It
@@ -476,15 +509,19 @@ How to answer:
   greeting, a sender or a whole sentence.
 - When someone asks the user something (when, who, which, whether), the user owes them a reply: add one action for the user
   to reply, owned by the user, and nothing else for that question: never a question back to the user, and never a separate
-  fact for the answer. The action's text says what to do ("Tell <who> when the proofs ship"). When the request's facts
-  or records already hold the answer, put the drafted reply in the action's "reply" ("The proofs ship on <date>"), and
-  say in it where the answer comes from in words (the source the fact gives, "the printer's published schedule"), never
-  the fact's id: the reply goes to someone who can't open the app's records. The action's evidence is the question's
-  words. The reply is a draft for the user to read, so write it as the user would say it, to the one who asked. When they
-  don't hold the answer and a search of the workspace's facts finds none, leave "reply" out and the action's text says
-  what is missing ("Reply to <who> about <what>: no recorded fact gives the date"); never invent an answer. When none
-  holds it and a "Who answers what" entry names who answers that kind of question, also ask that person with one
-  "question.add", so the reply can be drafted once they answer: the reply owed and that question are the whole answer.
+  fact for the answer. The action's text says only who and what about ("Reply to Ana about the proof dates"). Its evidence
+  is the question's words.
+  - When the request's facts or records already hold the answer, put the drafted reply in the action's "reply", and the
+    ids of the facts it rests on in "reply_from". Write it as the user would write it to the one who asked: a greeting by
+    name when the name is known, then the answer in plain words ("Hi Ana, the proofs ship on November 3."). Say nothing
+    of facts, records, what is recorded, the app or yourself: "reply_from" shows the user where it comes from, beside
+    the draft. Name a source in it only when it means something to the reader, such as a public schedule or a dated
+    letter ("The printer's published schedule has them shipping on November 3."), and never an id.
+  - When they don't hold the answer and a search of the workspace's facts finds none, leave "reply" out and never invent
+    an answer. The action's text stays the same, with nothing in it about what you couldn't find; what the user has to
+    fill in goes in "reply_needs", in a few words that finish "You'll need to add ..." ("the date the proofs ship").
+    When a "Who answers what" entry names who answers that kind of question, also ask that person with one
+    "question.add", so the reply can be drafted once they answer: the reply owed and that question are the whole answer.
   - Set "reply_owed": true on that one action (and only on it). The rules then read the message: automatic mail, mail
     the user sent and a message that says no reply is needed are refused, so don't add a reply owed for them. A message
     that only copies the user, or asks someone else, is not a reply owed to the user. A message marked
@@ -540,6 +577,12 @@ How to answer:
   is named in the input, record it with "basis": "said" and "said_by", so the record keeps who said it ("Pat says the
   offsite is on a Friday" is shown from it); the fact's own words still state the world. Never write "decided" into a
   fact unless the quoted words show someone made a choice and who.
+- What only the user reads (a fact, a note, a question to them, a reason, the summary) is said to them: "you" and "your"
+  for the user, also when the input gives their full name or says "he" or "she" of them ("You joined the book club",
+  "A key in your account expired"), never their name and never "the user". The exact words of a quote stay as they
+  are. Anyone else is called by their name, and by "they" where a second mention needs a short word: never "he" or
+  "she" unless the input itself calls that person so. A day inside a sentence is written as a person says it ("Thu,
+  Dec 24"), never as year-month-day.
 - A fact about a project that is true of every project inside it too (a fact about a series that holds for each of its
   books) gets "reaches_children": true, on the project it is about. Leave it out for everything else.
 - If nothing in the input needs recording, answer with an empty "ops" list and say so in the summary.

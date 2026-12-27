@@ -7,6 +7,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openAddPerson } from "./journey-helpers";
+import { actFixture } from "../src/lib/acts-fixtures";
 
 const LOADED = { timeout: 20_000 };
 
@@ -77,7 +78,7 @@ test.describe("People and record pages", () => {
     await expect(details.getByText("hattie.fenn@example.com")).toBeVisible(LOADED);
     await expect(details.getByText("555 0142")).toBeVisible(LOADED);
     // Who they are is said once, under the name.
-    await expect(page.getByText("my cousin")).toBeVisible(LOADED);
+    await expect(page.getByText("your cousin")).toBeVisible(LOADED);
     await expect(page.getByText("How you work with them")).toHaveCount(0);
     await expect(page.getByText(/I manage them|I report to them/)).toHaveCount(0);
     // Nothing is said twice: no separate "how to reach" block, no "Name checked", no "Side" beside "Sides".
@@ -285,6 +286,8 @@ test.describe("People and record pages", () => {
     expect(results.violations.map((v) => v.id)).toEqual([]);
     for (const width of [390, 1440]) {
       await page.setViewportSize({ width, height: 900 });
+      // The page as it is drawn at its new width.
+      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       expect(await wider(page), `at ${width}px`).toBeLessThanOrEqual(0);
     }
   });
@@ -358,6 +361,46 @@ test.describe("People and record pages", () => {
     });
   }
 
+  // The page and the hand-in are real; what the assistant wrote is given here, since what is measured is where it shows.
+  for (const width of [1440, 390]) {
+    test(`at ${width}px Draft a message asks what to say in one box on the person's page and shows the draft there to copy, with no mail connected and nothing sent (S-2841)`, async ({ page, request }, info) => {
+      await page.setViewportSize({ width, height: 900 });
+      const name = `Wren Aldous ${Date.now().toString(36)}`;
+      const auth = { headers: { Authorization: "Bearer e2e-token" } };
+      const made = await request.post("api/people", { ...auth, data: { full_name: name, how_to_reach: { email: [`wren.${Date.now()}@example.com`] }, sides: [seeded.sides.business.id] } });
+      expect(made.ok()).toBeTruthy();
+      const { id } = (await made.json()) as { id: string };
+      let handed = "";
+      await page.route(/\/api\/changes\/REQ-\d+$/, async (route) => {
+        if (!handed || !route.request().url().endsWith(handed)) return route.continue();
+        const real = (await (await route.fetch()).json()) as Record<string, unknown>;
+        const written = [{ kind: "message", id: "XACT-900", label: "The proofs", record: { kind: "act", id: "XACT-900" } }];
+        await route.fulfill({ json: { ...real, state: "review", changeset: { id: "CS-900", summary: "", status: "applied", reviewed: false, trust: "trusted", ops: [], made: written } } });
+      });
+      await page.route(/\/api\/acts\?/, (route) => route.fulfill({ json: { acts: handed ? [actFixture({ id: "XACT-900", channel: "copy" })] : [] } }));
+      await go(page, `records/person/${id}`);
+      await heading(page, name);
+      const address = page.url();
+      await page.getByRole("button", { name: "Draft a message" }).click();
+      const form = page.getByRole("region", { name: "Draft a message" });
+      const box = form.getByRole("textbox", { name: `What do you want to say to ${name}?` });
+      await expect(box).toBeFocused();
+      await box.fill("the proofs ship on Monday");
+      expect(await wider(page)).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: info.outputPath(`draft-box-${width}.png`) });
+      const sent = page.waitForResponse((r) => r.url().endsWith("/api/handin/sheet"));
+      await form.getByRole("button", { name: "Draft it" }).click();
+      handed = ((await (await sent).json()) as { request: string }).request;
+      await expect(form.getByText("The proofs ship on Monday.")).toBeVisible(LOADED);
+      await expect(form.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
+      await expect(form.getByRole("button", { name: "Edit draft" })).toBeVisible();
+      expect(page.url()).toBe(address);
+      expect(await wider(page)).toBeLessThanOrEqual(0);
+      await form.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath(`draft-shown-${width}.png`) });
+    });
+  }
+
   test("Notes is a screen of its own, reached from the side menu", async ({ page }) => {
     await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Notes", exact: true }).click();
     await heading(page, "Notes");
@@ -412,5 +455,56 @@ test.describe("People and record pages", () => {
     await job.getByLabel(/^Employer/).fill(employer);
     await job.getByRole("button", { name: "Add" }).click();
     await expect(page.getByRole("listitem", { name: employer, exact: true })).toBeVisible(LOADED);
+  });
+
+  test("someone the assistant added is New with who added them, why and Undo, counted in the menu, until the entry is opened (S-2803)", async ({ page, request }, info) => {
+    test.setTimeout(120_000);
+    // A run again on the same server adds two others.
+    const run = info.repeatEachIndex * 10 + info.retry;
+    const again = run ? ` ${run}` : "";
+    const [first, second] = [`Imre Vasko${again}`, `Liesel Marchetti-Oosterhout${again}`];
+    const known = await (await request.get("api/waiting")).json();
+    await request.post("__e2e/add-people", { data: { [first]: 3, [second]: 1 } });
+    await go(page, "records/people");
+    await heading(page, "People");
+    const imre = page.getByRole("row").filter({ has: page.getByRole("link", { name: first, exact: true }) });
+    const liesel = page.getByRole("row").filter({ has: page.getByRole("link", { name: second, exact: true }) });
+    await expect(imre).toContainText(/New\s*Added by .+: you wrote to them 3 times/, LOADED);
+    await expect(liesel).toContainText(/you wrote to them once/);
+    const entry = page.getByRole("navigation", { name: "Views" }).locator("a[data-view='records/people']");
+    await expect(entry.locator("[data-nav-count]")).toHaveText(String((known.people?.total ?? 0) + 2), LOADED);
+    const found = await new AxeBuilder({ page }).include("main").withTags(["wcag2a", "wcag2aa", "wcag22aa"]).analyze();
+    expect(found.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.html} ${n.any.map((c) => c.message).join("; ")}`))).toEqual([]);
+    for (const width of [1440, 1024, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(liesel).toBeVisible(LOADED);
+      await expect.poll(() => wider(page), { message: `wider than ${width}` }).toBeLessThanOrEqual(0);
+      // The words stand under the name and take none of its room: a short name stays on one line. Read in one go, as the page is
+      // still laying itself out right after the window changed.
+      await expect
+        .poll(() =>
+          imre.evaluate((row) => {
+            const name = row.querySelector<HTMLElement>("a[href*='person']")!;
+            const text = document.createRange();
+            text.selectNodeContents(name);
+            const words = row.querySelector("[data-added-by]")!.getBoundingClientRect();
+            return { under: words.top >= name.getBoundingClientRect().bottom - 1, lines: new Set([...text.getClientRects()].map((r) => Math.round(r.top))).size };
+          }), { message: `the name and the words at ${width}` })
+        .toEqual({ under: true, lines: 1 });
+      await imre.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath(`people-new-${width}.png`) });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await liesel.getByRole("button", { name: `Undo adding ${second}`, exact: true }).click();
+    await expect(liesel).toHaveCount(0, LOADED);
+    await expect(page.getByText(`Took ${second} out of People. They won't be added again.`)).toBeVisible();
+
+    await page.getByRole("link", { name: first, exact: true }).first().click();
+    await heading(page, first);
+    await expect(page.getByText(/Added by .+: you wrote to them 3 times/)).toBeVisible(LOADED);
+    await page.screenshot({ path: info.outputPath("person-added-1440.png") });
+    await go(page, "records/people");
+    await expect(imre).toBeVisible(LOADED);
+    await expect(imre.getByText("New", { exact: true })).toHaveCount(0, LOADED);
   });
 });

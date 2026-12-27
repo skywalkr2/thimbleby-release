@@ -29,6 +29,13 @@ test("paragraphs are blank-line separated and a line break inside one is kept", 
   expect(messageHtml("")).toBe("");
 });
 
+test("a list keeps a line for each entry, and nothing copied carries a color, a font or a class of the app's (S-2841)", () => {
+  const text = "Hi Ana,\n\nHere is what is left:\n- the cover\n- the index\n\nThanks";
+  const html = messageHtml(text);
+  expect(html).toBe("<p>Hi Ana,</p><p>Here is what is left:<br>- the cover<br>- the index</p><p>Thanks</p>");
+  expect(html).not.toMatch(/style|class|color|font/);
+});
+
 test("a web address becomes a link whose address and words are escaped, and other schemes stay plain text", () => {
   const docs = `${PLAIN_WEB}docs.example.com`;
   const html = messageHtml(`See ${docs}/a?x=1&y=2, then "${docs}/q"x and javascript:alert(1) and <${PLAIN_WEB}evil.example/>.`);

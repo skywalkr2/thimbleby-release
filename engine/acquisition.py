@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from engine import source_intake as intake
 from engine.legacy_names import private_dir
@@ -136,6 +137,8 @@ class SourceProgress:
     #: How many requests of the first window are held by a wait that carries on by itself (a spending limit, a paused
     #: account, a retry, a restart), counted with the older mail still to read.
     first_held_auto: int = 0
+    #: Whether the last good read is recent enough that one failed check after it is not yet a gap.
+    lately: bool = False
 
 
 @dataclass
@@ -169,7 +172,8 @@ class NewMail:
 
 @dataclass
 class Problem:
-    """A source a check could not read: `kind` is failed, offline or throttled, `source` its label, `why` the plain
+    """A source a check could not read: `kind` is failed, offline, throttled or behind (not read for much longer than
+    the others), `source` its label, `why` the plain
     reason for a failed one. `until` is when a source the service asked to wait on is tried again; `last_read` is when
     the source was last actually read, so a held source says how far its coverage goes."""
 
@@ -217,6 +221,9 @@ class Standing:
     held: list[Hold] = field(default_factory=list)
     queued: list[str] = field(default_factory=list)
     partial: list[str] = field(default_factory=list)
+    #: The labels of the sources that are not up to date for the day (`today_status`) and not only being worked on:
+    #: what the Morning brief calls not up to date, the header tells too.
+    behind: list[str] = field(default_factory=list)
     last_read_at: str | None = None
 
 
@@ -252,6 +259,36 @@ def keep_last_check(store: Any, check: LastCheck) -> None:
     path = _path(store)
     with changing(path):
         write_whole(path, json.dumps(asdict(check), sort_keys=True))
+
+
+def latest_check(store: Any, cfg: Any, found: Acquisition, kept: LastCheck | None, now: datetime) -> LastCheck | None:
+    """What Came in says of the last time the mailboxes were read: the check the person asked for, or, once a mailbox
+    was read by itself after it, that reading. `new` is then what each mailbox's own last reading found, leaving out
+    what the person sent. A mailbox the others have left behind is named with when it was last read, unless its own
+    state already says it can't be read (`SourceProgress.read_state`)."""
+    from engine import watch
+    from engine.connectors import declared_reads, reads
+
+    kinds = declared_reads(watch.connectors(store))
+    sources = {s.id: s for s in cfg.watch.sources if s.enabled and s.role is None}
+    mailboxes = {i: s for i, s in sources.items() if "mail" in reads(s.connector, kinds)}
+    read = [(datetime.fromisoformat(p.last_read_at), p) for p in found.sources if p.last_read_at]
+    read = [(when, p) for when, p in read if p.source in mailboxes]
+    if not read:
+        return kept
+    at = max(when for when, _ in read)
+    if kept is not None and datetime.fromisoformat(kept.at) >= at:
+        return kept
+    here = ZoneInfo(cfg.workspace.user.timezone)
+    check = LastCheck(at=at.astimezone(here).isoformat())
+    for when, p in read:
+        if watch.lately(store, cfg, mailboxes[p.source], when.isoformat(), at):
+            run = watch.last_read(store, p.source)
+            check.read += 1
+            check.new += (run.data.get("new") or 0) if run is not None else 0
+        elif p.read_state == "ok":
+            check.problems.append(Problem("behind", p.label, last_read=when.astimezone(here).isoformat()))
+    return check
 
 
 # ---- the snapshot -------------------------------------------------------------------------------------------------
@@ -478,6 +515,7 @@ def _source_progress(store: Any, cfg: Any, source: Any, now: datetime, reads: _R
 
     last = reads.read.get(source.id)
     progress.last_read_at = str(last.data["started_at"]) if last is not None else None
+    progress.lately = watch.lately(store, cfg, source, progress.last_read_at, now)
     if source.enabled:
         unread = watch.unread(store, cfg, source, now, latest=latest, runs_of=reads.failing)
         if unread is not None:
@@ -621,6 +659,40 @@ def snapshot(
     return found
 
 
+#: The reasons of a hold that wait on the person.
+_PERSON_HOLDS = (CHOICE, GO, BLOCKED, PAUSE)
+
+
+def unworked(progress: SourceProgress) -> int:
+    """Items read from the source for the days now and not yet processed, never older mail's."""
+    c = progress.first_window
+    return c.waiting + c.running + c.held
+
+
+def today_status(progress: SourceProgress) -> tuple[str, str | None, str | None, str | None]:
+    """How the source stands for the day (one of `brief_coverage.STATUSES`), with why, until when and the item to open.
+    The one judgment the Morning brief and the header both tell. Only the latest check and the work of the first window
+    count; a hold on older mail does not. One failed check soon after a good read is no gap: the next one is due."""
+    hold = progress.first_hold
+    if hold in _PERSON_HOLDS:
+        return "needs_action", hold, progress.first_hold_until, progress.first_hold_item
+    if progress.read_state == "failed":
+        return "failed", None, None, None
+    if progress.check in ("throttled", "offline"):
+        return "waiting", f"check_{progress.check}", progress.check_until, None
+    if progress.check == "never" or progress.last_read_at is None:
+        return "waiting", None, None, None
+    if progress.check == "failed" and not progress.lately:
+        return "waiting", "check_failed", None, None
+    if hold is not None:
+        return "waiting", hold, progress.first_hold_until, None
+    if unworked(progress):
+        return "processing", None, None, None
+    if progress.first_window.failed:
+        return "partial", None, None, None
+    return ("stale" if progress.read_state in ("stale", "older_copy", "quiet") else "current"), None, None, None
+
+
 def _standing(sources: list[SourceProgress]) -> Standing:
     """The sources' phases in one (`Standing`). A source that is off takes no part: it is neither waited on nor
     covered."""
@@ -634,6 +706,7 @@ def _standing(sources: list[SourceProgress]) -> Standing:
         held=held,
         queued=[p.label for p in sources if p.phase == QUEUED],
         partial=[p.label for p in sources if p.phase == PARTIAL],
+        behind=[p.label for p in sources if today_status(p)[0] not in ("current", "processing")],
         last_read_at=max(reads) if reads else None,
     )
 
@@ -652,4 +725,8 @@ def _new_mail(unfinished: list[Any]) -> list[dict[str, Any]]:
 
 def current(store: Any, cfg: Any, now: datetime | None = None) -> Acquisition:
     """The snapshot of a store with its kept last check: what the screens' routes serve."""
-    return snapshot(store, cfg, now or datetime.now(UTC), load_last_check(store))
+    now = now or datetime.now(UTC)
+    kept = load_last_check(store)
+    found = snapshot(store, cfg, now, kept)
+    found.last_check = latest_check(store, cfg, found, kept, now)
+    return found

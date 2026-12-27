@@ -84,6 +84,10 @@ def test_signing_in_starts_a_deleted_source_beside_the_inbox_once_with_no_look_b
     assert len([s for s in sources(ws) if s["label"] == "Your deleted mail"]) == 1
     watch = load_config(ws.config_dir, env={}).watch.sources
     assert not source_intake.can_look_back(next(s for s in watch if s.role == "deleted"))
+    # The screens are told which part each is, so deleted mail is never drawn as a second inbox.
+    again, api = _app(ws, load_config(ws.config_dir, env={}))
+    drawn = {s["label"]: s["role"] for s in again.get(f"{api}/watch").json()}
+    assert (drawn["Your deleted mail"], drawn["Your inbox"]) == ("deleted", None)
 
 
 def _requests_of(monkeypatch) -> tuple[str, object]:

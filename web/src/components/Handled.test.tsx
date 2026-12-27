@@ -211,6 +211,18 @@ test("rows are grouped by kind with a count, collapsed, and a group opens to its
   expect(screen.queryByText("Offer n")).not.toBeInTheDocument();
 });
 
+test("mail the person sent is listed by who it went to, never as from them (S-2825)", async () => {
+  const user = userEvent.setup();
+  const mine = { sender: "Me <me@example.com>", sender_name: "Me", address: "me@example.com", sender_known: true };
+  open({
+    "GET handled?tab=read&q=": () => ({ ...READ, groups: [group("kind:other", [read("y", { ...mine, title: "Lunch y", sent_to: "Wren Aldous", sent_to_others: 1 }), read("z", { ...mine, title: "Lunch z", sent_to: "" })])] }),
+  });
+  await user.click(await screen.findByRole("button", { name: /^Read / }));
+  const other = await open_(user, /· 2$/);
+  expect(within(other).getByText("Lunch y").closest("li")).toHaveTextContent("You sent it to Wren Aldous and 1 more");
+  expect(within(other).getByText("Lunch z").closest("li")).toHaveTextContent("You sent it");
+});
+
 test("a sender nobody known has is shown with the address beside the name, on a sender's row and on a message's own", async () => {
   const user = userEvent.setup();
   const from = addr("ana", "example.net");
@@ -364,24 +376,46 @@ test("a row of the read list has Take a closer look, and in its menu the other c
   await user.click(within(other).getByRole("button", { name: "More actions for Lunch q" }));
   expect(await screen.findByRole("menuitem", { name: "Treat as personal" })).toBeInTheDocument();
   expect(screen.getByRole("menuitem", { name: "Always set aside mail like this" })).toBeInTheDocument();
-  // This row has no link from its source, so the way out to the mail service is not offered (Show the message reads it here).
-  expect(screen.queryByRole("menuitem", { name: "Open the message" })).not.toBeInTheDocument();
+  // This row has no link from its source, so the way out to the mail service is not offered; the message opens here.
+  expect(screen.queryByRole("menuitem", { name: /Open in your mail/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("menuitem", { name: "Open the message" }));
+  expect(await screen.findByRole("region", { name: "The message" })).toBeInTheDocument();
 });
 
-test("Open the message is not offered for mail the source gave no link for, even when a saved page exists, and with a link it opens that link as given", async () => {
+test("Open in your mail is not offered for mail the source gave no link for, even when a saved page exists, and with a link it opens that link as given and names the site", async () => {
   const user = userEvent.setup();
   const link = `${WEB}mail.example.com/mail/u/1/#inbox/abc`;
-  const opened = vi.spyOn(window, "open").mockImplementation(() => null);
   open({ "GET handled?tab=set_aside&q=": () => ({ ...ASIDE, groups: [group("kind:sales", [row("a", { saved: "SRC-a" }), row("b", { link })])] }) });
   const sales = await open_(user, /^Sales, promotions and social updates · 2$/);
   await user.click(within(sales).getByRole("button", { name: "More actions for Offer a" }));
   expect(await screen.findByRole("menuitem", { name: "Always set aside mail like this" })).toBeInTheDocument();
-  expect(screen.queryByRole("menuitem", { name: "Open the message" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: /Open in your mail/ })).not.toBeInTheDocument();
   await user.keyboard("{Escape}");
   await user.click(within(sales).getByRole("button", { name: "More actions for Offer b" }));
-  await user.click(await screen.findByRole("menuitem", { name: "Open the message" }));
-  expect(opened).toHaveBeenCalledWith(link, "_blank", "noopener,noreferrer");
-  opened.mockRestore();
+  const out = await screen.findByRole("menuitem", { name: /Open in your mail/ });
+  expect(out).toHaveTextContent("Opens mail.example.com");
+  expect(out).toHaveAttribute("href", link);
+  expect(out).toHaveAttribute("target", "_blank");
+  await user.click(screen.getByRole("menuitem", { name: "Open the message" }));
+  expect(await screen.findByRole("region", { name: "The message" })).toBeInTheDocument();
+});
+
+test("in a sender's opened messages, and on the read list, each message's own menu opens it in the person's mail (S-2755)", async () => {
+  const user = userEvent.setup();
+  const link = (id: string) => `${WEB}mail.example.com/m/${id}`;
+  open({
+    "GET handled?tab=set_aside&q=": () => ({ ...ASIDE, groups: [group("kind:sales", ["a", "b"].map((id) => row(id, { link: link(id), sender_group: "shop", sender_name: "The shop", sender_known: true })))] }),
+    "GET handled?tab=read&q=": () => ({ ...READ, groups: [group("kind:other", [read("q", { title: "Lunch q", link: link("q") })])] }),
+  });
+  const sales = await open_(user, /^Sales, promotions and social updates · 2$/);
+  await user.click(within(sales).getByRole("button", { name: "The shop" }));
+  await user.click(within(sales).getByRole("button", { name: "More actions for Offer b" }));
+  expect(await screen.findByRole("menuitem", { name: /Open in your mail/ })).toHaveAttribute("href", link("b"));
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: /^Read \d/ }));
+  const other = await open_(user, /^Other mail · 1$/);
+  await user.click(within(other).getByRole("button", { name: "More actions for Lunch q" }));
+  expect(await screen.findByRole("menuitem", { name: /Open in your mail/ })).toHaveAttribute("href", link("q"));
 });
 
 test("a set-aside message opens whole in the side panel: every sentence as sent, each link said as its domain, never live markup, with Open in your mail at the top", async () => {
@@ -512,13 +546,13 @@ test("a kind shows its five biggest senders and Show N more senders for the rest
   expect(shown()).toHaveLength(7);
 });
 
-test("Open the message is not offered for a message with neither a link nor a saved page", async () => {
+test("Open in your mail is not offered for a message with neither a link nor a saved page", async () => {
   const user = userEvent.setup();
   open();
   const sales = await open_(user, SALES);
   await user.click(within(sales).getAllByRole("button", { name: /^More actions for/ })[0]);
   expect(await screen.findByRole("menuitem", { name: "Always set aside mail like this" })).toBeInTheDocument();
-  expect(screen.queryByRole("menuitem", { name: "Open the message" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: /Open in your mail/ })).not.toBeInTheDocument();
 });
 
 test("Bring it in with no side to choose hands the mail in with the version read, offers Always for the sender, and Undo sets it aside again", async () => {

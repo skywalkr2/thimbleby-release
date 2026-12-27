@@ -1,6 +1,7 @@
 // A drawer from the right, 480px wide and the full height of the window (design 7.12, 7.13): for forms and hand-in, so the list stays visible. It has a sticky footer for
-// its actions, closes with Esc, and when it holds unsaved text (`dirty`) the X, Esc or a click outside asks first, under the
-// X, instead of losing it. Focus returns to what opened it when it closes.
+// its actions, closes with Esc, and when it holds unsaved text (`dirty`) the X, Esc, a click outside or the browser's Back asks first,
+// under the X, instead of losing it; the same once more, with the question up, closes it as Discard does. Focus returns to what opened
+// it when it closes.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Dialog, Heading } from "react-aria-components";
 import { useBackCloses } from "../lib/back-closes";
@@ -8,11 +9,15 @@ import { useCursorRef } from "../lib/cursor";
 import { useWords } from "../lib/wording";
 import { restoreFocus } from "../components/ModalPanel";
 import { Button } from "./Button";
+import { Icon } from "./Icon";
 import { IconButton } from "./IconButton";
 import { Overlay } from "./Overlay";
 import { PartBoundary } from "./PartBoundary";
 import { PaneTitle } from "./PaneTitle";
 import styles from "./Drawer.module.css";
+
+/** Two presses this close together (in milliseconds) are one double click: it asks, and never discards. */
+const ONE_PRESS_MS = 400;
 
 export function Drawer(props: {
   open: boolean;
@@ -68,9 +73,17 @@ export function Drawer(props: {
   };
   // The last place in the drawer's body the cursor was (a click on the X moves it there first): "Keep editing" puts it back.
   const before = useRef<HTMLElement | null>(null);
-  const attempt = () => {
-    if (props.dirty) setGuarding(true);
-    else close();
+  const asked = useRef(0);
+  /** Whether it closed: with unsaved text the first press asks, and the next one closes. */
+  const attempt = (): boolean => {
+    const now = Date.now();
+    if (props.dirty && (!guarding || now - asked.current < ONE_PRESS_MS)) {
+      asked.current = now;
+      setGuarding(true);
+      return false;
+    }
+    close();
+    return true;
   };
   // The question takes the cursor on "Keep editing" as it appears, so a key press answers it.
   const keep = useRef<HTMLButtonElement>(null);
@@ -83,13 +96,10 @@ export function Drawer(props: {
     wasGuarding.current = guarding;
     if (ended && before.current?.isConnected) before.current.focus();
   }, [guarding]);
-  // The browser's Back is Close: with unsaved text it asks first, as Esc does, and the entry it took off is put back.
+  // The browser's Back is Close: with unsaved text it asks first, as Esc does, and the entry it took off is put back until it closes.
   const attemptRef = useRef(attempt);
   attemptRef.current = attempt;
-  useBackCloses(props.open, () => {
-    attemptRef.current();
-    return !props.dirty;
-  });
+  useBackCloses(props.open, () => attemptRef.current());
   return (
     <Overlay
       kind="drawer"
@@ -112,7 +122,10 @@ export function Drawer(props: {
           {guarding && (
             <div className={styles.guarding} data-drawer-guard="">
               <p className={styles.guard} role="alert">
-                {t("drawer.discard_ask")}
+                <Icon name="alert" size={16} />
+                <span>
+                  {t("drawer.discard_ask")} <span className={styles.again}>{t("drawer.discard_again")}</span>
+                </span>
               </p>
               <Button ref={keep} onClick={() => setGuarding(false)}>
                 {t("drawer.keep_editing")}

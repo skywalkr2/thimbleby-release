@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from engine import knowledge, provenance
+from engine import knowledge, mail_reach, provenance
 from engine.cleaning import normalize
 from engine.records import Scope
 from engine.storage.store import id_number
@@ -176,6 +176,11 @@ def same_reach(view: Any, cfg: Any, one: Any, two: Any) -> bool:
     return _reach_of(view, cfg, one) == _reach_of(view, cfg, two)
 
 
+def _says_it_for(one: dict[str, Any], two: dict[str, Any]) -> bool:
+    """Whether an entry already covers the mail another is for: it is for any mail, or for the same sender's."""
+    return not one.get("mail") or mail_reach.same_sender(one.get("mail"), two.get("mail"))
+
+
 def corroboration(view: Any, data: dict[str, Any], cfg: Any = None) -> int:
     """How many different messages agree on an entry: its own evidence and what was merged into it. With `cfg` and
     more than one side, only evidence from the entry's own sides counts: another side's agreement is not agreement
@@ -233,6 +238,7 @@ def duplicate_of(
         and s.data.get("status") in ("active", "proposed")
         and _same_subject(subject, subject_of(kind, s.data), alike)
         and scopes_overlap(s.data.get("applies_to") or {}, data.get("applies_to") or {})
+        and _says_it_for(s.data, data)
         and same_reach(view, cfg, s.data, data)
     ]
     found.sort(key=lambda s: (s.data["status"] != "active", id_number(s.id) or 0))
@@ -293,6 +299,7 @@ def taken_out(
             same
             and not knowledge.disagrees(kind, d, data)
             and scopes_overlap(d.get("applies_to") or {}, data.get("applies_to") or {})
+            and (not data.get("mail") or _says_it_for(d, data))
             and same_reach(view, cfg, d, data)
         ):
             return stored

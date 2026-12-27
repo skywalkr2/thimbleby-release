@@ -78,3 +78,17 @@ test("with nothing at all, the count is nothing and Today says so", async () => 
   await waitFor(() => expect(screen.getByTestId("menu")).toHaveTextContent("0"));
   await waitFor(() => expect(saysNothing()).toBe(true));
 });
+
+test("a suggested area is not one of the things that need the person: the menu counts none, Today says so, and the suggestion stands after it", async () => {
+  const area = { key: "area:AREA-1", group: "review", kind: "area", text: "Dentist", subject: "AREA-1", reason: "They are about your teeth.", count: 2, names: ["One", "Two"], untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {} } as unknown as S["QueueLineView"];
+  show({ "GET today/queue": () => [area] });
+  await waitFor(() => expect(screen.getByTestId("menu")).toHaveTextContent("0"));
+  const row = await waitFor(() => {
+    const found = document.querySelector('[data-queue-line="area"]');
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  const none = document.querySelector("[data-queue-empty], [data-all-clear]");
+  expect(none).not.toBeNull();
+  expect(none!.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});

@@ -375,3 +375,23 @@ def test_a_workspace_with_one_side_drafts_at_once_as_before(env):
     release(store, cfg, cs, 0)
     assert len(store.read().list("act")) == 1
     assert [r for r in store.read().list("request") if r.data.get("needs_side")] == []
+
+
+@pytest.mark.parametrize("where", ["on no side", "on a side"])
+def test_a_note_that_says_to_do_something_and_names_nobody_is_read_as_the_persons_own_to_do(four, where):
+    """ "Book the photographer for the gala." is a to-do for the person, not a message asking somebody to do it: the
+    reading is told so, whether or not it may draft a message, and what it answers is filed as theirs."""
+    note = "Book the photographer for the gala."
+    seen = []
+
+    def respond(task) -> str:
+        seen.append(" ".join(f"{task.instructions} {task.stable} {task.request}".split()))
+        op = {"op": "action.add", "text": "Book the photographer for the gala", "owners": ["me"]}
+        return json.dumps({"summary": "Filed it.", "ops": [{**op, "evidence": {"quote": note}}]})
+
+    side = {"project": four.ids["job"]} if where == "on a side" else {}
+    run(four, hand(four, note, **side), respond)
+    assert "names nobody to tell or ask" in seen[0] and "it is the user's own to-do" in seen[0]
+    (made,) = [a for a in four.store.read().list("action") if a.data["text"].startswith("Book the photographer")]
+    assert [o["person"] for o in made.data["owners"]] == [four.cfg.workspace.user.person]
+    assert not four.store.read().list("act")

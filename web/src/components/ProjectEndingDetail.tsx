@@ -7,6 +7,7 @@ import { api } from "../lib/api";
 import { useAct } from "../lib/act";
 import { dropToast, notesWords } from "../lib/drop-notes";
 import type { QueueLine } from "../lib/today";
+import { heldEffect } from "../lib/queue-words";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Pill } from "../ui/Pill";
@@ -90,6 +91,9 @@ export function ProjectEndingDetail(props: { line: QueueLine }) {
           </ul>
         </div>
       )}
+      {(view.comes_with ?? []).map((each) => (
+        <p key={each.field}>{heldEffect(each, t, tn)}</p>
+      ))}
       <div className={styles.answers}>
         <Button size="sm" variant="secondary" onClick={keepProject}>
           {t("project_ending.keep_project")}

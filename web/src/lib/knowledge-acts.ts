@@ -63,11 +63,23 @@ export function useKnowledgeActs() {
         undefined,
         { once: `knowledge:${item.id}:wrong`, key: `knowledge:${item.id}`, changed },
       ),
-    /** Bring a retired or set-aside entry back into use. */
-    reuse: (item: Target) =>
+    /** What is right instead of something just taken out: kept at once as the person's own words, with Undo, unless it comes back to be
+     * read over first (`why`), which changes nothing and says nothing. The box shows a failure itself. */
+    right: (item: { id: string }, words: string, confirmed: boolean, on: { failed: (err: unknown) => void; undone: () => void }) =>
+      act(
+        () => api.rightKnowledge(item.id, words, confirmed),
+        (done) => {
+          const made = done.changeset;
+          return made ? { message: t("knowledge.toast.right"), undo: () => api.undo(made).finally(on.undone) } : undefined;
+        },
+        on.failed,
+        { once: `knowledge:${item.id}:right`, key: `knowledge:${item.id}` },
+      ),
+    /** Bring a retired or set-aside entry back into use, or, with `first`, put one that never was in use. */
+    reuse: (item: Target, first = false) =>
       act(
         () => api.reuseKnowledge(item.id, item.version),
-        (done) => ({ message: t("knowledge.toast.reused"), undo: undo(done) }),
+        (done) => ({ message: t(first ? "knowledge.toast.used" : "knowledge.toast.reused"), undo: undo(done) }),
         undefined,
         { once: `knowledge:${item.id}:reuse`, key: `knowledge:${item.id}`, changed },
       ),

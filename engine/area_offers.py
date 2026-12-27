@@ -89,12 +89,13 @@ def _taken_names(view: Any, cfg: Any) -> set[str]:
 @dataclass(frozen=True)
 class Reach:
     """What an area the person turned down held: its `name`, the senders and conversations of its items (the person
-    themselves is never a sender), and the lesson it left, if any."""
+    themselves is never a sender), the lesson it left, if any, and the offer's id."""
 
     name: str
     senders: frozenset[str]
     threads: frozenset[tuple[Any, ...]]
     lesson: str | None = None
+    offer: str = ""
 
 
 def _marks(view: Any, cfg: Any, kind: str, record_id: str) -> tuple[str | None, tuple[Any, ...] | None]:
@@ -137,6 +138,7 @@ def declined_reach(view: Any, cfg: Any) -> list[Reach]:
                     frozenset(senders),
                     frozenset(threads),
                     lesson.id if lesson is not None else None,
+                    offer.id,
                 )
             )
     return found

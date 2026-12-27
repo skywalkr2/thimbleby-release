@@ -241,7 +241,10 @@ test.describe("the calendar page", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     // Five weeks ahead, where no other test adds anything, so the entry is the only one of its week and covers none of theirs.
     const saturday = new Date(`${await seed(page)}T12:00:00Z`);
-    saturday.setUTCDate(saturday.getUTCDate() - ((saturday.getUTCDay() + 6) % 7) + 5 + 5 * 7);
+    // Counted from the first day of the week the page draws, which on a Sunday is that day or six days back.
+    const starts = ((await (await page.request.get("api/schedule")).json()) as { week_starts_on: number }).week_starts_on;
+    const into = (saturday.getUTCDay() + 6 - starts + 7) % 7;
+    saturday.setUTCDate(saturday.getUTCDate() - into + ((5 - starts + 7) % 7) + 5 * 7);
     const made = await page.request.post("api/calendar/meetings", { data: { what: "Visit the market", day: saturday.toISOString().slice(0, 10), time: "10:00" } });
     expect(made.ok()).toBe(true);
     await open(page);
@@ -257,6 +260,8 @@ test.describe("the calendar page", () => {
     for (const width of [390, 768, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(line).toBeVisible(LOADED);
+      // The page as it is drawn at its new width.
+      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       const size = await measure(page);
       expect(size.page).toBeLessThanOrEqual(size.window);
       await page.screenshot({ path: info.outputPath(`weekend-holds-${width}.png`) });

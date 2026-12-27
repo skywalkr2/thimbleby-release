@@ -185,7 +185,8 @@ test.describe('"Just me" sees no work words', () => {
     });
     await heading(page, "People");
     const row = page.getByRole("row").filter({ hasText: seeded.person.name });
-    await expect(row).toContainText(seeded.person.relation, LOADED);
+    // Kept in the person's own words ("my …") and said to them ("your …").
+    await expect(row).toContainText(seeded.person.relation.replace(/^my /, "your "), LOADED);
     await expect(page.getByRole("combobox", { name: "Organization" })).toHaveCount(0);
     await expect(page.getByRole("heading", { name: /Organizations/ })).toHaveCount(0);
   });
@@ -381,7 +382,7 @@ test.describe('"Just me" sees no work words', () => {
       // and the to-dos are in To-dos), and it says nobody has a follow-up yet (X31).
       await go(page, "work/followups");
       await heading(page, "Follow-ups");
-      const place = page.getByText("A follow-up starts when you hand in a message or add a to-do for someone. It shows here until they answer.");
+      const place = page.getByText("A follow-up starts when you ask someone for something in mail you send, hand in a message or add a to-do for someone. It shows here until they answer.");
       await expect(place).toBeVisible();
       await expect(page.getByText(seeded.question.title)).toHaveCount(0);
       await expect(page.locator("[data-detail-pane]")).toHaveCount(0);

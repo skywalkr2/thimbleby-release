@@ -1,0 +1,147 @@
+"""What the assistant wrote about the person, said to them (design 7.12). A stored fact, reason or lesson may name the
+person, or call them "the user"; on their own screens it says "you". The record keeps its words, which others may read.
+Only what is plainly about the person changes: a longer name that holds theirs, words between quotation marks, a
+sentence about a name itself, and one where it can't be told who does what stay as they were written. A day written
+year-month-day is written as the person's days are.
+
+A plain function on text; the words it goes by are the language's (`language.to_you`)."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from typing import Any
+
+from engine.language_words import language_words
+from engine.written_dates import plain_dates
+
+#: Words between quotation marks, which are somebody's own.
+_QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”")
+#: The next word after a place in a text, "isn't" included.
+_NEXT = re.compile(r"\s+([A-Za-z]+(?:n['’]t)?)(?![\w'’@-])")
+#: Where a sentence ends: not after the letter that stands for a middle name.
+_END = re.compile(r"(?<!\b[A-Z])[.!?](?=\s|$)")
+_OWN = r"['’][sS]"
+
+
+def _names(view: Any, pm: str | None) -> tuple[str, str]:
+    """The person's full name, and their first name when nobody else on file has it."""
+    me = view.get("person", pm) if pm else None
+    if me is None:
+        return "", ""
+    full = " ".join(str(me.data["full_name"]).split())
+    first = " ".join(str(me.data.get("first_name") or "").split()) or full.split(" ")[0]
+    shared = any(
+        p.id != pm and str(p.data.get("full_name") or "").split()[:1] == [first]
+        for p in view.shared_mentioning("person", first)
+    )
+    return full, "" if shared else first
+
+
+def _with_you(verb: str) -> str:
+    """The form of a verb that goes with "you": "carries" is "carry"."""
+    if verb.endswith("ies") and len(verb) > 4:
+        return verb[:-3] + "y"
+    return verb[:-2] if re.search(r"(?:ss|sh|ch|x|zz|o)es$", verb) else verb[:-1]
+
+
+def speaker(view: Any, cfg: Any, pm: str | None = None) -> Callable[[str], str]:
+    """What says a stored text to the person. Their name is read once, so a whole list is said with one speaker."""
+    from engine.facts import TITLES
+    from engine.sides import word
+
+    if cfg is None:
+        return lambda text: text
+    pm = pm or cfg.workspace.user.person
+    fmt = cfg.language.messages.date_format
+    you, your = word(cfg, "fact.you"), word(cfg, "fact.your")
+    lists = {
+        name: {str(w).lower() for w in language_words(cfg.language.to_you, name)}
+        for name in (
+            "verbs",
+            "how_often",
+            "clause_words",
+            "name_mentions",
+            "everyday_names",
+            "person_words",
+            "after_person",
+        )
+    }
+    verbs = dict(pair.split() for pair in lists["verbs"] if len(pair.split()) == 2)
+    full, first = _names(view, pm)
+    parts = full.split(" ")
+    names = [re.escape(full)] if full else []
+    if len(parts) > 1:
+        names.append(rf"{re.escape(parts[0])}(?:\s+[A-Z]\.?)?\s+{re.escape(parts[-1])}")
+    if first:
+        names.append(re.escape(first))
+    options = []
+    if names:
+        # A name typed in small letters is still theirs where "'s" follows it.
+        options += [rf"(?:{'|'.join(names)})(?:{_OWN})?", rf"(?i:{'|'.join(names)}){_OWN}"]
+    if lists["person_words"]:
+        options.append(rf"(?i:{'|'.join(re.escape(w) for w in sorted(lists['person_words']))})(?:{_OWN})?")
+    if not options:
+        return lambda text: plain_dates(text, fmt)
+    meant = re.compile(rf"(?<![\w@./-])(?:{'|'.join(options)})(?![\w@/-]|\.\w)")
+    of_a_name = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, sorted(lists['name_mentions'])))})(?!\w)", re.I)
+
+    def followed(text: str, end: int, *, subject: bool, generic: bool) -> tuple[int, str] | None:
+        """Where the words after "you" go on and what stands in between, its verb in the form "you" takes; None when it
+        can't be told what the next word is there. `generic` says the name was a word such as "the user"."""
+        between, at = "", end
+        found = _NEXT.match(text, at)
+        while found is not None and found[1].lower() in lists["how_often"]:
+            between, at = between + found[0], found.end()
+            found = _NEXT.match(text, at)
+        if found is None:
+            return at, between
+        verb, gap = found[1], found[0][: found.start(1) - found.start()]
+        if verb.lower() in verbs:
+            return found.end(), between + gap + verbs[verb.lower()]
+        if generic:  # "the user guide" is not about them
+            plain = verb.lower() in lists["after_person"] or verb.endswith("ed")
+            return (at, between) if plain else None
+        if verb.endswith("s") and not verb.endswith("ss"):
+            return (found.end(), between + gap + _with_you(verb)) if subject else None
+        return at, between
+
+    def say(text: str) -> str:
+        text = plain_dates(text, fmt)
+        quoted = [q.span() for q in _QUOTED.finditer(text)]
+        ends = [0, *(e.end() for e in _END.finditer(text)), len(text)]
+        out, done = [], 0
+        for found in meant.finditer(text):
+            start, end = found.span()
+            if start < done or any(a <= start < b for a, b in quoted):
+                continue
+            if of_a_name.search(text, max(e for e in ends if e <= start), min(e for e in ends if e >= end)):
+                continue
+            owned = re.search(rf"{_OWN}$", found[0]) is not None
+            called = found[0][:-2] if owned else found[0]
+            generic = called.lower() in lists["person_words"]
+            alone = not generic and " " not in called
+            before = text[:start].rstrip()
+            last = re.search(r"(\w+)(\.?)$", before)
+            title = last is not None and last[1].casefold() in TITLES
+            opens = not title and (not before or before[-1] in ".!?")
+            # A first name is the person's only where it stands alone, not inside a longer name.
+            if alone and (title or (not opens and last is not None and last[1][:1].isupper())):
+                continue
+            put, tail = your if owned else you, ""
+            if not owned:
+                after = _NEXT.match(text, end)
+                if alone and (called.lower() in lists["everyday_names"] or (after and after[1][:1].isupper())):
+                    continue
+                if opens and text[end : end + 1] == ",":
+                    continue  # who they are follows, and it may be somebody of the same name
+                subject = opens or (last is not None and last[1].lower() in lists["clause_words"])
+                goes_on = followed(text, end, subject=subject, generic=generic)
+                if goes_on is None:
+                    continue
+                end, tail = goes_on
+            out += [text[done:start], put[:1].upper() + put[1:] if opens else put, tail]
+            done = end
+        return "".join([*out, text[done:]])
+
+    return say

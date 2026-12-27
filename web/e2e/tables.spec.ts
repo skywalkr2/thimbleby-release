@@ -88,6 +88,26 @@ test("at 1280px the pane overlays the Projects table instead of squeezing it", a
   expect(await brokenWords(page)).toEqual([]);
 });
 
+// Beside a pane in a middle window a row is as tall as its words: its two buttons stay on one line, and no value is cut (S-2811, S-2824).
+test("People beside its pane at 1024px has rows as tall as their words, with the row's buttons on one line", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 860 });
+  await open(page, "records/people");
+  const table = page.getByRole("main").getByRole("table").first();
+  await table.locator("tbody tr[data-row]").nth(1).locator("td").nth(1).click();
+  await expect(page.locator("[data-split]").first()).toHaveAttribute("data-pane", "beside");
+  const rows = await table.locator("tbody tr[data-row]").evaluateAll((all) =>
+    all.map((row) => {
+      const cells = Array.from(row.querySelectorAll("td"));
+      const range = document.createRange();
+      const words = cells.slice(0, -1).map((cell) => (range.selectNodeContents(cell), range.getBoundingClientRect().height));
+      const tops = Array.from(cells[cells.length - 1].querySelectorAll("button")).map((b) => b.getBoundingClientRect()).map((b) => Math.round(b.top + b.height / 2));
+      return { name: cells[0].textContent, spare: Math.round(row.getBoundingClientRect().height - Math.max(...words)), lines: new Set(tops).size };
+    }),
+  );
+  expect(rows.length).toBeGreaterThan(1);
+  expect(rows.filter((r) => r.spare > 24 || r.lines > 1)).toEqual([]);
+});
+
 // S-1139: at 724x750 with the side menu open, a person's name is shown whole before any optional column takes room.
 test("People at 724px wide shows every full name, none cut to an ellipsis", async ({ page }) => {
   await page.setViewportSize({ width: 724, height: 750 });

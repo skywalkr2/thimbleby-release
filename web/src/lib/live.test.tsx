@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { ApiError } from "./api";
 import { tagRead } from "./read-version";
-import { BACKGROUND_READ_WINDOW_MS, BURST_HOLD_MS, CONNECT_LIMIT_MS, PROBE_RETRY_MS, REOPEN_MS, RETRY_BEFORE_OFFLINE_MS, catchUp, familiesFor, familiesOf, inFamilies, invalidateFor, kindsOf, queueEvent, readInOrder, servedHere, unmapped, useLive } from "./live";
+import { BACKGROUND_READ_WINDOW_MS, BURST_HOLD_MS, CONNECT_LIMIT_MS, PROBE_RETRY_MS, REOPEN_MS, RETRY_BEFORE_OFFLINE_MS, catchUp, familiesFor, familiesOf, inFamilies, invalidateFor, kindsOf, queueEvent, readInOrder, readsFailed, servedHere, unmapped, useLive } from "./live";
 
 /** Whether a change to these kinds reads this query again. */
 const reads = (kinds: string[], ...key: string[]) => inFamilies(key, new Set(familiesFor(kinds)));
@@ -858,6 +859,22 @@ test("a read that fails says so and keeps the old time; the next good read clear
   expect(result.current.lastUpdate).not.toBe(first);
   stop();
   vi.unstubAllGlobals();
+});
+
+test("a part the page has none of is no failed refresh; a read the server could not answer is (S-2812)", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const watch = async (key: string, status: number) => {
+    const observer = new QueryObserver(client, { queryKey: [key], queryFn: () => Promise.reject(new ApiError(status, "")) });
+    const stop = observer.subscribe(() => undefined);
+    await waitFor(() => expect(client.getQueryState([key])!.status).toBe("error"));
+    return stop;
+  };
+  await watch("missing", 404);
+  expect(readsFailed(client)).toBe(false);
+  const stop = await watch("broken", 500);
+  expect(readsFailed(client)).toBe(true);
+  stop();
+  expect(readsFailed(client)).toBe(false);
 });
 
 test("Refresh pressed twice reads once: the second press does nothing while the first is out", async () => {

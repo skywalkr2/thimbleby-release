@@ -70,6 +70,12 @@ async function learnedToday(
       items = items.filter((i) => i.id !== id);
       return route.fulfill({ json: { changeset: "CS-901" } });
     });
+    const mine = item({ id: "LES-9", kind: "lesson", term: null, meaning: null, text: "It is the shop's own courier.", learned_from: "person", trust: "trusted", activated: "person_note", messages: 0, only_mail_from: "Annis Vey" });
+    await page.route("**/api/knowledge/*/right", (route) => {
+      posted.push({ path: new URL(route.request().url()).pathname, body: route.request().postDataJSON() });
+      items = [mine, ...items];
+      return route.fulfill({ json: { changeset: "CS-902", entry: mine, why: null, applies_to: scope, only_mail_from: "Annis Vey" } });
+    });
     await openScreen(page, "work/handled");
     const block = page.locator("[data-learned-today]");
     await expect(block).toContainText("Learned today: 2 things");
@@ -99,6 +105,18 @@ async function learnedToday(
     expect(posted).toHaveLength(1);
     expect(posted[0].path).toMatch(/\/api\/knowledge\/GLOSS-1\/wrong$/);
     expect(posted[0].body).toEqual({ read_version: 2 });
+    // Its place holds one box, with the cursor in it; what is typed then stands there (S-2847).
+    const box = rows.nth(0).getByRole("textbox", { name: /What's right instead\?/ });
+    await expect(box).toBeFocused();
+    await expect(rows.nth(0)).toContainText("No longer used: GOFO");
+    await page.screenshot({ path: test.info().outputPath("box.png") });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    await box.fill("It is the shop's own courier.");
+    await box.press("Enter");
+    await expect(rows.nth(0)).toContainText("It is the shop's own courier.");
+    await expect(rows.nth(0).getByRole("button", { name: /^That's wrong: / })).toBeVisible();
+    await expect(rows).toHaveCount(2);
+    expect(posted[1].body).toEqual({ words: "It is the shop's own courier.", confirmed: false });
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
 }

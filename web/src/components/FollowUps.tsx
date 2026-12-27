@@ -18,6 +18,7 @@ import { itemKey, notSaid, type MessageBase, type MessageItem } from "../lib/mes
 import { sendKeyTo, useRowKeys, type RowKey } from "../lib/keys";
 import { choiceRow, useListChoice, type ListChoice } from "../lib/list-choice";
 import { useIsNarrow, useMediaQuery } from "../lib/media";
+import { PANE_QUERY } from "../lib/widths";
 import { showRow, useReveal } from "../lib/reveal";
 import { onSide, useSideFilter, useSides, type SideChoice } from "../lib/sides";
 import { useToasts } from "../lib/toasts";
@@ -259,9 +260,9 @@ export function FollowUps(props: { compact?: boolean }) {
     filter === "send" ? s.to_send > 0 : filter === "later" ? laterRows(s) > 0 : waitingQuestions(s).length + waitingActions(s).length > 0,
   );
   const people = groupPeople(shown);
-  // The list | detail choice (design 7.13): beside the list the first row is chosen as the list opens; below 1024px a row opens
+  // The list | detail choice (design 7.13): beside the list the first row is chosen as the list opens; without the room a row opens
   // its detail as a drawer.
-  const beside = useMediaQuery("(min-width: 1024px)") && !compact;
+  const beside = useMediaQuery(PANE_QUERY) && !compact;
   // What waits to go out is the first part of To send, ahead of the messages: one list, one detail.
   const acts = useWaitingActs();
   const actsFailure = useLoadFailure(acts);
@@ -439,7 +440,6 @@ export function FollowUps(props: { compact?: boolean }) {
         <ListDetail
           title={selectedAct ? actTitle(selectedAct, t) : selected ? selected.name : ""}
           onClose={choice.close}
-          fit={FOLLOWUPS_FIT}
           detailKey={selectedAct ? `${selectedAct.id}:${selectedAct.fingerprint}` : selected ? selected.person : undefined}
           detail={
             selectedAct ? (
@@ -486,8 +486,6 @@ export function FollowUps(props: { compact?: boolean }) {
 }
 
 /** What the person's own section says it holds: decisions, questions and to-dos. */
-/** The width the list needs beside the pane: a name, one line under it and the primary. */
-const FOLLOWUPS_FIT = 420;
 
 /** The cursor goes to the message in the detail once it is on screen (a drawer takes a moment to open). */
 function focusMessage(tries = 12): void {

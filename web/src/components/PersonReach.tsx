@@ -10,6 +10,7 @@ import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { OnFile, onFile, saysOnFile, type OnFilePerson } from "./OnFile";
 import { heldReach } from "./PersonForm";
+import { AddressText } from "../ui/AddressText";
 import styles from "./PersonReach.module.css";
 import { useWrite } from "../lib/write";
 import { undone } from "../lib/undo-outcome";
@@ -83,7 +84,7 @@ export function PersonReach(props: {
     <div className={styles.reach}>
       {values.map((value) => (
         <div key={value} className={styles.value}>
-          <span>{value}</span>
+          <span><AddressText text={value} /></span>
           <Button variant="quiet" size="sm" className={styles.remove} aria-label={t("person.remove_value", { value })} onClick={() => void remove(value)}>
             {t("setup.remove")}
           </Button>

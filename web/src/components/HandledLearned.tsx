@@ -4,14 +4,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef } from "react";
 import { api, type S } from "../lib/api";
-import { useKnowledgeActs } from "../lib/knowledge-acts";
+import { useAfterWrong } from "../lib/after-wrong";
 import { learnedLine } from "../lib/knowledge";
-import { outsideMark } from "../lib/outside-mark";
+import { fromSomebodyElse, outsideMark } from "../lib/outside-mark";
 import { useReadable } from "../lib/readable";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
-import { Row } from "../ui/Row";
+import { Row, RowItem } from "../ui/Row";
+import { RightInstead } from "./RightInstead";
 import styles from "./Knowledge.module.css";
+
+const NONE: S["KnowledgeView"][] = [];
 
 export function HandledLearned() {
   const words = useWords();
@@ -20,13 +23,13 @@ export function HandledLearned() {
     queryKey: ["learned-today"],
     queryFn: api.learnedToday,
   });
-  const acts = useKnowledgeActs();
   const readable = useReadable();
   const id = useId();
   const page = useRef<HTMLDetailsElement>(null);
-  const items: S["KnowledgeView"][] = found.data?.items ?? [];
-  if (items.length === 0) return null;
-  const mark = outsideMark(items.map((i) => i.trust === "untrusted"));
+  const items: S["KnowledgeView"][] = found.data?.items ?? NONE;
+  const after = useAfterWrong(items);
+  if (after.places.length === 0) return null;
+  const mark = outsideMark(items.map(fromSomebodyElse));
   return (
     <details ref={page} className="more-options" data-learned-today="">
       <summary id={`${id}-title`}>
@@ -35,7 +38,13 @@ export function HandledLearned() {
       <p className="hint">{t("handled.learned.hint")}</p>
       {mark === "list" && <p className={styles.quiet}>{t("knowledge.outside")}</p>}
       <ul className={styles.list} aria-label={t("handled.learned.list")}>
-        {items.map((item) => {
+        {after.places.map(({ item, shows, said }) => {
+          if (shows !== "item")
+            return (
+              <RowItem key={item.id}>
+                <RightInstead entry={item} text={readable(item.term || item.text)} said={said} onSaid={(entry) => after.said(item, entry)} />
+              </RowItem>
+            );
           const line = learnedLine(
             {
               term: item.term ?? "",
@@ -51,7 +60,7 @@ export function HandledLearned() {
               key={item.id}
               data-learned-today-row={item.id}
               title={readable(line)}
-              meta={mark === "rows" && item.trust === "untrusted" ? t("knowledge.outside.row") : undefined}
+              meta={mark === "rows" && fromSomebodyElse(item) ? t("knowledge.outside.row") : undefined}
               primary={
                 <Button
                   size="sm"
@@ -59,7 +68,7 @@ export function HandledLearned() {
                   aria-label={t("knowledge.wrong_named", {
                     text: item.term || item.text,
                   })}
-                  onClick={() => void acts.wrong(item)}
+                  onClick={() => void after.wrong(item)}
                 >
                   {t("knowledge.wrong")}
                 </Button>

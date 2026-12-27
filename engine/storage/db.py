@@ -151,6 +151,8 @@ INDEXES = {
     "WHERE kind='request' AND deleted=0",
     "snapshot_key": "ON records(json_extract(data, '$.source'), json_extract(data, '$.key')) "
     "WHERE kind='snapshot' AND deleted=0",
+    # The titles of what was read, so the few that hold a word are found without opening the rest.
+    "snapshot_title": "ON records(json_extract(data, '$.title')) WHERE kind='snapshot' AND deleted=0",
     # A read of one kind's ledger entries, oldest first, walks that kind's entries only, not the whole ledger.
     "ledger_kind_seq": "ON ledger(kind, seq)",
     # The entries one change wrote (what Undo and a change's card read) are found by the change, not by a walk.

@@ -172,7 +172,7 @@ test("a Came in row opens the message's page, and its menu has Treat as and Set 
   expect(title).toHaveAttribute("href", expect.stringContaining("records/source/SRC-9"));
   await user.click(within(col).getByRole("button", { name: "More actions for Spring sale" }));
   expect(screen.getByRole("menuitem", { name: "Set aside: sales" })).toBeInTheDocument();
-  expect(screen.getByRole("menuitem", { name: "Open the message" })).toBeInTheDocument();
+  expect(screen.getByRole("menuitem", { name: /Open in your mail/ })).toHaveAttribute("href", MAIL_LINK);
   await user.click(screen.getByRole("menuitem", { name: "Treat as personal" }));
   await waitFor(() => expect(body(calls, "POST handled/SNAP-1/personal")).toEqual({ read_version: 3 }));
 });

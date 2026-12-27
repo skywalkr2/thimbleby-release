@@ -1163,7 +1163,7 @@ const NONE_YET: S["AiSkillsView"] = {
   accounts: [{ name: "main", models: [{ model: "everyday", measure_done: 0, measure_total: 0, measure_cost_unknown: false, skills: [skill("dates", "Dates"), skill("owners", "Owners")] }] }],
 };
 
-test("an account with no result yet says Not checked yet with a Measure button, never Good at 0 of 2", async () => {
+test("an account with no result yet says what hasn't been tested, with a Test button, never Good at 0 of 2", async () => {
   const user = userEvent.setup();
   const calls = api({
     "GET ai/skills": () => NONE_YET,
@@ -1172,7 +1172,8 @@ test("an account with no result yet says Not checked yet with a Measure button, 
   });
   renderApp(<AiAccounts local onCompare={vi.fn()} />);
   const main = await row("Main account");
-  await waitFor(() => expect(main).toHaveTextContent("Not checked yet"));
+  await waitFor(() => expect(main).toHaveTextContent("How well it does each kind of work hasn't been tested yet."));
+  expect(main).not.toHaveTextContent("Not checked yet");
   expect(main).not.toHaveTextContent("Good at");
   expect(main).not.toHaveTextContent("not checked yet ·");
   await user.click(within(main).getByRole("button", { name: "Test the skills of Main account" }));
@@ -1245,7 +1246,7 @@ test("in a step of the setup guide each account is one card: no summary of who d
   renderApp(<AiAccounts local level={4} compact />);
   const card = await row("Main account");
   expect(screen.queryByRole("group", { name: "Who does the work" })).toBeNull();
-  expect(screen.queryByText(/Not checked yet|Check skills/)).toBeNull();
+  expect(screen.queryByText(/hasn't been tested yet|Not checked yet|Check skills/)).toBeNull();
   expect(screen.getAllByRole("listitem", { name: "Main account" })).toHaveLength(1);
   await user.click(within(card).getByRole("button", { name: "More actions for Main account" }));
   const found = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);

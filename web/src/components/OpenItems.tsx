@@ -11,6 +11,7 @@ import { useReadsFirst } from "../lib/live";
 import { useReviewTime } from "../lib/review-time";
 import { ActScope, useAct } from "../lib/act";
 import { useIsNarrow, useMediaQuery } from "../lib/media";
+import { PANE_QUERY } from "../lib/widths";
 import { useListChoice, type ListChoice } from "../lib/list-choice";
 import { clockDay, day, monthDay, todayOn } from "../lib/dates";
 import { useRowKeys } from "../lib/keys";
@@ -94,8 +95,6 @@ import { undone } from "../lib/undo-outcome";
 // "questions" holds what waits for the person's answer ("Questions for you"); "asked" the questions they sent ("Asked by you").
 type Tab = "actions" | "questions" | "asked" | "done";
 
-/** The width the list needs beside the pane: a round check, a title with its line under it, the primary and the menu. */
-const TODOS_FIT = 480;
 type T = (key: string, vars?: Record<string, string | number>) => string;
 type TN = (key: string, n: number, vars?: Record<string, string | number>) => string;
 
@@ -234,9 +233,9 @@ export function OpenItems() {
     tab !== "done" && (nothingOpen || nothingShown) && items.data !== undefined;
   const rowsShown = items.data?.rows_shown ?? 15;
   const sectionCap = only ? Number.MAX_SAFE_INTEGER : allSections.reduce((n, g) => n + g.rows.length, 0) > rowsShown ? Math.max(3, Math.floor(rowsShown / 3)) : rowsShown;
-  // The list | detail choice (design 7.13): from 1024px the first to-do is chosen as the list opens and its page shows beside the
+  // The list | detail choice (design 7.13): where the screen holds both the first to-do is chosen as the list opens and its page shows beside the
   // list (where the pane has room); below that a row opens the to-do's own page. Questions have no page of their own to show, so that tab stays one column.
-  const beside = useMediaQuery("(min-width: 1024px)");
+  const beside = useMediaQuery(PANE_QUERY);
   // Whether the pane would fit beside the list (as ListDetail measures it): only then is the first to-do chosen as the list opens. Where it
   // would overlay the list, nothing is chosen until the person chooses a row.
   const [room, setRoom] = useState(false);
@@ -251,7 +250,6 @@ export function OpenItems() {
         title={chosenText ? plainTitle(chosenText) : ""}
         titleHref={choice.chosen ? viewHref(recordView("action", choice.chosen)) : undefined}
         onClose={choice.close}
-        fit={TODOS_FIT}
         onRoom={setRoom}
         detail={choice.chosen && chosenText ? <RecordPage key={choice.chosen} kind="action" id={choice.chosen} embedded onBack={choice.close} /> : null}
       >

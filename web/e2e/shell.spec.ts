@@ -477,7 +477,8 @@ test.describe("screen use and the shell", () => {
     });
   }
 
-  test("the sidebar keeps its labels from 1280px and is an icon rail below that (1024 to 1279 too), with a name for each icon, and can be pinned open", async ({ page }) => {
+  // The title is the one its story cites; the widths are the ones the layout changes at now (src/lib/widths.ts).
+  test("the sidebar keeps its labels where there is room for them and is an icon rail in a narrower window, with a name for each icon, and can be pinned open", async ({ page }) => {
     await withStages(page);
     await page.setViewportSize({ width: 1280, height: 800 });
     await signIn(page);
@@ -491,8 +492,16 @@ test.describe("screen use and the shell", () => {
     await expect(nav.getByRole("link", { name: "Stages" })).toBeVisible();
     await nav.getByRole("button", { name: "Keep the side menu open" }).click();
     expect((await nav.boundingBox())!.width).toBeGreaterThan(200);
-    await page.reload();
-    expect((await page.getByRole("navigation", { name: "Views" }).boundingBox())!.width).toBeGreaterThan(200);
+    // Opened in a narrow window it holds there; the room is the list's again once the window has been wide.
+    await page.setViewportSize({ width: 860, height: 800 });
+    await expect.poll(async () => (await nav.boundingBox())!.width).toBeGreaterThan(200);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect.poll(() => page.evaluate(() => (document.documentElement.getAttribute("data-below") ?? "").split(" ").includes("1200"))).toBe(false);
+    await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    await page.setViewportSize({ width: 900, height: 800 });
+    await expect.poll(async () => (await nav.boundingBox())!.width).toBeLessThan(80);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect.poll(async () => (await nav.boundingBox())!.width).toBeGreaterThan(200);
     await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Hide the side menu" }).click();
     expect((await page.getByRole("navigation", { name: "Views" }).boundingBox())!.width).toBeLessThan(80);
   });
@@ -631,6 +640,30 @@ test.describe("screen use and the shell", () => {
         .toBe(true);
     });
   }
+
+  test("a project that is no side opens and refreshes with nothing missing: no failed read, no notice (S-2812)", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await signIn(page);
+    const projects = (await (await page.request.get("api/projects")).json()) as { id: string }[];
+    const business = (await (await page.request.get("api/setup/business")).json()) as { personal: string | null; sides: { project: string }[] };
+    const tops = new Set([business.personal, ...business.sides.map((s) => s.project)]);
+    const plain = projects.find((p) => !tops.has(p.id));
+    expect(plain, "the workspace has a project that is no side").toBeTruthy();
+    const refused: string[] = [];
+    page.on("response", (r) => {
+      if (r.url().includes("/api/") && r.status() >= 400) refused.push(`${r.status()} ${new URL(r.url()).pathname}`);
+    });
+    await signIn(page, `records/project/${encodeURIComponent(plain!.id)}`);
+    await pressRefresh(page);
+    await page.locator("header [data-status]").first().click();
+    const updates = page.locator('[data-state="updates"]');
+    await expect(updates.locator("[data-refresh]")).not.toHaveAttribute("aria-busy", "true", { timeout: 20_000 });
+    await expect(updates).toContainText("Last refreshed");
+    await expect(updates).not.toContainText("needs a look");
+    await expect(page.locator("header [data-status]").first()).not.toHaveAttribute("data-status", "refresh_failed");
+    expect(refused).toEqual([]);
+    await shoot(page, "project-no-side");
+  });
 
   test("going offline shows in the status chip within five seconds, and coming back clears it", async ({ page, context }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -1029,7 +1062,11 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
       await page.getByText("Choose which account does each kind of work", { exact: true }).click();
       const part = page.getByRole("region", { name: "Which model does what" });
       await expect(part).toBeVisible();
-      await expect(part.getByRole("group", { name: "Each kind of work" }).getByRole("combobox").first()).toBeVisible();
+      // The kinds of work open closed, one line for each group: the first is opened to choose in it.
+      const kinds = part.getByRole("group", { name: "Each kind of work" });
+      await expect(kinds.getByRole("combobox")).toHaveCount(0);
+      await kinds.locator("details[data-kind-group] > summary").first().click();
+      await expect(kinds.getByRole("combobox").first()).toBeVisible();
       await expect(part.getByRole("group", { name: "Send hard work to a stronger model first" })).toContainText("the first one that fits decides");
       await expect(part).toContainText("follows your spending limits");
       await part.scrollIntoViewIfNeeded();

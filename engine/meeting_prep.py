@@ -122,7 +122,7 @@ class Known:
 
 
 def _known(store: Any, cfg: Any, view: Any, entry: Any, coming: list[Guest], now: datetime) -> Known:
-    from engine import acquisition, brief_coverage
+    from engine import acquisition
 
     here = zone(cfg)
     data = entry.data
@@ -130,7 +130,7 @@ def _known(store: Any, cfg: Any, view: Any, entry: Any, coming: list[Guest], now
     label = status = checked = None
     if source is not None:
         progress = acquisition.source_progress(store, cfg, source, now)
-        label, status = progress.label, brief_coverage.status_of(progress)[0]
+        label, status = progress.label, acquisition.today_status(progress)[0]
         checked = progress.last_read_at
         when = "checked" if checked else "unchecked"
     else:

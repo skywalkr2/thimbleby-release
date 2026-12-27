@@ -13,7 +13,7 @@ import { missedWeeks } from "../lib/missed-weeks";
 import { copyMessage } from "../lib/copy";
 import { mailText, mailtoLink, tooLongForLink } from "../lib/mail";
 import { useToasts } from "../lib/toasts";
-import { problemLines, problemSummary } from "../lib/problem-lines";
+import { problemLines, problemSummary, sentBackLines } from "../lib/problem-lines";
 import { parseView, type CoreView, type View } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { ModalPanel, DialogFooter } from "./ModalPanel";
@@ -64,11 +64,13 @@ export function Feedback(props: { onClose: () => void; view: View; version: stri
   const [message, setMessage] = useState("");
   const [include, setInclude] = useState(true);
   const [withProblems, setWithProblems] = useState(true);
+  const [withSentBack, setWithSentBack] = useState(true);
   const [blocked, setBlocked] = useState(false);
 
   const recent = useQuery({ queryKey: ["feedback-problems"], queryFn: () => api.feedbackProblems(), gcTime: 0 });
   const found = recent.data?.problems ?? [];
   const addProblems = withProblems && found.length > 0;
+  const counts = sentBackLines(recent.data, t);
 
   // How often "Missed something?" was used, per week across the window the Quality screen counts; when that can't be read, none.
   const quality = useQuery({ queryKey: ["quality"], queryFn: api.quality, retry: false, gcTime: 0 });
@@ -89,7 +91,10 @@ export function Feedback(props: { onClose: () => void; view: View; version: stri
     .join("\n")
     // With nothing written yet the facts come first, never after blank lines.
     .replace(/^\n+/, "");
-  const details = [...(include ? [t("feedback.body_version", { version: props.version })] : []), ...(addProblems ? [...(include ? [""] : []), ...problemLines(found, t)] : [])].join("\n");
+  const details = [include ? [t("feedback.body_version", { version: props.version })] : [], addProblems ? problemLines(found, t) : [], withSentBack ? counts : []]
+    .filter((part) => part.length > 0)
+    .map((part) => part.join("\n"))
+    .join("\n\n");
   const body = details ? `${plain}\n\n${t("feedback.details")}\n${details}`.replace(/^\n+/, "") : plain;
   const ready = message.trim() !== "";
   const link = ready ? mailtoLink(props.to, subject, body) : null;
@@ -113,6 +118,7 @@ export function Feedback(props: { onClose: () => void; view: View; version: stri
   const noteId = `${base}-note`;
   const problemsId = `${base}-problems`;
   const missedId = `${base}-missed`;
+  const sentBackId = `${base}-sent-back`;
   const note = tooLong ? t("feedback.too_long") : noAddress ? t("feedback.no_address") : "";
   return (
     <ModalPanel titleId={titleId} onClose={props.onClose}>
@@ -162,6 +168,17 @@ export function Feedback(props: { onClose: () => void; view: View; version: stri
               </label>
               <span id={problemsId} className="hint">
                 {t("feedback.problems_hint")}
+              </span>
+            </>
+          )}
+          {counts.length > 0 && (
+            <>
+              <label className="check-line">
+                <input type="checkbox" checked={withSentBack} aria-describedby={sentBackId} onChange={(e) => setWithSentBack(e.target.checked)} />
+                <span>{t("report.sent_back_include")}</span>
+              </label>
+              <span id={sentBackId} className="hint">
+                {t("report.sent_back_hint")}
               </span>
             </>
           )}

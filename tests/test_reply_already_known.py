@@ -71,7 +71,7 @@ def test_a_reply_owed_with_no_reply_about_a_subject_a_fact_answers_is_returned(e
     (problem,) = found(env, reply_owed(cfg))
     assert (problem.severity, problem.op) == ("return", 0)
     assert problem.message.startswith(f"{fact} looks like the answer: {FACT}")
-    assert "never the id" in problem.message
+    assert "plain words" in problem.message and "reply_from" in problem.message
 
 
 def test_a_reply_owed_that_already_has_its_reply_is_left_alone(env):

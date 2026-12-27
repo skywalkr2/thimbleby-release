@@ -207,6 +207,12 @@ class Offer:
     items: tuple[tuple[str, str, int, str], ...]
 
 
+def words_of_item(view: Any, kind: str, record_id: str) -> str:
+    """The words of an item an offer names, or nothing when it is gone."""
+    record = view.get(kind, record_id) if kind in _ITEMS else None
+    return str(record.data.get(_ITEMS[kind][0]) or "") if record is not None else ""
+
+
 def _own_items(view: Any, cfg: Any, personal: str) -> list[tuple[str, str, int, str]]:
     # The facts are listed once: what replaces what, and which are the person's own, come from the same list.
     facts = view.list("fact")

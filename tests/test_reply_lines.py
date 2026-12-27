@@ -915,4 +915,7 @@ def test_a_newsletter_or_automatic_mail_marked_by_its_connector_still_says_who_w
     read = read_message(f"{head}\n{line}\n\nHi all,\nHere is the news.")
     assert read is not None and read.sender.email == "riley.quinn@example.com"
     assert (read.subject, read.new_text.strip()) == ("News", "Hi all,\nHere is the news.")
-    assert leading_headers(f"{head}\nPlease note this: it is late\n\nHi all,") is None  # a sentence is no header
+    # A sentence is no header: it opens the message when no empty line stands before it.
+    found = leading_headers(f"{head}\nPlease note this: it is late\n\nHi all,")
+    assert found is not None and "please note this" not in found[0]
+    assert found[1] == "Please note this: it is late\n\nHi all,"

@@ -1,3 +1,4 @@
+import { PANE_QUERY } from "./lib/widths";
 import "@testing-library/jest-dom/vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -437,7 +438,7 @@ test("the accent color is applied from what the app has now, so a saved color sh
 
 test("Back from a record restores the selected row and the scroll of the list it was opened from", async () => {
   window.location.hash = "#records/people";
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: /min-width:\s*1024px/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PANE_QUERY, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
   const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
   const people = [person("PER-1", "Ana Person"), person("PER-2", "Ben Person"), person("PER-3", "Cleo Person")];
   fakeApi({ ...quiet, "GET people": () => people, "GET organizations": () => [], "GET projects": () => [], "GET notes": () => [], "GET sync": () => ({}), "GET jobs": () => [], "GET teams": () => [] });

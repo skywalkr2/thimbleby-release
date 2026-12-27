@@ -345,7 +345,7 @@ test("with no side besides Personal people have Name and Who they are, with no R
   renderApp(<People />);
   const tr = await row("Ana Person");
   await waitFor(() => expect(screen.queryByRole("combobox", { name: "Organization" })).toBeNull());
-  expect(tr).toHaveTextContent("my sister");
+  expect(tr).toHaveTextContent("your sister");
   expect(Array.from(document.querySelectorAll("thead th")).map((th) => th.textContent?.trim())).toContain("Who they are");
   expect(tr).not.toHaveTextContent("Editor");
   expect(tr).not.toHaveTextContent(firstOrg.name);
@@ -400,12 +400,12 @@ test("with a side of work one column says who they are: how they relate to you f
   const work = await row("Ben Person");
   const both = await row("Cal Person");
   // Someone on the personal side: how they relate to you, and no role or organization in the row.
-  expect(personal).toHaveTextContent("my sister");
+  expect(personal).toHaveTextContent("your sister");
   expect(personal).not.toHaveTextContent("Editor");
   expect(personal).not.toHaveTextContent(firstOrg.name);
   // Someone at work: their part at the business; the relation to you is not said for a person who isn't on the personal side.
   expect(work).toHaveTextContent("supplier at Shop");
-  expect(work).not.toHaveTextContent("my cousin");
+  expect(work).not.toHaveTextContent("your cousin");
   expect(work).not.toHaveTextContent(firstOrg.name);
   // Someone on both sides: every relation, Personal first, comma separated.
   expect(within(both).getByText("sister, supplier at Shop")).toBeInTheDocument();
@@ -427,7 +427,7 @@ test("a person with a side but no part is said by the side's name, and one with 
   );
   renderApp(<People />);
   expect(await row("Ben Person")).toHaveTextContent("Shop");
-  expect(await row("Cal Person")).toHaveTextContent("my neighbor");
+  expect(await row("Cal Person")).toHaveTextContent("your neighbor");
   expect(await row("Dee Person")).toHaveTextContent("Printer");
 });
 
@@ -610,4 +610,31 @@ test("the header's button is Add whether or not the people could be read (S-2124
   expect(await screen.findByRole("alert")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Add" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Add a person" })).toBeNull();
+});
+
+test("someone the assistant added is New, with who added them, why and Undo there, until the entry is opened (S-2803)", async () => {
+  const user = userEvent.setup();
+  let people = [person("P-1", "Dana Ortiz", { is_new: true, added_after: 3 }), person("P-2", "Ben Person")];
+  const calls = api([], {
+    "GET people": () => people,
+    "POST people/P-1/take-back": () => ({ ok: "P-1", changeset: "CS-9" }),
+    "POST people/P-1/seen": () => {
+      people = people.map((p) => ({ ...p, is_new: undefined }));
+      return { ok: "P-1" };
+    },
+    "POST changesets/CS-9/undo": () => ({ restored: [0], skipped: [], kept: [], left: [] }),
+  });
+  renderApp(<People />);
+  const tr = await row("Dana Ortiz");
+  expect(within(tr).getByText("New").closest("[data-pill]")).not.toBeNull();
+  expect(tr).toHaveTextContent(/Added by .+: you wrote to them 3 times/);
+  expect(within(await row("Ben Person")).queryByText("New")).toBeNull();
+  await user.click(within(tr).getByRole("button", { name: "Undo adding Dana Ortiz" }));
+  await screen.findByText("Took Dana Ortiz out of People. They won't be added again.");
+  await undoToast(user);
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-9/undo")).toBe(true));
+  // Opening the entry ends "New"; the entry itself keeps saying where it came from.
+  await user.click(within(await row("Dana Ortiz")).getAllByRole("cell").at(1)!);
+  await waitFor(() => expect(screen.queryByText("New")).toBeNull());
+  expect(screen.getByText("Where they came from")).toBeInTheDocument();
 });

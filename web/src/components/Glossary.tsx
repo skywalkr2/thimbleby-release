@@ -1,13 +1,14 @@
 // Knowledge, Words and what they mean (design 7.18): the person's words and the ones learned, with what each means here, which includes the answers to "What
-// does X mean here?". An entry is a row with its meaning and Stop using, like anything else in use. A word is added from the
+// does X mean here?". They are listed A to Z, or newest first by one press. An entry is a row with its meaning and Stop using, like anything else in use. A word is added from the
 // two boxes: with a meaning it is a glossary entry in the person's words, active at once; with no meaning it is only added to
 // the words the assistant never asks about (`language.known_terms`), saved at once with the same read-back and Undo as on
 // Settings. Case is ignored.
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { clearIfUnchanged } from "../lib/clear-if-unchanged";
 import { useKnowledgeActs } from "../lib/knowledge-acts";
 import { seenWords, usedWords, type Item } from "../lib/knowledge";
 import { useSettingEdits } from "../lib/use-setting-edits";
+import { ordered, useWordOrder } from "../lib/word-order";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Row } from "../ui/Row";
@@ -16,11 +17,19 @@ import styles from "./Knowledge.module.css";
 const KEY = "language.known_terms";
 const tidy = (text: string) => text.split(/\s+/).filter(Boolean).join(" ");
 
-export function Glossary(props: { entries: Item[]; now: Date; onActed: () => void }) {
+export function Glossary(props: {
+  entries: Item[];
+  now: Date;
+  onActed: () => void;
+  /** "That's wrong" on a word, and what stands in its place after it (nothing while the word itself does). */
+  wrong: (entry: Item) => Promise<unknown>;
+  instead: (entry: Item) => ReactNode;
+}) {
   const words = useWords();
   const { t } = words;
   const acts = useKnowledgeActs();
   const edit = useSettingEdits();
+  const [order, setOrder] = useWordOrder();
   const [typed, setTyped] = useState("");
   const [meant, setMeant] = useState("");
   const id = useId();
@@ -56,10 +65,17 @@ export function Glossary(props: { entries: Item[]; now: Date; onActed: () => voi
   const problem = edit.problems[KEY];
   return (
     <section className={styles.words} aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>{t("knowledge.words.title")}</h2>
+      <div className={styles.wordsHead}>
+        <h2 id={`${id}-title`}>{t("knowledge.words.title")}</h2>
+        {props.entries.length > 1 && (
+          <Button variant="quiet" size="sm" onClick={() => setOrder(order === "name" ? "newest" : "name")}>
+            {t(order === "name" ? "knowledge.words.newest" : "knowledge.words.by_name")}
+          </Button>
+        )}
+      </div>
       {props.entries.length > 0 && (
         <ul className={styles.list} aria-label={t("knowledge.words.list_label")}>
-          {props.entries.map((entry) => (
+          {ordered(props.entries, order).map((entry) => props.instead(entry) ?? (
             <Row
               key={entry.id}
               title={entry.term || entry.text}
@@ -70,7 +86,7 @@ export function Glossary(props: { entries: Item[]; now: Date; onActed: () => voi
                     size="sm"
                     data-key="primary"
                     aria-label={t("knowledge.wrong_named", { text: entry.term || entry.text })}
-                    onClick={() => void acts.wrong(entry).then(props.onActed)}
+                    onClick={() => void props.wrong(entry)}
                   >
                     {t("knowledge.wrong")}
                   </Button>

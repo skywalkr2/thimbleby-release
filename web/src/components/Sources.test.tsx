@@ -1790,6 +1790,35 @@ describe("several accounts", () => {
     expect((await row(`Inbox, ${CASEY}`)).querySelector("[data-state-mark]")).toHaveTextContent(/^Read /);
   });
 
+  test("the mail the person deleted is named Deleted mail and says what it is read for, for an add-on's account and a plain mailbox (S-2793)", async () => {
+    const box = (id: string, extra: Partial<Source> = {}) => source(id, { label: "Home mail", connector: "mailbox", connector_label: "A mailbox", reads: ["mail"], ...extra });
+    openAccounts([
+      mailSource("a", ALEX),
+      mailSource("a2", ALEX, { label: `Deleted, ${ALEX}`, role: "deleted" }),
+      box("m"),
+      box("m2", { label: "Home mail, deleted", mailbox: "m", role: "deleted" }),
+    ]);
+    for (const id of ["a2", "m2"]) {
+      await waitFor(() => expect(document.querySelector(`[data-source-row="${id}"]`)).not.toBeNull());
+      const item = document.querySelector<HTMLElement>(`[data-source-row="${id}"]`)!;
+      expect(within(item).getByText("Deleted mail")).toBeInTheDocument();
+      expect(item).toHaveTextContent("Mail you deleted, read for dates and to learn what you ignore, never for to-dos");
+      expect(within(item).queryByText("Inbox")).toBeNull();
+    }
+  });
+
+  test("no account shows two rows with the same name (S-2793)", async () => {
+    openAccounts([
+      mailSource("a", ALEX),
+      mailSource("b", ALEX, { label: "Projects folder" }),
+      mailSource("c1", ALEX, { label: "Calendar", reads: ["calendar"] }),
+      mailSource("c2", ALEX, { label: "Calendar", reads: ["calendar"] }),
+    ]);
+    const card = await screen.findByRole("region", { name: new RegExp(`^${ALEX}`) });
+    const names = [...card.querySelectorAll("[data-source-row] [data-part-name]")].map((el) => el.textContent);
+    expect(names).toEqual([`Inbox, ${ALEX}`, "Projects folder", "Calendar 1", "Calendar 2"]);
+  });
+
   test("a source with no account that the service refused says why in its own row, since no account card tells it", async () => {
     const refused = run({ outcome: "failed", error_kind: "auth", started_at: "2026-03-04T11:00:00+00:00" });
     open([source("plain", { label: "Plain mailbox", connector: "mailbox", last: refused, problem: "The service refused the password." })]);

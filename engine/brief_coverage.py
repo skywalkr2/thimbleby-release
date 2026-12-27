@@ -30,8 +30,6 @@ from engine.today import zone
 #: or for work to start (`waiting`); read, with relevant items still being worked (`processing`); only partly in
 #: (`partial`); its reads fail (`failed`); or it waits for something the person has to do (`needs_action`).
 STATUSES = ("current", "stale", "waiting", "processing", "partial", "failed", "needs_action")
-#: The reasons of a hold that wait on the person.
-_PERSON_HOLDS = (acquisition.CHOICE, acquisition.GO, acquisition.BLOCKED, acquisition.PAUSE)
 
 
 @dataclass
@@ -74,35 +72,6 @@ def moment(value: Any) -> datetime | None:
     except (TypeError, ValueError):
         return None
     return found if found.tzinfo else found.replace(tzinfo=UTC)
-
-
-def _unworked(progress: acquisition.SourceProgress) -> int:
-    """Relevant items read from the source and not yet processed: those of the days now, never older mail's."""
-    c = progress.first_window
-    return c.waiting + c.running + c.held
-
-
-def status_of(progress: acquisition.SourceProgress) -> tuple[str, str | None, str | None, str | None]:
-    """The status a source's progress tells the day, with why, until when and the item to open. Only the latest check
-    and the work of the first window count; a hold on older mail does not."""
-    hold = progress.first_hold
-    if hold in _PERSON_HOLDS:
-        return "needs_action", hold, progress.first_hold_until, progress.first_hold_item
-    if progress.read_state == "failed":
-        return "failed", None, None, None
-    if progress.check in ("throttled", "offline"):
-        return "waiting", f"check_{progress.check}", progress.check_until, None
-    if progress.check == "never" or progress.last_read_at is None:
-        return "waiting", None, None, None
-    if progress.check == "failed":
-        return "waiting", "check_failed", None, None
-    if hold is not None:
-        return "waiting", hold, progress.first_hold_until, None
-    if _unworked(progress):
-        return "processing", None, None, None
-    if progress.first_window.failed:
-        return "partial", None, None, None
-    return ("stale" if progress.read_state in ("stale", "older_copy", "quiet") else "current"), None, None, None
 
 
 def _has_entry_today(store: Any, cfg: Any, source_id: str, now: datetime) -> bool:
@@ -186,7 +155,9 @@ def relevant(
         return True
     # A calendar whose current check has not succeeded could hold today's entries: no events yet is not a clear day.
     return (
-        bool(_unworked(progress)) or status_of(progress)[0] != "current" or _has_entry_today(store, cfg, source.id, now)
+        bool(acquisition.unworked(progress))
+        or acquisition.today_status(progress)[0] != "current"
+        or _has_entry_today(store, cfg, source.id, now)
     )
 
 
@@ -203,7 +174,7 @@ def of_snapshot(store: Any, cfg: Any, found: acquisition.Acquisition, now: datet
         tied = tied_by_source.get(p.source, 0)
         if not relevant(store, cfg, source, p, now, tied):
             continue
-        status, why, until, item = status_of(p)
+        status, why, until, item = acquisition.today_status(p)
         if tied and status in ("current", "stale"):
             status = "processing"
         read = moment(p.last_read_at)
@@ -216,7 +187,7 @@ def of_snapshot(store: Any, cfg: Any, found: acquisition.Acquisition, now: datet
                 why,
                 until,
                 item,
-                _unworked(p) + tied,
+                acquisition.unworked(p) + tied,
                 tied,
             )
         )

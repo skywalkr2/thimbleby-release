@@ -1,13 +1,14 @@
 // Undo toasts: reversible actions happen at once and offer Undo here instead of asking first. One toast shows at a time:
 // the newest replaces the one before it (the older one's Undo stays reachable from the keyboard, which undoes the last
 // action), with an icon, at the bottom centre of the window whatever the navigation does. The last undo is also
-// reachable from the keyboard (also after the toast has gone with a move to another screen), and F6 moves the cursor to the toast, where Escape puts it away. A toast stays until
-// dismissed when its configured time is 0 (a toast with Undo has a time of its own), and waits while the pointer or the cursor is on it. The same message pushed
-// again is one toast with a count.
+// reachable from the keyboard (also after the toast has gone with a move to another screen), and F6 moves the cursor to the toast, where Escape puts it away. Every toast goes by
+// itself: a plain one after its time, one with a button (Undo or another) after a longer one, neither while the pointer or the cursor is on it; a time of 0
+// keeps it. It never covers the row it is about (`toast-place.ts`). The same message pushed again is one toast with a count.
 import { OPEN_EDITED, OPEN_UNMARKED, onFileShown, onOpenFailed } from "./external-links";
 import { settled, type UndoOutcome, type Undone } from "./undo-outcome";
 import { undoEnded, undoStarted } from "./queue-hold";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { clearOfRow, lastRowUsed } from "./toast-place";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AddressText } from "../ui/AddressText";
 import { Icon } from "../ui/Icon";
 import { useWords } from "./wording";
@@ -37,6 +38,11 @@ export interface ToastInput {
   /** A notice of the app's own that the status chip and Today also carry: shown only while no other message is, so it
    * never takes the place of the message about what the person just did (and that message's Undo). */
   yields?: boolean;
+  /** News the person didn't just ask for: it waits while a message with Undo or a button of its own is still showing, or while an
+   * Undo runs, and shows after it. */
+  waitsItsTurn?: boolean;
+  /** The row the message is about, when it isn't the one the person last pressed something in. */
+  about?: () => Element | null;
   /** The act itself then opens another page (two entries of one person become one): the message stays through that move, however
    * long the page takes to open on a busy machine. */
   opens?: boolean;
@@ -50,13 +56,20 @@ interface Toast extends ToastInput {
   count: number;
   /** The undo of each of those pushes that had one, the newest last. */
   undoTokens: number[];
+  /** The row it is about, which it never covers. */
+  row: () => Element | null;
 }
+
+/** Whether a message holds something to press, which the person may still want. */
+const offers = (x: Toast) => !!x.action || (x.more ?? []).length > 0 || (x.undoTokens.length > 0 && !x.undoInRow);
 
 interface ToastApi {
   push: (toast: ToastInput) => void;
   undoLast: () => void;
   /** Takes every toast off the screen, for a screen that replaces the one they were about. */
   dismissAll: () => void;
+  /** Takes the toast with this key off the screen, once what it says no longer holds. */
+  withdraw: (key: string) => void;
 }
 
 /** A save that failed, held beside the thing it was for until it is tried again or saves (design 7.12, "States"). */
@@ -96,7 +109,7 @@ export function useFailedSaves(): FailureApi {
   return useContext(FailureContext);
 }
 
-const ToastContext = createContext<ToastApi>({ push: () => undefined, undoLast: () => undefined, dismissAll: () => undefined });
+const ToastContext = createContext<ToastApi>({ push: () => undefined, undoLast: () => undefined, dismissAll: () => undefined, withdraw: () => undefined });
 
 export function useToasts(): ToastApi {
   return useContext(ToastContext);
@@ -120,14 +133,26 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
   const undos = useRef<Array<{ token: number; run: UndoRun }>>([]);
   const nextToken = useRef(1);
   // How many toasts have been pushed: an Undo that said what happened itself is not followed by a general word that replaces it.
-  // A notice of the app's own that yields doesn't count: it says nothing about the Undo.
+  // A notice of the app's own that yields and news that waits its turn don't count: they say nothing about the Undo.
   const pushed = useRef(0);
   const stack = useRef<HTMLDivElement>(null);
+  const region = useRef<HTMLElement>(null);
+  // News that waits for the message showing now to go.
+  const later = useRef<ToastInput[]>([]);
+  // How many Undos run now: news waits until each has said what it came to.
+  const [undoing, setUndoing] = useState(0);
+  const running = useRef(0);
 
   const dismiss = useCallback((id: number) => setToasts((all) => all.filter((x) => x.id !== id)), []);
 
   const dismissAll = useCallback(() => {
+    later.current = [];
     setToasts([]);
+  }, []);
+
+  const withdraw = useCallback((key: string) => {
+    later.current = later.current.filter((x) => x.key !== key);
+    setToasts((all) => (all.some((x) => x.key === key) ? all.filter((x) => x.key !== key) : all));
   }, []);
 
   // A note about what was done on one screen does not follow the person to another: when the view changes, a toast that
@@ -160,11 +185,16 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
   }, [toasts.length]);
 
   const push = useCallback((toast: ToastInput) => {
-    if (!toast.yields) pushed.current += 1;
+    if (!toast.yields && !toast.waitsItsTurn) pushed.current += 1;
     const token = toast.undo ? nextToken.current++ : 0;
     if (toast.undo) undos.current.push({ token, run: toast.undo });
+    const row = toast.about ?? lastRowUsed();
     setToasts((shown) => {
       if (toast.yields && shown.length) return shown;
+      if (toast.waitsItsTurn && (running.current > 0 || shown.some((x) => offers(x) && (!toast.key || x.key !== toast.key)))) {
+        later.current = [...later.current.filter((x) => x !== toast && (!toast.key || x.key !== toast.key)), toast];
+        return shown;
+      }
       const replaced = toast.key ? shown.filter((x) => x.key === toast.key) : [];
       const gone = new Set(replaced.flatMap((x) => x.undoTokens));
       if (gone.size) undos.current = undos.current.filter((u) => !gone.has(u.token));
@@ -174,9 +204,21 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
         const merged: Toast = { ...last, many: toast.many ?? last.many, count: last.count + 1, undoTokens: token ? [...last.undoTokens, token] : last.undoTokens };
         return [...all.slice(0, -1), merged];
       }
-      return [...all, { ...toast, id: next.current++, at: Date.now(), count: 1, undoTokens: token ? [token] : [] }].slice(-MAX_SHOWN);
+      return [...all, { ...toast, id: next.current++, at: Date.now(), count: 1, undoTokens: token ? [token] : [], row }].slice(-MAX_SHOWN);
     });
   }, []);
+  // What waited for its turn shows once nothing else does.
+  useEffect(() => {
+    if (toasts.length > 0 || undoing > 0) return;
+    const next = later.current.shift();
+    if (next) push(next);
+  }, [toasts.length, undoing, push]);
+  // The message moves up off the row it is about when it would lie over it.
+  const newest = toasts[toasts.length - 1];
+  useLayoutEffect(() => {
+    if (region.current && newest) return clearOfRow(region.current, newest.row);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newest?.id]);
   // The installed app's window says when a file was only shown in its folder instead of opened (a kind never started).
   useEffect(
     () => onFileShown(() => push({ message: t("files.shown_in_folder"), tone: "warn" })),
@@ -231,6 +273,8 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
 
   const runUndo = useCallback(
     async (token: number, run: UndoRun) => {
+      running.current += 1;
+      setUndoing(running.current);
       spend(token);
       undoStarted();
       const before = pushed.current;
@@ -248,6 +292,8 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
         // One that fell short is always said, and what is left can be undone again, from the toast and the key.
         else if (!spoke) push({ ...fellShort(came, run), key: came.key });
       } finally {
+        running.current -= 1;
+        setUndoing(running.current);
         undoEnded();
       }
     },
@@ -285,11 +331,11 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "F6" || event.defaultPrevented) return;
-      const region = stack.current;
-      const target = region?.querySelector<HTMLElement>("[data-toast]:last-child button");
-      if (!region || !target) return;
+      const shown = stack.current;
+      const target = shown?.querySelector<HTMLElement>("[data-toast]:last-child button");
+      if (!shown || !target) return;
       event.preventDefault();
-      if (region.contains(document.activeElement)) {
+      if (shown.contains(document.activeElement)) {
         came.current?.focus();
         return;
       }
@@ -313,7 +359,7 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
     [dismiss],
   );
 
-  const value = useMemo(() => ({ push, undoLast, dismissAll }), [push, undoLast, dismissAll]);
+  const value = useMemo(() => ({ push, undoLast, dismissAll, withdraw }), [push, undoLast, dismissAll, withdraw]);
   const [failures, setFailures] = useState<Record<string, FailedSave>>({});
   const drawn = useRef(new Map<string, number>());
   const failureApi = useMemo<FailureApi>(
@@ -349,7 +395,7 @@ export function ToastProvider(props: { seconds: number; undoSeconds?: number; ch
         </FailuresContext.Provider>
       </FailureContext.Provider>
       {/* Marked as a top layer so a dialog that is open keeps these messages in the page's reading order for screen readers. */}
-      <section className={styles.region} aria-label={t("toast.region")} data-react-aria-top-layer="" data-toast-region="">
+      <section ref={region} className={styles.region} aria-label={t("toast.region")} data-react-aria-top-layer="" data-toast-region="">
         <div ref={stack} aria-live="polite" className={styles.stack}>
           {toasts.map((toast) => (
             <ToastView
@@ -375,13 +421,10 @@ function ToastView(props: { toast: Toast; seconds: number; undoSeconds: number; 
   const { onDismiss } = props;
   const { count } = props.toast;
   const held = over || within;
-  // A message with another button stays until it is dismissed or replaced, so it can be reached by keyboard or after a pause.
-  // A message whose only offer is Undo goes after its own, longer time (0 keeps it); a plain note goes after the setting's
-  // time. Neither goes while the pointer or the cursor is on it. Reduced motion means no animation, not longer messages,
+  // A message with something to press goes after its own, longer time (0 keeps it); a plain note goes after the setting's
+  // time. What a button does is always reachable elsewhere too. Neither goes while the pointer or the cursor is on it. Reduced motion means no animation, not longer messages,
   // and the time starts again when the message is pushed once more.
-  const hasButton = !!props.toast.action || (props.toast.more ?? []).length > 0;
-  const undoOffer = props.toast.undoTokens.length > 0 && !props.toast.undoInRow;
-  const seconds = hasButton ? 0 : undoOffer ? props.undoSeconds : props.seconds;
+  const seconds = offers(props.toast) ? props.undoSeconds : props.seconds;
   useEffect(() => {
     if (held || seconds <= 0) return;
     const timer = window.setTimeout(onDismiss, seconds * 1000);
@@ -411,27 +454,33 @@ function ToastView(props: { toast: Toast; seconds: number; undoSeconds: number; 
       <span className={styles.icon} data-tone={props.toast.tone ?? "done"} aria-hidden="true">
         <Icon name={props.toast.tone === "warn" ? "alert" : "check"} size={16} />
       </span>
-      <span className={styles.message}>
-        <AddressText text={message} />
+      <span className={styles.body}>
+        <span className={styles.message} data-toast-message="">
+          <AddressText text={message} />
+        </span>
+        {(actions.length > 0 || (props.onUndo && !props.toast.undoInRow)) && (
+          <span className={styles.actions}>
+            {actions.map((action) => (
+              <button
+                key={action.label}
+                type="button"
+                className={styles.action}
+                onClick={() => {
+                  props.onDismiss();
+                  void action.run();
+                }}
+              >
+                {action.label}
+              </button>
+            ))}
+            {props.onUndo && !props.toast.undoInRow && (
+              <button type="button" className={styles.action} onClick={props.onUndo}>
+                {count > 1 ? t("toast.undo_last") : t("toast.undo")}
+              </button>
+            )}
+          </span>
+        )}
       </span>
-      {actions.map((action) => (
-        <button
-          key={action.label}
-          type="button"
-          className={styles.action}
-          onClick={() => {
-            props.onDismiss();
-            void action.run();
-          }}
-        >
-          {action.label}
-        </button>
-      ))}
-      {props.onUndo && !props.toast.undoInRow && (
-        <button type="button" className={styles.action} onClick={props.onUndo}>
-          {count > 1 ? t("toast.undo_last") : t("toast.undo")}
-        </button>
-      )}
       <button type="button" className={styles.dismiss} aria-label={t("toast.dismiss")} onClick={props.onDismiss}>
         <Icon name="close" size={16} />
       </button>

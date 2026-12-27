@@ -327,6 +327,8 @@ class History:
     text: str
     untrusted: bool
     log: dict[str, Any]
+    #: The words shown and where each is from, so a quote opens the input it is from and outside words start nothing.
+    found: tuple[Any, ...] = ()
 
 
 def history(ws: Any, store: Any, cfg: Any, request: Any, kind: str, record_id: str, level: str) -> History | None:
@@ -374,7 +376,66 @@ def history(ws: Any, store: Any, cfg: Any, request: Any, kind: str, record_id: s
     elif found_all.unsearched:
         # A question the older inputs might answer is never told that there is nothing.
         lines += [f"({said})" for said in found_all.caveats()]
-    return History("\n".join(lines), any(h.untrusted for h in hits), entry)
+    return History("\n".join(lines), any(h.untrusted for h in hits), entry, workspace_search.shown_words(hits))
+
+
+def matching(ws: Any, store: Any, cfg: Any, request: Any, level: str) -> History | None:
+    """What the workspace already holds that matches a question that is about no one record, as evidence for the
+    answer: the core's own search, on the sides the request may read and at the privacy level the answering accounts
+    may see, each line with its day and the newest first, since the question is what holds now. Half of the places go
+    to the best matches and the rest to the newest, so a long history never hides its last word. At most
+    `dispatch.ask.older_results` lines and `dispatch.ask.older_chars` characters. None when the setting is zero, the
+    question has only everyday words, or nothing matches."""
+    from engine import search as workspace_search
+
+    rules = cfg.dispatch.ask
+    words = str(request.data.get("note") or "").strip()
+    if not rules.older_results or not workspace_search.terms_of(words, cfg):
+        return None
+    query = workspace_search.Query(words=words)
+    found = workspace_search.search(
+        ws,
+        store,
+        query,
+        limit=max(rules.older_results * 10, 60),
+        level=level,
+        # What the question points at is already in front of the assistant.
+        exclude_sources=[str(p["source"]) for p in (request.data.get("pointed") or {}).get("read", [])],
+        sides=provenance.search_sides(store, cfg, request.data),
+    )
+    # What holds two of the question's words, or one when nothing holds more. A fact something newer replaced that this
+    # question may not see is left out whole: it no longer holds, and saying so would tell of the newer one.
+    known = [h for h in found if h.discarded != workspace_search.OUT_OF_DATE]
+    enough = min(2, max((h.matched for h in known), default=0))
+    hits = [h for h in known if h.matched >= enough]
+    days = {(h.record_kind, h.id): workspace_search.day_of_hit(store, h) for h in hits}
+
+    def newest(hit: Any) -> tuple[str, str]:
+        return days[(hit.record_kind, hit.id)]
+
+    best = hits[: (rules.older_results + 1) // 2]
+    rest = sorted(hits[len(best) :], key=newest, reverse=True)
+    lines, sent, used = [], [], 0
+    for hit in sorted([*best, *rest[: rules.older_results - len(best)]], key=newest, reverse=True):
+        line = workspace_search.line_of(hit, newest(hit)[0])
+        # A line is never cut through, so an outside-content mark it opens is always closed.
+        if used + len(line) + 1 > rules.older_chars:
+            continue
+        used += len(line) + 1
+        lines.append(line)
+        sent.append(hit)
+    if not sent:
+        return None
+    # A question the older inputs might answer is never told that there is nothing more.
+    lines += [said for said in (f"({c})" for c in found.caveats()) if used + len(said) + 1 <= rules.older_chars]
+    entry = {
+        "words": words,
+        "kinds": list(query.kinds),
+        "projects": [],
+        "results": len(sent),
+        "sent": [h.id for h in sent],
+    }
+    return History("\n".join(lines), any(h.untrusted for h in sent), entry, workspace_search.shown_words(sent))
 
 
 def _cut_lines(lines: list[str], chars: int) -> str:

@@ -19,12 +19,25 @@ Nothing here calls AI or reaches a service.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Literal
 
-from engine import change_account, change_rows, knowledge, redo, reversal, sides, source_intake
+from engine import (
+    change_account,
+    change_rows,
+    knowledge,
+    redo,
+    reversal,
+    said_records,
+    sides,
+    source_intake,
+    to_you,
+)
 from engine.handled import _expired, _stamp, kept_since, read_part_line
+from engine.intake import source_text
 from engine.storage import StoreError, WriteContext
 
 #: What an intake item that has not been read yet is called.
@@ -36,7 +49,7 @@ Standing = Literal["done", "asks", "part_undone", "undone", "not_done"]
 
 #: How a step ended when it is not simply done: a held step the person answered, a question put to someone, or something
 #: learned that is no longer used.
-Ended = Literal["waiting", "yes", "no", "answered", "dropped", "taken_out"]
+Ended = Literal["waiting", "yes", "no", "answered", "dropped", "taken_out", "not_used"]
 
 _LEARNED = frozenset((*knowledge.KINDS, "rule"))
 
@@ -73,7 +86,8 @@ def _ended(view: Any, outcome: Mapping[str, Any], ref: Mapping[str, Any] | None)
         return None, None
     found = view.get(ref["kind"], ref["id"])
     if ref["kind"] in _LEARNED and (found is None or found.data.get("status") != "active"):
-        return "taken_out", None
+        # What was set aside as it was learned was never in use, so it can't have been taken out.
+        return ("not_used" if found is not None and not knowledge.was_in_use(found.data) else "taken_out"), None
     if ref["kind"] == "question" and found is not None:
         state = found.data.get("status")
         if state == "answered":
@@ -152,10 +166,12 @@ def standing(changeset: Mapping[str, Any]) -> Standing:
     return "part_undone" if changeset.get("status") == "partly_undone" else "done"
 
 
-def sentence(cfg: Any, request: Mapping[str, Any], changeset: Mapping[str, Any]) -> str:
+def sentence(
+    cfg: Any, request: Mapping[str, Any], changeset: Mapping[str, Any], said_to: Callable[[str], str] = str
+) -> str:
     """What was taken care of, in words: the change's account (`change_account`), then the line that says the rest of
     the input wasn't read when only its first part was."""
-    said = " ".join(change_account.account(cfg, changeset).split())
+    said = " ".join(change_account.account(cfg, changeset, said_to).split())
     return " ".join(part for part in (said, read_part_line(cfg, request)) if part)
 
 
@@ -190,6 +206,7 @@ def results(
     ]
     changes = view.get_many("changeset", {r.data["changeset"] for r in asked})
     sources = view.get_many("source", {r.data["source"] for r in asked if r.data.get("source")})
+    to_them = to_you.speaker(view, cfg)
     side_of: dict[str | None, Any] = {}
     for request in asked:
         found = is_result(view, cfg, request, changes)
@@ -204,11 +221,18 @@ def results(
         items = _items(cs.data)
         if source_id and source_id not in side_of:
             side_of[source_id] = sides.watch_source_side(view, cfg, source_id)
+        message = partial(source_text, ws, store, d.get("source"))
+        told = said_records.of_change(store, cfg, sentence(cfg, d, cs.data, to_them), cs.data, message)
+        title = _title(source, cs.data)
         row = {
             "id": request.id,
             "changeset": cs.id,
-            "title": _title(source, cs.data),
-            "sentence": sentence(cfg, d, cs.data),
+            # A subject is the message's own words; only a name the assistant gave can hold a number of ours.
+            "title": title
+            if source is not None and source.data.get("title")
+            else said_records.of_change(store, cfg, title, cs.data, message).text,
+            "sentence": told.text,
+            "named": [asdict(n) for n in told.named],
             "source": labels.get(source_id or "", source_id or ""),
             "source_id": source_id,
             "side": side_of[source_id] if source_id else None,
@@ -312,7 +336,7 @@ def detail(ws: Any, store: Any, cfg: Any, request_id: str) -> dict[str, Any] | N
         "id": request.id,
         "changeset": cs.id,
         "title": _title(source, cs.data),
-        "sentence": sentence(cfg, d, cs.data),
+        "sentence": sentence(cfg, d, cs.data, to_you.speaker(view, cfg)),
         "at": str(d["created_at"]),
         "standing": standing(cs.data),
         "came": came(d),

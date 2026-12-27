@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from engine import routines, sides, week_plan
+from engine import dated_facts, routines, sides, week_plan
 from engine.action_reads import open_only
 from engine.blocked import standing_hold
 from engine.facts import superseded_by
@@ -176,11 +176,12 @@ def _clock_of(start: Any, here: Any) -> str | None:
 
 def _fact_items(store: Any, first: date, last: date) -> list[Item]:
     view = store.read()
+    away = dated_facts.put_away(view)
     found = []
     for fact in view.marked("fact", "on"):  # only a fact with a day is a deadline
         d = fact.data
         on = _day(d.get("on"))
-        if on is None or not first <= on <= last or superseded_by(view, fact.id) is not None:
+        if on is None or not first <= on <= last or superseded_by(view, fact.id) is not None or fact.id in away:
             continue
         found.append(
             Item(

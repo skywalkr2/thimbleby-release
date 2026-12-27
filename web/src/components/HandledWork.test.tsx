@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom/vitest";
+import { learnedEntry } from "../lib/learned-fixtures";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
@@ -127,6 +128,25 @@ test("a row opens in place into every step, each with its own way back, and asks
   await waitFor(() => expect(calls.find((c) => c.route === "POST knowledge/LES-1/wrong")?.body).toEqual({ read_version: 3 }));
 });
 
+test("a learned step that was wrong stays, and the box under it takes what is right instead (S-2847)", async () => {
+  const user = userEvent.setup();
+  let ended: string | null = null;
+  const one = () => step(0, "Proofs go to the framer first", { kind: "lesson", record: "LES-1", version: 3, learned: true, ...(ended ? { ended: ended as "taken_out" } : {}) });
+  const every: S["Scope"] = { scope: "workspace", task_kinds: [], projects: [], people: [], except: [], records: [], filter: {} };
+  const calls = open({
+    "GET handled/work/a": () => detail("a", { items: [one()] }),
+    "GET changes/a": () => whole("a", [op(0, "Proofs go to the framer first")]),
+    "POST knowledge/LES-1/wrong": () => ((ended = "taken_out"), { changeset: "CS-w" }),
+    "POST knowledge/LES-1/right": () => ({ changeset: "CS-r", entry: learnedEntry({ id: "LES-2", text: "Proofs go to the printer.", applies_to: every }), why: null, applies_to: every }),
+    "GET knowledge/LES-1/guesses": () => ({ entry: "LES-1", count: 0 }),
+  });
+  const region = await openRow(user);
+  await user.click(within(region).getByRole("button", { name: "That's wrong: Proofs go to the framer first" }));
+  await user.type(await within(region).findByRole("textbox", { name: /What's right instead\?/ }), "Proofs go to the printer.{enter}");
+  expect(await within(region).findByText("You said: Proofs go to the printer.")).toBeInTheDocument();
+  expect(calls.find((c) => c.route === "POST knowledge/LES-1/right")?.body).toEqual({ words: "Proofs go to the printer.", confirmed: false });
+});
+
 test("a long row shows the first steps and says how many more there are, one press away", async () => {
   const user = userEvent.setup();
   const items = Array.from({ length: 13 }, (_, i) => step(i, `Step number ${i + 1}`));
@@ -145,6 +165,16 @@ test("a learned step the person took out says so and can be used again", async (
   expect(region).toHaveTextContent("No longer used.");
   await user.click(within(region).getByRole("button", { name: "Use again: Proofs go to the framer first" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST knowledge/LES-1/reuse")).toBe(true));
+});
+
+test("a step that was set aside as it was learned says it was never used, and offers Use it (S-2800)", async () => {
+  const user = userEvent.setup();
+  const items = [step(0, "Fernhill: an electric utility", { kind: "glossary_entry", record: "GLOSS-1", version: 1, learned: true, ended: "not_used" })];
+  const calls = open({ "GET handled/work/a": () => detail("a", { items }), "GET changes/a": () => whole("a", [op(0, items[0].title)]), "POST knowledge/GLOSS-1/reuse": () => ({ changeset: "CS-r" }) });
+  const region = await openRow(user);
+  expect(region).toHaveTextContent("Set aside, not used.");
+  await user.click(within(region).getByRole("button", { name: "Use it: Fernhill: an electric utility" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST knowledge/GLOSS-1/reuse")).toBe(true));
 });
 
 test("what came in opens at the words the work cites and makes no write call", async () => {

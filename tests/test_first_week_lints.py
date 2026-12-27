@@ -27,7 +27,7 @@ from engine.draft_checks import (
 from engine.files import store_blob
 from engine.made import made_by
 from engine.names import People
-from engine.ops import CHANGESET, RecordRef, TextDraftOp
+from engine.ops import CHANGESET, OP_MODELS, RecordRef, TextDraftOp, written_fields
 from engine.storage import Store, WriteContext
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_A, DEMO_B, fixture_records
@@ -326,6 +326,49 @@ def test_a_summary_longer_than_the_setting_or_holding_findings_is_returned(env):
     assert summary_problems("A.\nB.", 1, []) == ["it has 2 lines and a summary has at most 1"]
 
 
+def test_every_step_that_can_carry_words_written_to_be_used_is_marked_by_its_own_field():
+    """A field described as holding a draft, a message or a whole text counts as something made, so a new step that
+    writes one is never sent back for making nothing. A field that only speaks about one says here why it is none."""
+    not_one = {
+        ("event.add", "start"),  # a day, written as a date
+        ("event.set", "start"),
+        ("action.add", "reply_from"),  # ids of the facts a draft rests on
+        ("action.repeat", "phrase"),  # the input's words
+        ("question.add", "term"),
+        ("glossary.add", "term"),
+        ("file.add", "project"),
+        ("text.copy", "passages"),  # ids of what is copied
+        ("text.draft", "paragraph_map"),  # beside the draft
+        ("text.draft", "questions"),
+        ("work.draft", "note"),  # what the person wants written, in their words
+        ("act.draft", "sources"),  # ids
+        ("act.draft", "facts"),
+        ("act.draft", "week"),
+    }
+    says = re.compile(r"\b(?:draft(?:ed|s)?|the whole|the report|the content|written)\b", re.I)
+    found_ones = {
+        (name, field_name)
+        for name, model in OP_MODELS.items()
+        for field_name, field in model.model_fields.items()
+        if "str" in str(field.annotation)
+        and "Literal" not in str(field.annotation)
+        and says.search(field.description or "")
+        and field_name not in written_fields(model)
+    }
+    assert found_ones == not_one, "mark a field that holds a draft with ops.WRITTEN, or say here that it holds none"
+    assert {n for n, m in OP_MODELS.items() if written_fields(m)} >= {
+        "action.add",
+        "action.reply",
+        "act.draft",
+        "act.edit",
+        "question.add",
+        "report.draft",
+        "text.draft",
+        "text.edit",
+        "text.propose",
+    }
+
+
 # ---- what a change made is linked ------------------------------------------------------------------------------------
 
 
@@ -344,6 +387,11 @@ def test_a_summary_that_says_it_made_something_the_change_does_not_hold_is_retur
         "unlinked-made",
         summary="Saved a file with the proof.",
     )
+    todo = {"op": "action.add", "text": "Tell the shop when the proofs ship", "evidence": {"quote": "when"}}
+    owed = {**todo, "reply_owed": True, "reply": "They ship on November 3."}
+    assert not found(env, owed, "unlinked-made", summary="Drafted a reply about the proofs.")
+    assert found(env, {**owed, "reply": None}, "unlinked-made", summary="Drafted a reply about the proofs.")
+    assert found(env, {**owed, "reply": "  "}, "unlinked-made", summary="Drafted a reply about the proofs.")
     cfg.language.made_phrases = ["minuted"]
     assert not found(env, note, "unlinked-made", summary="Drafted the minutes of the call.")
     assert found(env, note, "unlinked-made", summary="Minuted the call.")

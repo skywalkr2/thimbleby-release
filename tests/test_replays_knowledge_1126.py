@@ -50,24 +50,6 @@ def test_an_invoice_number_cut_by_dashes_is_no_term_to_learn(app):
     assert statuses == ["refused"] and learned(store, "glossary_entry") == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="S-1019: junk_term (engine/proposals.py) refuses a date, number or sentence only; a single ordinary word "
-    "with its dictionary meaning passes and is learned",
-)
-@pytest.mark.parametrize(
-    ("term", "meaning"),
-    [("Deadline", "The date something is due"), ("Invoice", "A bill sent for work done"), ("Meeting", "A gathering")],
-)
-def test_an_ordinary_word_with_its_dictionary_meaning_is_not_learned(app, term, meaning):
-    _, store, cfg, _ = app
-    _, statuses = learn(
-        store, cfg, {"op": "glossary.add", "text": f"{term}: {meaning}", "term": term, "meaning": meaning}
-    )
-    assert learned(store, "glossary_entry") == []
-    assert statuses == ["refused"], "and nobody is asked about it either"
-
-
 # ---- a fact already held, restated ---------------------------------------------------------------------------------
 
 

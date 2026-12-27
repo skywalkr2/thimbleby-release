@@ -66,7 +66,8 @@ def workspace(
 
 
 def spent(store: Store) -> float:
-    return spending.recorded(store, datetime.now(UTC))[0]
+    cfg = load_config(store.path.parent / "config", env={})
+    return spending.recorded(store, cfg, datetime.now(UTC))[0]
 
 
 @pytest.fixture

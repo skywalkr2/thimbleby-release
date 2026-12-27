@@ -3,13 +3,16 @@
    Ask field gives up width first. The Ask field becomes an icon below 1024px, and on a phone one row remains with the logo,
    the status chip and the user menu. Below 1440px the chip shows only its word; width is given up by the Ask field first,
    then, below 1024px, by the workspace's name. The chip's word and every button keep their size. */
-/* The header never grows wider than the window (overflow-x: clip), and the search results drop below it (overflow-y: visible). */
+/* The header is never wider than the window because its parts give way, and never because it clips: some versions of the engine of the Mac
+   app's window cut what drops below a header that clips sideways, and the search results drop below it. */
 .header {
   grid-column: 1 / -1; position: sticky; top: 0; z-index: 20;
   display: flex; align-items: center; flex-wrap: nowrap; gap: var(--space-3);
   /* One row high; a part that needs more (a long side name in "Filter by side") makes it taller rather than being cut, and the
      page's --header-h follows it (useHeaderHeight). */
-  min-height: var(--header-row-h); padding: var(--space-1) var(--space-4); overflow-x: clip; overflow-y: visible;
+  min-height: var(--header-row-h); padding: var(--space-1) calc(var(--space-4) + var(--bar-room, 0px)) var(--space-1) var(--space-4);
+  /* Its color and line go on over the room kept for the page's scroll bar, up to the window's edge. */
+  margin-inline-end: calc(-1 * var(--bar-room, 0px));
   background: var(--surface); border-bottom: 1px solid var(--border);
 }
 .brand {
@@ -24,10 +27,11 @@
 .markNight { display: var(--mark-night-display); }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-display); font-weight: var(--weight-medium); letter-spacing: -0.01em; }
 .chip { flex: none; }
-.ask { flex: 1 10000 auto; min-width: 96px; max-width: 640px; }
+/* The search field and the room for the status chip with the assistant's line share what the other parts leave, each from a width of its own
+   and never from what the status says, so nothing in the row moves when the assistant starts or stops working. */
+.ask { flex: 0 1 640px; min-width: 96px; }
 .spacer { flex: 1 1 0; min-width: 0; }
-.status { display: flex; align-items: center; gap: var(--space-1); flex: 0 1 auto; min-width: 0; }
-/* The Refresh button and the time the data arrived sit in the status group; the button keeps its size whatever its word, so nothing moves. */
+.status { display: flex; align-items: center; gap: var(--space-1); flex: 0 1 430px; min-width: 0; }
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .end { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 .avatar {
@@ -47,7 +51,7 @@
   /* The search field is never drawn over "Filter by side": the keycap goes, so its words have the room. */
   .ask [data-key-hint] { display: none; }
   .ask input { width: 100%; min-width: 0; }
-  .spacer { flex: 1 1 0; }
+  .spacer { flex: 0 0 0; }
   /* The gaps narrow as on a phone, so the longest status word and a wide font still leave every control inside the window. */
   .header { gap: var(--space-2); }
   /* With no Ask field to give up width, the name does. */
@@ -55,7 +59,7 @@
   /* The status chip gives up room after the name above: a long state ("Backup waiting for your answer") is cut with an
      ellipsis, its full words staying its name and its popover, so no control is covered or pushed out of the window. */
   .brand { flex-shrink: 10000; }
-  .status { flex: 0 1 auto; min-width: 88px; }
+  .status { flex: 0 1 176px; min-width: 88px; }
 }
 /* In half a window the hand-in button keeps its icon and its name for screen readers, and its words are not drawn. */
 @media (max-width: 859.98px) {
@@ -67,6 +71,8 @@
   .status { flex: 0 1 auto; min-width: 0; }
 }
 :global([data-narrow]) .header { gap: var(--space-2); padding: 0 var(--space-3); }
+/* A phone's row has no search field to fill it: the room between keeps its buttons at the right edge, whatever the status says. */
+:global([data-narrow]) .spacer { flex: 1 1 0; }
 :global([data-narrow]) .brand { font-size: var(--text-md); line-height: var(--lh-md); flex: 0 1 auto; }
 /* On a phone the logo, the Demo mark, the status chip, the search icon and the menu share one row: the chip gives up its width (its
    word is cut with an ellipsis; the full words are its name and its popover) before any button leaves the window. */

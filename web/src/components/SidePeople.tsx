@@ -23,10 +23,12 @@ export function SidePeople(props: { side: string }) {
   const { sides, personal: personalId } = useSides();
   const lines = useMembershipLines();
   const dateLines = useDateLines();
-  const list = useQuery({ queryKey: ["side-people", props.side], queryFn: () => api.sidePeople(props.side) });
+  // Only a side has people of its own: any other project is never asked for them.
+  const isSide = sides.some((s) => s.project === props.side) || props.side === personalId;
+  const list = useQuery({ queryKey: ["side-people", props.side], queryFn: () => api.sidePeople(props.side), enabled: isSide });
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  if (!sides.some((s) => s.project === props.side) && props.side !== personalId) return null;
+  if (!isSide) return null;
   const personal = list.data?.personal === true;
   const people = list.data?.people ?? [];
   const addable = list.data?.addable ?? [];

@@ -62,6 +62,16 @@ describe("the Timeline", () => {
     expect(within(harbor).getByRole("button", { name: /^Calendar entry: Site visit\./ })).not.toHaveAttribute("data-color");
   });
 
+  test("a delivery that has arrived is marked done and says so, in its name and in the key; one on its way is not (S-2840)", async () => {
+    const parcel = (title: string, id: string, status: "arrived" | "on_its_way") =>
+      item({ title, kind: "entry", id, entry: entry({ title, kind: "delivery", snapshot: id, delivery: { status, dated: true, carrier: null, track_url: null } as never }) }, TODAY);
+    await open([lane("PRJ-1", "Harbor", [parcel("Shop delivery: seeds", "EVT-1", "arrived"), parcel("Shop delivery: pots", "EVT-2", "on_its_way")])]);
+    const here = screen.getByRole("button", { name: /^Calendar entry: Shop delivery: seeds\..* Arrived\.$/ });
+    expect(here.querySelector("[data-shape='circle'][data-state='done']")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /^Calendar entry: Shop delivery: pots\./ }).querySelector("[data-state='done']")).toBeNull();
+    expect(screen.getByRole("list", { name: "Key" })).toHaveTextContent("Arrived");
+  });
+
   test("a lane for each project, indented under its parent, each item a button named by its kind, day and state", async () => {
     const { calls } = await open();
     expect(screen.getByRole("tab", { name: "Timeline" })).toHaveAttribute("aria-selected", "true");

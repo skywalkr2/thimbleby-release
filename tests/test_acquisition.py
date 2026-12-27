@@ -358,3 +358,43 @@ def test_a_read_held_for_a_paused_account_names_that_account_so_the_screen_opens
     assert (b.phase, b.why, b.item) == ("held", "pause", "second")
     assert {(h.source, h.item) for h in found.standing.held} == {("a", "first"), ("b", "second")}
     store.close()
+
+
+def _mailbox(source_id: str, label: str) -> dict:
+    settings = {"host": "mail.example.com", "user": f"{source_id}@example.com", "password_ref": "mail"}
+    return {**_source(source_id, label), "connector": "mailbox", "settings": settings}
+
+
+def _read_by_itself(store, source: str, at: datetime, new: int = 0) -> None:
+    with store.transaction() as tx:
+        tx.create("watch_run", {"source": source, "started_at": at.isoformat(), "outcome": "ok", "new": new}, _CTX)
+
+
+def test_the_last_check_is_the_latest_reading_whether_asked_for_or_not(tmp_path):
+    """S-2789: the line under Came in never tells of an older check while newer mail stands above it."""
+    ws, cfg, store = _make(tmp_path, [_mailbox("one", "First inbox"), _mailbox("two", "Second inbox")])
+    asked = acquisition.LastCheck(at=(NOW - timedelta(hours=10)).isoformat(), read=2)
+    acquisition.keep_last_check(store, asked)
+    _read_by_itself(store, "one", NOW - timedelta(hours=11))
+    assert acquisition.current(store, cfg, NOW).last_check == asked  # nothing was read after it
+
+    _read_by_itself(store, "one", NOW - timedelta(minutes=5), new=2)
+    _read_by_itself(store, "two", NOW - timedelta(minutes=9), new=1)
+    last = acquisition.current(store, cfg, NOW).last_check
+    assert datetime.fromisoformat(last.at) == NOW - timedelta(minutes=5)
+    assert (last.new, last.read, last.problems) == (3, 2, [])
+
+    _read_by_itself(store, "one", NOW)  # the next one finds nothing: only then is there nothing new
+    _read_by_itself(store, "two", NOW)
+    assert (acquisition.current(store, cfg, NOW).last_check.new) == 0
+
+
+def test_a_mailbox_left_behind_is_not_covered_by_the_latest_reading(tmp_path):
+    ws, cfg, store = _make(tmp_path, [_mailbox("one", "First inbox"), _mailbox("two", "Second inbox")])
+    _read_by_itself(store, "one", NOW)
+    _read_by_itself(store, "two", NOW - timedelta(hours=9), new=4)
+    last = acquisition.current(store, cfg, NOW).last_check
+    assert (last.read, last.new) == (1, 0)
+    (behind,) = last.problems
+    assert (behind.kind, behind.source) == ("behind", "Second inbox")
+    assert datetime.fromisoformat(behind.last_read) == NOW - timedelta(hours=9)

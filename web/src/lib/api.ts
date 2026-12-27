@@ -250,6 +250,7 @@ export const api = {
   todayQueue: (side?: string) => call<S["QueueLineView"][]>("GET", side ? `today/queue?side=${encodeURIComponent(side)}` : "today/queue"),
   /** What waits for the working hours: how many lines, and when the first arrives. */
   todayHeld: () => call<S["HeldWork"]>("GET", "today/held"),
+  showHeld: () => call<S["HeldWork"]>("POST", "today/held/show"),
   source: (src: string) => call<S["SourceView"]>("GET", `sources/${id(src)}`),
   widenSource: (src: string, body: S["SourceWiden"]) => call<S["Applied"]>("POST", `sources/${id(src)}/widen`, body),
   followups: () => call<S["FollowupSection"][]>("GET", "followups"),
@@ -734,6 +735,9 @@ export const api = {
   /** "That's wrong" on something in use: it stops at once, is set aside with that reason, and a correction is recorded. */
   wrongKnowledge: (entry: string, readVersion: number) =>
     call<S["Applied"]>("POST", `knowledge/${id(entry)}/wrong`, { read_version: readVersion }),
+  /** What is right instead of something taken out with "That's wrong", in the person's words. Words that would give power come back with why, and are used once sent again as `confirmed`. */
+  rightKnowledge: (entry: string, words: string, confirmed = false) =>
+    call<S["KnowledgeRightAnswer"]>("POST", `knowledge/${id(entry)}/right`, { words, confirmed }),
   retireKnowledge: (entry: string, readVersion: number) =>
     call<S["Applied"]>("POST", `knowledge/${id(entry)}/retire`, { read_version: readVersion }),
   /** Brings a retired or set-aside entry back into use, as the person's own Keep. */
@@ -751,6 +755,8 @@ export const api = {
   mergeActions: (keep: string, body: S["ActionMergeIn"]) => call<S["Applied"]>("POST", `actions/${id(keep)}/merge`, body),
   /** Drop an action that is no longer needed, with Undo. */
   dropAction: (a: string, reason: string) => call<S["DropDone"]>("POST", `actions/${id(a)}/drop`, { reason }),
+  /** The reply a to-do owes with its draft, for its own page; no line when it owes none. */
+  replyOwed: (a: string) => call<S["ReplyOwedView"]>("GET", `actions/${id(a)}/reply`),
   reviewReply: (a: string, body: S["ActionReplyIn"]) => call<S["Applied"]>("POST", `actions/${id(a)}/reply`, body),
   answeredAnotherWay: (a: string, body: S["AnsweredAnotherWayIn"]) => call<S["Applied"]>("POST", `replies/${id(a)}/answered`, body),
   /** Keep the drafted reply as the person copied it, so the message they send can be matched to it. */
@@ -844,6 +850,10 @@ export const api = {
   forgetPreview: (p: string) => call<S["PersonForgetPreview"]>("GET", `records/person/${id(p)}/forget`),
   forgetPerson: (p: string, body: S["PersonForget"]) => call<S["PersonForgotten"]>("POST", `records/person/${id(p)}/forget`, body),
   removePerson: (p: string) => call<S["Ok"]>("POST", `people/${id(p)}/remove`),
+  /** The person opened an entry the assistant added: it is no longer new. */
+  sawPerson: (p: string) => call<S["Ok"]>("POST", `people/${id(p)}/seen`),
+  /** Undo for one person the assistant added by itself; they are never added again. */
+  takeBackPerson: (p: string) => call<S["PersonSaved"]>("POST", `people/${id(p)}/take-back`),
   personRemoval: (p: string) => call<S["PersonRemoval"]>("GET", `people/${id(p)}/removal`),
   restorePerson: (p: string) => call<S["Ok"]>("POST", `people/${id(p)}/restore`),
   addProject: (body: S["ProjectIn"]) => call<S["Created"]>("POST", "projects", body),
@@ -979,8 +989,8 @@ export const api = {
   /** What the records say about one person, each part with the words or record it rests on. */
   personMemory: (person: string) => call<S["PersonMemoryView"]>("GET", `people/${id(person)}/memory`),
   /** What came in lately, or within `window`; with a side, only from the mailboxes that serve it or none. */
-  arrived: (side?: string, window?: { from: string; to: string } | null) => {
-    const asked = new URLSearchParams({ ...(side ? { side } : {}), ...(window ? { from: window.from, to: window.to } : {}) }).toString();
+  arrived: (side?: string, window?: { from: string; to: string } | null, quiet?: boolean) => {
+    const asked = new URLSearchParams({ ...(side ? { side } : {}), ...(window ? { from: window.from, to: window.to } : {}), ...(quiet ? { quiet: "true" } : {}) }).toString();
     return call<S["InboxView"]>("GET", asked ? `today/arrived?${asked}` : "today/arrived");
   },
   acquisition: () => call<S["AcquisitionView"]>("GET", "today/acquisition"),
@@ -1035,7 +1045,9 @@ export const api = {
   /** Whether the rest of today holds the to-dos due today or late, and what is proposed to move when it doesn't. */
   capacity: () => call<S["CapacityView"]>("GET", "capacity"),
   /** "Not now" on a suggestion line: it stays off until something about it changes. */
-  notNowSuggestion: (key: string) => call<S["NotNowDone"]>("POST", "suggestions/not-now", { key }),
+  notNowSuggestion: (key: string, until?: string) => call<S["NotNowDone"]>("POST", "suggestions/not-now", { key, ...(until ? { until } : {}) }),
+  /** A renewal, expiry, warranty end, bill or deadline that is done or not needed goes from Today. Undo is `undoNotNowSuggestion`. */
+  putDateReminderAway: (key: string, how: S["DateReminderIn"]["how"]) => call<S["NotNowDone"]>("POST", "date-reminders/put-away", { key, how }),
   /** Put off the chase of a sent question or a told to-do until a later day; Undo is `undoNotNowSuggestion` with the signal. */
   deferQuestion: (qid: string, until: string) => call<S["SnoozeDone"]>("POST", `questions/${id(qid)}/defer`, { until }),
   deferAction: (action: string, until: string) => call<S["SnoozeDone"]>("POST", `actions/${id(action)}/defer`, { until }),
@@ -1118,6 +1130,9 @@ export const api = {
   /** Installs (or updates) an add-on from the release its catalog entry names. It isn't turned on, and it is used after a restart. */
   /** With `thenOn`, the screen turns the add-on on next: that turn-on is what the app takes in. */
   installPack: (name: string, thenOn = false) => slow<S["PackInstalled"]>("POST", `packs/${id(name)}/install${thenOn ? "?then_on=true" : ""}`),
+  /** Leaves an add-on's newer version for now; Today offers a newer one again. */
+  addonUpdateLater: (name: string) => call<S["Ok"]>("POST", `packs/${id(name)}/update/later`),
+  addonUpdateLaterUndo: (name: string) => call<S["Ok"]>("POST", `packs/${id(name)}/update/later/undo`),
   /** Takes away an add-on the app installed from the screen; it has to be off first. Used after a restart. */
   removePack: (name: string) => slow<S["PackInstalled"]>("POST", `packs/${id(name)}/uninstall`),
   startAgainPack: (name: string) => call<S["PackStarted"]>("POST", `packs/${id(name)}/start-again`),

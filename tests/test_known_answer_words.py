@@ -75,6 +75,12 @@ def test_the_default_asking_words_come_from_the_configuration(env):
     assert {"when", "will", "tell"} <= set(cfg.language.asking_words)
 
 
+def test_how_long_something_may_be_used_is_answered_by_the_fact_that_gives_the_day(env):
+    fact = add_fact(env[2], "The letter of October 2 allows the ebook to use the typeface until June 30, 2028.")
+    hit = answered_by(env, "How long may we use the typeface in the ebook?")
+    assert hit is not None and hit.id == fact
+
+
 def test_words_fold_plurals_and_endings_with_a_doubled_consonant_undone():
     fold = workspace_search._fold
     assert fold("proofs") == fold("proof") == "proof"

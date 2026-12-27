@@ -30,6 +30,7 @@ import { HandledLearned } from "./HandledLearned";
 import { BringChooser, MessagePanel, SenderGroup } from "./HandledSenders";
 import { ListDetail } from "../ui/ListDetail";
 import { useSideCounts } from "../lib/side-counts";
+import { inYourMail } from "./mail-link";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { useVersionActs } from "./SameDocument";
 import { useAct } from "../lib/act";
@@ -61,6 +62,8 @@ export function senderName(sender: string | null | undefined): string {
 }
 /** The sender of a handled message, with the address beside the name when nobody known has it. */
 export function handledSender(item: Row, t: (key: string, vars?: Record<string, string | number>) => string): string {
+  // Mail the person sent is named by who it went to: its sender is them.
+  if (item.sent_to != null) return !item.sent_to ? t("handled.sent") : item.sent_to_others ? t("handled.sent_to_more", { who: item.sent_to, n: item.sent_to_others }) : t("handled.sent_to", { who: item.sent_to });
   return senderShown(item.sender_name || senderName(item.sender), item.sender_known === false ? item.address : null, t);
 }
 /** A message set aside, which the list shows under its sender: one row per sender, its messages inside. */
@@ -378,17 +381,20 @@ export function HandledRow(props: { item: Row; picked?: { on: boolean; toggle: (
     );
   };
   const closed = item.tab === "closed";
-  // Go to mail opens the link the source gave for the message, as given, so a link that names its account opens that account; a
-  // message with no link has no such action. A change a rule closed (any kind of item) can still open its saved record.
-  const open = item.link
-    ? { run: () => void window.open(item.link ?? "", "_blank", "noopener,noreferrer") }
-    : closed && item.saved
-      ? {
-          run: () => {
-            window.location.hash = toHash(recordView("source", item.saved ?? ""));
-          },
-        }
-      : null;
+  // Open the message shows the copy kept here, whole, in the side panel. Beside it, Open in your mail follows the link the source gave,
+  // as given, so a link that names its account opens that account; a message with no link has no such action. A change a rule closed
+  // (any kind of item) opens at its source, else its saved record.
+  const open = !closed
+    ? props.onOpen && item.item === "mail" && { run: () => props.onOpen?.(item) }
+    : item.link
+      ? { run: () => void window.open(item.link ?? "", "_blank", "noopener,noreferrer") }
+      : item.saved
+        ? {
+            run: () => {
+              window.location.hash = toHash(recordView("source", item.saved ?? ""));
+            },
+          }
+        : null;
   // A file a rule closed: which files are one document, where a wrong grouping is noticed (design 6.2).
   const versions = useVersionActs(
     closed && item.item === "file" ? item.saved : null,
@@ -422,6 +428,7 @@ export function HandledRow(props: { item: Row; picked?: { on: boolean; toggle: (
   }
   menu.push(...versions.entries);
   if (open) menu.push({ id: "open", label: t(closed ? "handled.open_item" : "setaside.open"), run: open.run });
+  if (!closed) menu.push(...inYourMail(item.link, t));
   // What kind of item it is is said only when it is not the ordinary one (mail), after the sender and the rest.
   const facts =
     props.compact === "line"

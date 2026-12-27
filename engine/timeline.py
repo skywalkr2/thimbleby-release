@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
-from engine import day_clashes, days_off
+from engine import day_clashes, days_off, to_you
 from engine.blocked import overdue_day
 from engine.schedule import Entry, clashes_between, entry_on, work_days
 from engine.sides import (
@@ -172,6 +172,7 @@ def _items(store: Any, cfg: Any, now: datetime, first: date, last: date) -> list
             continue
         found.append((_first_project(view, a), Item(kind, a.id, data["text"], due, due, state, owners)))
     replaced = {f.data["supersedes"] for f in view.list("fact") if f.data.get("supersedes")}
+    said = to_you.speaker(view, cfg)
     for f in view.list("fact"):
         on = f.data.get("on")
         if not on or f.id in replaced:
@@ -179,7 +180,10 @@ def _items(store: Any, cfg: Any, now: datetime, first: date, last: date) -> list
         day = date.fromisoformat(str(on))
         if first <= day <= last:
             found.append(
-                (_first_project(view, f), Item("fact", f.id, f.data["text"], day, day, detail=f.data.get("on_kind")))
+                (
+                    _first_project(view, f),
+                    Item("fact", f.id, said(f.data["text"]), day, day, detail=f.data.get("on_kind")),
+                )
             )
     for p in view.list("project"):
         target = p.data.get("target")

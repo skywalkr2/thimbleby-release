@@ -17,7 +17,7 @@ import styles from "./BottomBar.module.css";
 
 function Links(props: { entries: NavEntry[]; current: View; onPick: () => void }) {
   return (
-    <div className={styles.list}>
+    <div className={styles.list} data-nav-menu="">
       {props.entries.map((e) => (
         <Link key={e.view} href={viewHref(e.view)} className={styles.link} aria-current={isCurrent(e, props.current) ? "page" : undefined} aria-label={e.count ? navName(e) : undefined} onPress={props.onPick}>
           {e.icon ? <Icon name={e.icon} /> : <span className={styles.glyph} aria-hidden="true">{e.glyph}</span>}

@@ -12,14 +12,15 @@ source, never as guidance.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import UTC, date
 from typing import Any, NamedTuple
 
-from engine import knowledge, person_facts, provenance, sides
+from engine import knowledge, mail_reach, person_facts, provenance, sides
 from engine.config.schema import KnowledgeSettings
 from engine.language_words import language_words, shipped
 from engine.local_day import day_of
+from engine.origin import marked_name
 from engine.packet_bound import NO_MATCH, OVER_BUDGET, Chosen, Focus, Match, choose
 from engine.records import Scope, SectionBound
 from engine.untrusted import neutralize, outside_block, quoted_attribute
@@ -126,7 +127,10 @@ def _workspace_lessons(view: Any, task_kind: str, keep: Callable[[Any], bool] | 
     return [
         s
         for s in _all_active(view, "lesson")
-        if (keep is None or keep(s)) and _whole_workspace(_scope(s)) and _covers_task(_scope(s), task_kind)
+        if (keep is None or keep(s))
+        and not s.data.get("mail")
+        and _whole_workspace(_scope(s))
+        and _covers_task(_scope(s), task_kind)
     ]
 
 
@@ -304,7 +308,7 @@ def _source_label(view: Any, data: dict[str, Any]) -> str:
     title is itself outside text; the block's renderer makes it safe."""
     source_id = data.get("source") or (data.get("evidence") or {}).get("source")
     source = view.get("source", source_id) if source_id else None
-    return str(source.data["title"] if source is not None else source_id or data.get("origin") or "outside")
+    return provenance.title_of_source(view, source) if source else str(source_id or data.get("origin") or "outside")
 
 
 def _shown(view: Any, stored: Any, line: str) -> str:
@@ -331,8 +335,15 @@ def _rule_line(rule: Any, *, one_line: bool = False) -> str:
     return f"- {rule.id}: {text}{pause}{_origin_note(data)}"
 
 
+#: The most of a wording the person said was wrong that the line of what they said instead repeats.
+_MOST_WAS = 200
+
+
 def _entry_line(stored: Any) -> str:
-    line = f"- {stored.id}: {stored.data['text']}{_origin_note(stored.data)}"
+    line = f"- {stored.id}: {stored.data['text']}{mail_reach.line_words(stored.data.get('mail'))}"
+    if was := " ".join(str(stored.data.get("instead_of") or "").split())[:_MOST_WAS]:
+        line += f' (the user\'s own words for what is right instead of "{neutralize(was)}")'
+    line += _origin_note(stored.data)
     if kind := " ".join(str(stored.data.get("kind_of_work") or "").split()):
         # The item is the entry's own; an item only of its kind gets it as a guess the person sees marked.
         line += (
@@ -453,24 +464,38 @@ def lessons_for(
     settings: KnowledgeSettings | None = None,
     today: date | None = None,
     record: list[SectionBound] | None = None,
+    senders: Collection[str] = (),
 ) -> tuple[str, list[str]]:
     """Only the active lessons that cover this task kind, for a run whose packet carries no rules or glossary: the
     section's text (empty when there are none) and the ids it holds. `hide` leaves out a lesson tied to a side the run
     is not on (`provenance.knowledge_hider`); `reaches` lets in one the person kept for the run's own side
-    (`provenance.side_reach`), which names that side instead of the whole workspace."""
+    (`provenance.side_reach`), which names that side instead of the whole workspace. A lesson kept for one sender's mail
+    goes in when that sender is one of `senders`, and its line says whose mail and which projects it is for."""
+
+    def fits(s: Any) -> bool:
+        if (reach := s.data.get("mail")) is not None:
+            return reach.get("sender") in senders
+        return _whole_workspace(_scope(s)) or (reaches is not None and reaches(s))
+
+    def line(s: Any) -> str:
+        names = [
+            marked_name(view, p, p.data["name"])
+            for i in (_scope(s).projects if s.data.get("mail") else ())
+            if (p := view.get("project", i)) is not None
+        ]
+        return _entry_line(s) + (f" Only what is about {', '.join(names)}." if names else "")
+
     lessons = [
         s
         for s in _active(view, "lesson")
-        if (_whole_workspace(_scope(s)) or (reaches is not None and reaches(s)))
-        and _covers_task(_scope(s), task_kind)
-        and not (hide is not None and hide(s))
+        if fits(s) and _covers_task(_scope(s), task_kind) and not (hide is not None and hide(s))
     ]
     if focus is not None and settings is not None:
         chosen = _chosen_lessons(lessons, focus, settings, today)
         lessons = chosen.kept
         if record is not None:
             record.append(chosen.bound)
-    return _section(view, HEADINGS["lessons"], [(s, _entry_line(s)) for s in lessons]), [s.id for s in lessons]
+    return _section(view, HEADINGS["lessons"], [(s, line(s)) for s in lessons]), [s.id for s in lessons]
 
 
 def _chosen_lessons(lessons: list[Any], focus: Focus, settings: KnowledgeSettings, today: date | None) -> Chosen[Any]:
@@ -570,6 +595,7 @@ def per_input_section(
     hide: Callable[[Mapping[str, Any]], bool] | None = None,
     about: Iterable[str] = (),
     keep: Callable[[Any], bool] | None = None,
+    mail: mail_reach.Mail | None = None,
 ) -> PerInput:
     """The knowledge that depends on the input: rules narrowed to some projects or task kinds that cover it, rules a
     stage check enforces (in full) and rules that moved out of the stable part; lessons for its projects or people;
@@ -580,7 +606,8 @@ def per_input_section(
     `scope_projects` (the projects and their ancestors; the projects alone when None); facts stay per exact project,
     except a fact marked as reaching the projects inside its own, which goes with them too. A fact `hide` is true for
     (one made from a message the draft's reader may not see) is never shown. `about` names the records the run works
-    on: the facts recorded about them (a fact's `about`) go with the projects' facts, under the same budget."""
+    on: the facts recorded about them (a fact's `about`) go with the projects' facts, under the same budget. `mail` is
+    the message the input is: a lesson kept for one sender's mail is given for that sender or conversation alone."""
     project_set, people_set, moved_set = set(projects), set(people), set(moved)
 
     def _active(view: Any, kind: str) -> list[Any]:
@@ -657,7 +684,10 @@ def per_input_section(
     lessons = []
     for lesson in _active(view, "lesson"):
         scope = _scope(lesson)
-        if passes(lesson, scope) and not _whole_workspace(scope):
+        if lesson.data.get("mail"):
+            if _covers_task(scope, task_kind) and mail_reach.covers(lesson.data["mail"], scope.projects, mail):
+                lessons.append((lesson, _entry_line(lesson)))
+        elif passes(lesson, scope) and not _whole_workspace(scope):
             lessons.append((lesson, _entry_line(lesson)))
     add(HEADINGS["input_lessons"], lessons)
 
@@ -787,7 +817,7 @@ def _facts_section(
         day = when(fact)
         source = view.get("source", fact.data["source"]) if fact.data.get("source") else None
         # A source's title is outside text even on a fact the person kept: nothing in it may read as a tag.
-        title = quoted_attribute(source.data["title"]) if source else ""
+        title = quoted_attribute(provenance.title_of_source(view, source)) if source else ""
         bits = ([f"as of {day.isoformat()}"] if day else []) + ([f"from {title}"] if title else [])
         return f"- {fact.id}: {fact.data['text']}" + (f" ({', '.join(bits)})" if bits else "")
 

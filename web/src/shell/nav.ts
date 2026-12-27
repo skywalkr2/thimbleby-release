@@ -140,7 +140,7 @@ export function useNav(): NavModel {
     projects,
     records: [
       ...projects,
-      { view: "records/people", label: t("nav.people"), icon: "users" },
+      { view: "records/people", label: t("nav.people"), icon: "users", count: some(waiting?.people?.total), countWords: waiting?.people?.total ? tn("nav.count.people", waiting.people.total) : undefined },
       { view: "records/files", label: t("nav.files"), icon: "folder" },
       { view: "records/notes", label: t("nav.notes"), icon: "note", sub: true },
       { view: "records/knowledge", label: t("nav.knowledge"), icon: "book", sub: true },

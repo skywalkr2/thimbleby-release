@@ -229,7 +229,7 @@ test("a repeated message without its own wording says how many times", async () 
   expect(within(region()).getByText("Reviewed and filed. (2 times)")).toBeInTheDocument();
 });
 
-test("a toast with another button stays past any time until it is dismissed, and a note with no button still goes", async () => {
+test("a toast with a button goes by itself after the longer time, a plain one after its own, and neither while the cursor is on it (S-2836)", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
   render(
@@ -237,20 +237,83 @@ test("a toast with another button stays past any time until it is dismissed, and
       <Pusher />
     </ToastProvider>,
   );
+  const pass = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
   act(() => screen.getByRole("button", { name: "fixed" }).click());
-  act(() => {
-    vi.advanceTimersByTime(60000);
-  });
+  pass(4000);
   expect(within(region()).getByText("Fixed")).toBeInTheDocument();
-  act(() => within(region()).getByRole("button", { name: "Dismiss" }).click());
+  act(() => within(region()).getByRole("button", { name: "Start" }).focus());
+  pass(60000);
+  expect(within(region()).getByText("Fixed")).toBeInTheDocument();
+  act(() => within(region()).getByRole("button", { name: "Start" }).blur());
+  pass(6000);
+  expect(within(region()).queryByText("Fixed")).toBeNull();
   act(() => screen.getByRole("button", { name: "plain" }).click());
-  expect(within(region()).getByText("Plain")).toBeInTheDocument();
-  act(() => {
-    vi.advanceTimersByTime(60000);
-  });
+  pass(3000);
   expect(within(region()).queryByText("Plain")).toBeNull();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+test("news that can wait shows after a message with a button has gone, and takes the place of its own earlier one at once (S-2836)", async () => {
+  function News() {
+    const { push } = useToasts();
+    return (
+      <>
+        <button onClick={() => push({ message: "Reading", key: "one" })}>reading</button>
+        <button onClick={() => push({ message: "Closed", undo: async () => ({ undo: "done" }) })}>close</button>
+        <button onClick={() => push({ message: "Read", key: "one", waitsItsTurn: true, action: { label: "Open it", run: () => undefined } })}>read</button>
+      </>
+    );
+  }
+  const user = userEvent.setup();
+  render(
+    <ToastProvider seconds={0}>
+      <News />
+    </ToastProvider>,
+  );
+  await user.click(screen.getByRole("button", { name: "reading" }));
+  await user.click(screen.getByRole("button", { name: "read" }));
+  expect(within(region()).queryByText("Reading")).toBeNull();
+  expect(within(region()).getByText("Read")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "close" }));
+  await user.click(screen.getByRole("button", { name: "read" }));
+  expect(within(region()).getByText("Closed")).toBeInTheDocument();
+  expect(within(region()).queryByText("Read")).toBeNull();
+  await user.click(within(region()).getByRole("button", { name: "Dismiss" }));
+  expect(await within(region()).findByText("Read")).toBeInTheDocument();
+});
+
+test("news that waited never takes the place of Undone.: it shows after the Undo has said what it came to", async () => {
+  let finish: (came: Undone) => void = () => undefined;
+  function News() {
+    const { push } = useToasts();
+    const news = { waitsItsTurn: true, action: { label: "Open it", run: () => undefined } };
+    return (
+      <>
+        <button onClick={() => push({ message: "Closed", undo: () => new Promise<Undone>((done) => (finish = done)) })}>close</button>
+        <button onClick={() => push({ message: "Read", key: "one", ...news })}>read</button>
+        <button onClick={() => push({ message: "Read the other", key: "two", ...news })}>read another</button>
+      </>
+    );
+  }
+  const user = userEvent.setup();
+  render(
+    <ToastProvider seconds={0}>
+      <News />
+    </ToastProvider>,
+  );
+  await user.click(screen.getByRole("button", { name: "close" }));
+  await user.click(screen.getByRole("button", { name: "read" }));
+  await user.click(within(region()).getByRole("button", { name: "Undo" }));
+  // News that comes while the Undo runs waits as well.
+  await user.click(screen.getByRole("button", { name: "read another" }));
+  expect(within(region()).queryByText(/^Read/)).toBeNull();
+  await act(async () => finish({ undo: "done" }));
+  expect(within(region()).getByText("Undone.")).toBeInTheDocument();
+  await user.click(within(region()).getByRole("button", { name: "Dismiss" }));
+  expect(await within(region()).findByText("Read")).toBeInTheDocument();
+  await user.click(within(region()).getByRole("button", { name: "Dismiss" }));
+  expect(await within(region()).findByText("Read the other")).toBeInTheDocument();
 });
 
 function undoToast(undoSeconds: number) {

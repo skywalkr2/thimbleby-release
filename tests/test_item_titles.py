@@ -6,9 +6,11 @@ and no title ends in a piece of a sentence."""
 
 from __future__ import annotations
 
+import pytest
+
 from engine.language_words import shipped
 from engine.names import Resolved
-from engine.titles import title_for
+from engine.titles import persons_note, title_for
 from tests.conftest import DEMO_B, fixture_records
 
 SKIP = shipped("title_skip")
@@ -194,3 +196,29 @@ def test_what_the_person_asked_the_assistant_is_their_question_not_a_note_or_a_c
     assert (title.kind, title.topic) == ("question", "What is due on Friday?")
     note = title_for({"origin": "pm", "note": "Friday is for proofs."}, None, None, people=_People(), skip=SKIP)
     assert note.kind == "note"
+
+
+SAID = {"summary": "Set aside a password it had learned", "ops": []}
+
+
+@pytest.mark.parametrize("origin", ["schedule", "input"])
+def test_a_change_the_app_made_by_itself_is_titled_by_what_it_did_and_has_no_note_of_the_persons(origin):
+    request = {"origin": origin, "task": "notes", "note": SAID["summary"]}
+    made = title_for(request, None, SAID, people=_People(), skip=SKIP)
+    assert (made.kind, made.topic) == ("own", SAID["summary"]) and persons_note(request, SAID) is None
+    named = title_for(request, None, SAID | {"topic": "Cleared passwords"}, people=_People(), skip=SKIP)
+    assert named.topic == "Cleared passwords"
+    # A stage a rule moved has no note at all, and is named the same way.
+    assert title_for({"origin": origin, "task": "notes"}, None, SAID, people=_People(), skip=SKIP).kind == "own"
+
+
+def test_what_the_person_wrote_stays_their_note_and_the_assistants_work_stays_its_work():
+    mine = {"origin": "pm", "task": "notes", "note": "Ring the printer"}
+    assert persons_note(mine, SAID) == "Ring the printer" and title_for(
+        mine, None, SAID, people=_People(), skip=SKIP
+    ).kind in ("note", "screen")
+    beside = {"origin": "input", "task": "read-image", "note": "The proof of the cover"}
+    assert persons_note(beside, SAID) == "The proof of the cover"
+    run = title_for({"origin": "schedule", "task": "notes"}, None, SAID | {"run": "RUN-1"}, people=_People(), skip=SKIP)
+    assert run.kind == "task"
+    assert persons_note({"origin": "schedule", "task": "delivery-arrival", "note": "A page's words"}, None) is None

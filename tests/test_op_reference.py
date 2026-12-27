@@ -36,7 +36,10 @@ def _nested(annotation) -> list[type[BaseModel]]:
 def test_every_nested_field_of_every_core_op_names_each_key_it_accepts():
     for name, model in OP_MODELS.items():
         line = line_of(name)
-        for field in model.model_fields.values():
+        for own, field in model.model_fields.items():
+            if field.json_schema_extra == {"app_writes": True}:
+                assert f" {own}?:" not in line, (name, own)  # the app's own to write, so no answer is told of it
+                continue
             for inner in _nested(field.annotation):
                 for key, info in inner.model_fields.items():
                     assert (info.alias or key) in line, (name, inner.__name__, key)

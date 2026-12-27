@@ -2,15 +2,17 @@
 // marked as a draft until the person has copied, edited or written it. Copy reply is the one button (copying marks the draft
 // reviewed, with Undo); No reply needed, I already replied and Edit are in the row's menu. Each is the person's own change
 // with Undo, and No reply needed is a correction the assistant learns from.
+import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { copyMessage } from "../lib/copy";
 import { useToasts } from "../lib/toasts";
 import { senderShown } from "../lib/queue-words";
+import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { useMessageActs } from "./MessageActs";
-import type { MenuAction } from "./RowMenu";
+import { RowMenu, type MenuAction } from "./RowMenu";
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
 import { OriginLink } from "./Origin";
@@ -66,6 +68,20 @@ export function useReplyChoices(line: Line, onClosed?: () => void): ReplyChoices
       (result) => ({ message: t("queue.reply.copied_toast"), undo: () => api.undo(result.changeset) }),
     );
   };
+  // Copied from the box the draft was read in: the words as they stand there go on the clipboard and are kept as the person's reply.
+  const copyFromBox = async (text: string) => {
+    if ((await copyMessage(text)) === "blocked") {
+      push({ message: t("toast.copy_blocked"), tone: "warn" });
+      return;
+    }
+    const kept = await act(
+      () => api.reviewReply(action, { text }),
+      (result) => ({ message: t("queue.reply.copied_toast"), undo: () => api.undo(result.changeset) }),
+    );
+    if (!kept) return;
+    void api.replyCopied(action).catch(() => undefined);
+    close();
+  };
   const noReply: MenuAction = {
     id: "no-reply-needed",
     label: t("queue.reply.no_reply_needed"),
@@ -93,6 +109,7 @@ export function useReplyChoices(line: Line, onClosed?: () => void): ReplyChoices
       <EditForm
         value={draft || (line.reply_unread ?? "")}
         message={line.reply_message ?? ""}
+        onCopy={(text) => void copyFromBox(text)}
         onSave={(text) =>
           void act(
             () => api.reviewReply(action, { text }),
@@ -172,15 +189,68 @@ export function ReplyDraft(props: { line: Line }) {
           <span className="hint">{t(props.line.reply_reviewed ? "queue.reply.reviewed" : "queue.reply.draft")}</span>
           <LeftOutNote show={props.line.secret_left_out} />
           <p className="reply-text">{draft}</p>
+          <ComesFrom facts={props.line.reply_from ?? []} />
           {/* A reply answers an email, so the address it goes to came from one: said where the person copies or sends it. */}
           <span className="hint" data-outside-step="">
             {t("outside.step.send")}
           </span>
         </>
+      ) : props.line.reply_unread ? (
+        <>
+          <span className="hint">{t("queue.reply.held")}</span>
+          <ComesFrom facts={props.line.reply_from ?? []} />
+        </>
+      ) : props.line.reply_needs ? (
+        <p className="reply-text" data-reply-needs="">
+          {t("queue.reply.needs", { what: props.line.reply_needs.replace(/[.\s]+$/, "") })}
+        </p>
       ) : (
-        <span className="hint">{t(props.line.reply_unread ? "queue.reply.held" : "queue.reply.no_draft")}</span>
+        <span className="hint">{t("queue.reply.no_draft")}</span>
       )}
     </div>
+  );
+}
+
+/** What the answer in a draft comes from, for the person alone: each fact opens its own page, and none of it is in the reply. */
+function ComesFrom(props: { facts: S["ReplyFactView"][] }) {
+  const { t } = useWords();
+  if (props.facts.length === 0) return null;
+  return (
+    <p className="hint" data-reply-from="">
+      {t("queue.reply.comes_from")}{" "}
+      {props.facts.map((fact, i) => (
+        <span key={fact.id}>
+          {i > 0 && " \u00b7 "}
+          <a href={viewHref(recordView("fact", fact.id))}>{fact.text}</a>
+        </span>
+      ))}
+    </p>
+  );
+}
+
+/** The reply a to-do owes, on the to-do's own page: the same draft and the same choices as its line on Today, also before it is
+ * known who asked. Nothing for a to-do that owes no reply. */
+export function OwedReply(props: { action: string }) {
+  const { data } = useQuery({ queryKey: ["reply-owed", props.action], queryFn: () => api.replyOwed(props.action) });
+  return data?.line ? <OwedReplyOf line={data.line} /> : null;
+}
+
+function OwedReplyOf(props: { line: Line }) {
+  const { t } = useWords();
+  const id = useId();
+  const choices = useReplyChoices(props.line);
+  return (
+    <section aria-labelledby={id} data-owed-reply="">
+      <h2 id={id}>{t("queue.reply.on_page")}</h2>
+      <ReplyDraft line={props.line} />
+      {choices.form}
+      {choices.primary && (
+        <Actions>
+          <Button onClick={choices.primary.run}>{choices.primary.label}</Button>
+          <RowMenu label={replyTitle(props.line, t)} actions={choices.menu} />
+        </Actions>
+      )}
+    </section>
   );
 }
 
@@ -217,8 +287,8 @@ function AnsweredForm(props: { onSave: (note: string) => void; onCancel: () => v
   );
 }
 
-/** The person's own reply, starting from the draft, with the cursor in it. */
-function EditForm(props: { value: string; message: string; onSave: (text: string) => void; onCancel: () => void }) {
+/** The person's own reply, starting from the draft, with the cursor in it. Copy takes the words as they are in the box and keeps them. */
+function EditForm(props: { value: string; message: string; onCopy: (text: string) => void; onSave: (text: string) => void; onCancel: () => void }) {
   const { t } = useWords();
   const id = useId();
   const [text, setText] = useState(props.value);
@@ -248,6 +318,9 @@ function EditForm(props: { value: string; message: string; onSave: (text: string
       <Actions align="end">
         <Button variant="quiet" onClick={props.onCancel}>
           {t("action.cancel")}
+        </Button>
+        <Button disabled={!text.trim()} onClick={() => props.onCopy(text.trim())}>
+          {t("queue.reply.copy")}
         </Button>
         <Button variant="primary" type="submit" disabled={!text.trim()}>
           {t("queue.reply.edit_save")}

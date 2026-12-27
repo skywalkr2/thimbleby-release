@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from engine.cleaning import QUOTED_MARK
-from engine.reply_lines import leading_headers
+from engine.reply_lines import header_lines
 from engine.reply_split import handed_in, line_groups
 
 #: A text over the limit by no more than this share of it is read whole: a cut would cost more than it saves.
@@ -100,11 +100,10 @@ def _shares(sizes: Sequence[int], room: int) -> list[int]:
 
 def _head(text: str) -> int:
     """Where the message itself starts: after the watcher's own line and the header lines, or 0 when there are none."""
-    if leading_headers(text) is None:
-        return 0
     inner = handed_in(text).lstrip("\n")
-    gap = inner.find("\n\n")
-    return len(text) - len(inner) + gap + 2 if gap >= 0 else 0
+    lines = inner.splitlines(keepends=True)
+    head = header_lines(text)
+    return len(text) - len(inner) + sum(map(len, lines[:head])) if 0 < head < len(lines) else 0
 
 
 def _files(text: str) -> tuple[str, list[tuple[str, str]]]:

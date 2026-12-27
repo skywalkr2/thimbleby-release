@@ -239,7 +239,7 @@ def test_a_mail_from_a_sender_nobody_knows_never_ends_a_to_do_by_itself(env):
 # ---- a project ----
 
 
-def test_a_project_the_words_say_ended_ends_with_its_items_and_one_item_of_the_persons_makes_it_a_question(env):
+def test_a_project_a_message_says_ended_is_one_question_with_its_items_whoever_made_them(env):
     from tests.test_project_ending import ending
 
     _, cfg, store = env
@@ -255,13 +255,9 @@ def test_a_project_the_words_say_ended_ends_with_its_items_and_one_item_of_the_p
             trust="untrusted" if item_by == "assistant" else "trusted",
         )
         end = {"op": "record.set", "kind": "project", "id": project, "field": "status", "value": done}
-        assert set(read(store, cfg, f"The {name} will be over on Friday.", end)[1]) == {"held"}
-        cs_id, statuses = read(store, cfg, f"The {name} is over.", end)
-        wanted = "applied" if item_by == "assistant" else "held"
-        assert len(statuses) == 2 and set(statuses) == {wanted}, name
-        assert field(store, item, "status") == ("dropped" if wanted == "applied" else "open")
-        if wanted == "applied":
-            undo(store, cs_id)
+        for words in (f"The {name} will be over on Friday.", f"The {name} is over."):
+            _, statuses = read(store, cfg, words, end)
+            assert len(statuses) == 2 and set(statuses) == {"held"}, words
             assert field(store, item, "status") == "open"
 
 

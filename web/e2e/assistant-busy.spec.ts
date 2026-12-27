@@ -7,6 +7,9 @@ import { openScreen } from "./open-screen";
 
 const LOADED = { timeout: 20_000 };
 
+/** The page as it is drawn at its new width. */
+const drawn = (page: Page) => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
 async function assistantName(page: Page): Promise<string> {
   const response = await page.request.get("api/runtime-config");
   expect(response.ok()).toBe(true);
@@ -43,6 +46,7 @@ test("a run in hand shows in the header as a moving ring and words, and the head
   // The row stays one row and the page never scrolls sideways, whatever the width.
   for (const width of [1440, 1100, 900, 390]) {
     await page.setViewportSize({ width, height: 800 });
+    await drawn(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `at ${width}px`).toBeLessThanOrEqual(0);
     // Where the header has the line (it is left to the status chip on a narrow window), it stays one row.
     // Read in one step: the header may swap the line for the chip while the window changes.
@@ -93,6 +97,56 @@ test("where the search field would be under 320px the line leaves the header and
   const header = page.getByRole("banner");
   await expect(header.getByRole("button", { name: /^App status/ })).toBeVisible(LOADED);
   await expect(header.getByRole("button", { name: new RegExp(`^${name}`) })).toHaveCount(0);
+});
+
+// S-2754: work that starts and ends moves nothing in the header: the room for what the line says is kept, and longer words are cut there.
+test("what the assistant is doing comes and goes without moving the search field, Filter by side or the status, at every width the line is drawn (S-2754)", async ({ page }) => {
+  test.setTimeout(90_000);
+  const WIDTHS = [1680, 1440, 1366, 1280, 1200, 1144, 1100, 1024, 900, 768];
+  // A side, so Filter by side is in the header.
+  expect((await page.request.post("api/setup/business", { data: { name: "Example Imprint", kind: "business", summary: "Example Imprint is a small independent publisher." } })).ok()).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openScreen(page);
+  const name = await assistantName(page);
+  const line = page.getByRole("banner").getByRole("button", { name: new RegExp(`^${name}`) });
+  await expect(line).toBeVisible(LOADED);
+  const read = async () => {
+    const at: Record<number, { parts: string; line: boolean }> = {};
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 900 });
+      await drawn(page);
+      at[width] = await page.evaluate(() => {
+        const header = document.querySelector("header")!;
+        const box = (s: string) => {
+          const r = header.querySelector(s)?.getBoundingClientRect();
+          return r ? `${s} ${r.left.toFixed(1)}+${r.width.toFixed(1)}` : `${s} -`;
+        };
+        return { parts: ["[data-header-ask]", "[data-side-select]", "[data-status]"].map(box).join(" | "), line: !!header.querySelector("[data-line-slot]") };
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    return at;
+  };
+  const rest = await read();
+  // The line is drawn at the wide ones, and the parts measured are there.
+  expect(WIDTHS.filter((width) => rest[width].line).length).toBeGreaterThan(3);
+  expect(rest[1440].parts).not.toContain(" -");
+
+  const handed = await page.request.post("api/handin", { data: { note: `Hold the assistant while it reads this long note about nothing much at all (${Date.now()}).` } });
+  expect(handed.ok()).toBe(true);
+  await expect(line).toHaveAttribute("data-busy", "", LOADED);
+  const doing = line.locator("[data-doing]");
+  await expect(doing).toBeVisible();
+  expect(await read()).toEqual(rest);
+  // What is cut can be read whole: the words on hover are all of them.
+  expect(await doing.getAttribute("title")).toBe((await doing.textContent())!.trim());
+  await page.setViewportSize({ width: WIDTHS.filter((width) => rest[width].line).at(-1)!, height: 900 });
+  expect(await doing.evaluate((el) => el.getBoundingClientRect().right <= el.closest("header")!.getBoundingClientRect().right)).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  expect((await page.request.post("__e2e/release")).ok()).toBe(true);
+  await expect(line).not.toHaveAttribute("data-busy", "", LOADED);
+  expect(await read()).toEqual(rest);
 });
 
 // S-1118: the note about learning from older mail follows the reading of older mail. When a request ends (the batch's way of

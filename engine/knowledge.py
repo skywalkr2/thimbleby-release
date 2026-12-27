@@ -37,7 +37,7 @@ OP_KIND = {
 }
 #: The fields each add op gives beyond the fields every entry has.
 OWN_FIELDS = {
-    "lesson": ("guard", "signal", "kind_of_work"),
+    "lesson": ("guard", "signal", "kind_of_work", "mail", "instead_of"),
     "glossary_entry": ("term", "meaning", "confidence", "project", "id_patterns", "routine"),
     "routing_entry": ("topic", "person", "team", "negative", "look_up", "kind_of_work"),
     "style_note": ("audience", "observation"),
@@ -88,6 +88,11 @@ _PERSON_ID = re.compile(rf"^{re.escape(Person.prefix)}-[0-9]+$")
 def _stored(value: Any) -> Any:
     """A field of an op as it is stored: a nested model as its plain values."""
     return value.model_dump(mode="json") if hasattr(value, "model_dump") else value
+
+
+def was_in_use(data: dict[str, Any]) -> bool:
+    """Whether an entry was ever in use, whatever became of it since."""
+    return data.get("status") in ("active", "retired") or bool(data.get("activated") or data.get("kept_at"))
 
 
 def kind_of(entry_id: str) -> str | None:
@@ -142,7 +147,7 @@ def problem(view: Any, op: Any) -> str | None:
     entry only changes while it is proposed or active (only an active one can be retired)."""
     if op.op in ("lesson.add", "glossary.add", "routing.add", "style.add"):
         kind = OP_KIND[op.op]
-        data = op.model_dump(mode="json", exclude={"op", "group", "evidence"}, by_alias=True)
+        data = op.model_dump(mode="json", exclude={"op", "group", "evidence", "for_every", "placed"}, by_alias=True)
         if (why := references_problem(view, kind, data)) is not None:
             return why
         try:
@@ -199,15 +204,47 @@ def _evidence(tx: Any, op: Any, cited: str | None, st: Standing) -> dict[str, An
     changeset = None
     if signal is not None and (corrected := tx.get("signal", signal)) is not None:
         changeset = next((ref for ref in corrected.data.get("refs", []) if tx.get("changeset", ref) is not None), None)
+    source = cited if cited and tx.get("source", cited) is not None else None
+    watch = st.watch
+    kept_to = getattr(op, "mail", None)
+    if source is None and (
+        (st.corrected and (kept_to or getattr(op, "for_every", None))) or (kept_to and kept_to.messages)
+    ):
+        source, watch = _corrected_message(tx, signal)
     found = {
         "quote": quoted.quote if quoted is not None else None,
-        "source": cited if cited and tx.get("source", cited) is not None else None,
+        "source": source,
         "request": st.request if st.request and tx.get("request", st.request) is not None else None,
         "signal": signal,
         "changeset": changeset,
-        "watch": st.watch,
+        "watch": watch,
     }
     return found if any(found.values()) else None
+
+
+def _corrected_message(tx: Any, signal_id: str | None) -> tuple[str | None, str | None]:
+    """The saved message a correction was about, or the watched source it is in when it was never handed in: what a
+    lesson about that message rests on, so it is used on that message's side."""
+    from engine import learn
+
+    signal = tx.get("signal", signal_id) if signal_id else None
+    if signal is None:
+        return None, None
+    original = learn.original_of(tx, signal.data)
+    if original is not None and original.data.get("source"):
+        return original.data["source"], None
+    for ref in signal.data.get("refs") or []:
+        if (kind := kind_of(ref)) is not None and (entry := tx.get(kind, ref)) is not None:
+            # A correction of something learned is about the message that was learned from.
+            rests = entry.data.get("evidence") or {}
+            if rests.get("source") or rests.get("watch") or rests.get("signal") in (None, signal_id):
+                return rests.get("source"), rests.get("watch")
+            return _corrected_message(tx, rests["signal"])
+        if tx.get("source", ref) is not None:
+            return ref, None
+        if (snapshot := tx.get("snapshot", ref)) is not None:
+            return None, snapshot.data.get("source")
+    return None, None
 
 
 def _single_value(text: str) -> bool:
@@ -279,6 +316,16 @@ def apply(tx: Any, op: Any, w: WriteContext, st: Standing) -> list[dict[str, Any
     return [{"kind": kind, "id": twin.id}]
 
 
+def _agreeing(view: Any, op: Any, st: Standing) -> list[dict[str, Any]]:
+    """The evidence of the earlier lesson that one learned from a correction agrees with (checked before,
+    `learn.keep_to_message`), so what now holds for every such message shows that it rests on both corrections."""
+    named = getattr(op, "for_every", None) if st.corrected else None
+    earlier = view.get("lesson", named) if named and kind_of(named) == "lesson" else None
+    if earlier is None:
+        return []
+    return [e for e in (earlier.data.get("evidence"), *(earlier.data.get("more_evidence") or [])) if e]
+
+
 def unfit(op: Any, st: Standing) -> str | None:
     """Why an add op teaches nothing (a value or a code from one item, a meaning the item doesn't give), or None. The
     person's own words are never judged."""
@@ -303,7 +350,7 @@ def _assistant(cfg: Any) -> str | None:
     return cfg.workspace.assistant_name if cfg is not None else None
 
 
-def _postal(cfg: Any) -> list[str]:
+def postal_patterns(cfg: Any) -> list[str]:
     """The patterns that find a postal address here."""
     return addresses.address_patterns(cfg.language) if cfg is not None else []
 
@@ -320,10 +367,16 @@ def _data(view: Any, op: Any, st: Standing, cited: str | None, *, soft: bool = F
         "applies_to": join_scope(view, op.applies_to.model_dump(mode="json", by_alias=True), soft=soft),
         **{name: _stored(getattr(op, name)) for name in OWN_FIELDS[OP_KIND[op.op]]},
     }
-    unexplained = op.op == "glossary.add" and op.confidence == "unknown" and st.origin == "input" and not st.corrected
-    if unexplained and learning_effects.grants_power(
-        "glossary_entry", data, assistant=_assistant(st.cfg), postal=_postal(st.cfg)
-    ):
+    if beside := _agreeing(view, op, st):
+        data["more_evidence"] = beside
+    if op.op != "glossary.add" or st.origin != "input" or st.corrected or st.person:
+        return data
+    reads = {"assistant": _assistant(st.cfg), "postal": postal_patterns(st.cfg)}
+    if op.confidence != "unknown":
+        # What the thing does, sends or offers is left out when only what it is can come into use.
+        if (part := learning_effects.what_it_is(data, **reads)) is not None:
+            data |= learning_effects.word_says(op.term, part)
+    elif learning_effects.grants_power("glossary_entry", data, **reads):
         # Nobody has said what the word means, so what the input says around it is no meaning. When those words may
         # grant power, the word is kept by its name alone, and there is nothing to ask a yes for.
         data |= {"text": op.term, "meaning": op.term}
@@ -373,7 +426,7 @@ def _would_wait(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str
             return None
         if not corrected or twin.data.get("kept_by") is not None:
             return KNOWN_OTHERWISE
-    reads = {"assistant": _assistant(st.cfg), "postal": _postal(st.cfg)}
+    reads = {"assistant": _assistant(st.cfg), "postal": postal_patterns(st.cfg)}
     if st.app_worded or not learning_effects.needs_yes(
         kind, data, corrected=corrected, own=st.origin == "person", **reads
     ):
@@ -396,16 +449,26 @@ def _why_not_used(view: Any, kind: str, data: dict[str, Any], held: str, st: Sta
     if held == CANT_TELL:
         again = seen_elsewhere(view, kind, data, st)
         return proposals.SAID_MORE_REASON if again else proposals.SEEN_ONCE_REASON
-    reads = {"assistant": _assistant(st.cfg), "postal": _postal(st.cfg)}
+    reads = {"assistant": _assistant(st.cfg), "postal": postal_patterns(st.cfg)}
     named = learning_effects.power_in(kind, data, **reads)
     return (_NAMES.get(named or "") or _ANY_POWER).rstrip(".")
+
+
+def what_it_gives(named: str | None) -> str:
+    """What in some words gives power, in words, for the person to read back."""
+    return _NAMES.get(named or "") or _ANY_POWER
+
+
+def what_it_may_give() -> tuple[str, ...]:
+    """Each thing that gives power, in words, as a set-aside entry's reason names it."""
+    return (_ANY_POWER, *_NAMES.values())
 
 
 def why_waits(kind: str, data: dict[str, Any], held: str, st: Standing) -> str:
     """Why a held piece of learning waits, in words: what in it gives power, named, and nothing that isn't in it."""
     if held != GIVES_POWER:
         return WAITS[held]
-    named = learning_effects.power_in(kind, data, assistant=_assistant(st.cfg), postal=_postal(st.cfg))
+    named = learning_effects.power_in(kind, data, assistant=_assistant(st.cfg), postal=postal_patterns(st.cfg))
     if named is None:
         return f"{_UNREAD} {_UNLESS_YES}"
     return f"{_NAMES[named]} {_UNLESS_YES}" if named in _NAMES else WAITS[held]

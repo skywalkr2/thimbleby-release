@@ -1,3 +1,4 @@
+import { PANE_QUERY } from "../lib/widths";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -16,7 +17,7 @@ const WIDTH = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
 /** The window as these tests draw it: whether the pane fits beside the calendar, and how much room the calendar has. */
 function room(over: { beside?: boolean; width?: number } = {}) {
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: !!over.beside && /min-width: 1024px/.test(query),
+    matches: !!over.beside && query === PANE_QUERY,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   }));
@@ -203,14 +204,14 @@ describe("the views", () => {
     // Five entries, three listed (the setting), the rest counted.
     expect(within(today).getAllByRole("listitem")).toHaveLength(4);
     expect(within(today).getByRole("button", { name: "2 more entries" })).toBeInTheDocument();
-    expect(within(today).getByRole("button", { name: /^Open .*: 5 entries$/ })).toBeInTheDocument();
+    expect(within(today).getByRole("button", { name: /^Open .*: 3 entries, 1 all day, 1 due$/ })).toBeInTheDocument();
     // "2 more entries" lists them in the same cell, with no change of view; the day's number is what opens Day.
     await user.click(within(today).getByRole("button", { name: "2 more entries" }));
     expect(within(today).getAllByRole("listitem")).toHaveLength(6);
     expect(checked()).toBe("Month");
     await user.click(within(today).getByRole("button", { name: "Show fewer" }));
     expect(within(today).getAllByRole("listitem")).toHaveLength(4);
-    await user.click(within(today).getByRole("button", { name: /^Open .*: 5 entries$/ }));
+    await user.click(within(today).getByRole("button", { name: /^Open .*: 3 entries, 1 all day, 1 due$/ }));
     await waitFor(() => expect(lanes()).toEqual([TODAY]));
     expect(checked()).toBe("Day");
   });
@@ -808,7 +809,7 @@ describe("an empty calendar and the details pane", () => {
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
       return this.hasAttribute("data-detail-pane") ? 420 : 0;
     });
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: /min-width:\s*1024px/.test(query), addEventListener: () => undefined, removeEventListener: () => undefined }));
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PANE_QUERY, addEventListener: () => undefined, removeEventListener: () => undefined }));
     await open();
     await user.click(screen.getByRole("button", { name: /Standup/ }));
     await screen.findByRole("complementary", { name: "Standup" });

@@ -152,3 +152,11 @@ test("Undo of Remove brings the row back when the Undo is answered, before the l
   expect(await screen.findByRole("link", { name: "Ana Person" })).toBeInTheDocument();
   expect(calls.some((c) => c.route === "POST changesets/CS-2/undo")).toBe(true);
 });
+
+test("a project that is no side never asks for the people of one (S-2812)", async () => {
+  const calls = fakeApi({ "GET setup/business": business });
+  renderApp(<SidePeople side="PRJ-plain" />);
+  await waitFor(() => expect(calls.some((c) => c.route === "GET setup/business")).toBe(true));
+  await new Promise((done) => window.setTimeout(done, 30));
+  expect(calls.filter((c) => c.route.startsWith("GET sides/"))).toEqual([]);
+});

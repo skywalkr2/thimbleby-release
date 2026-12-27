@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Button } from "./Button";
 import { FilterChip } from "./FilterChip";
-import { PageHeader } from "./PageHeader";
+import { OpenedFrom, PageHeader } from "./PageHeader";
 import { RoundCheck } from "./RoundCheck";
 import { TabStrip } from "./TabStrip";
 
@@ -168,4 +168,14 @@ test("a title that fits takes no stop of its own and has no tip (S-1985)", () =>
   render(<PageHeader title="People" />);
   expect(screen.getByRole("heading", { level: 1, name: "People" }).querySelector("[tabindex]")).toBeNull();
   expect(document.querySelector("[data-full-text]")).toBeNull();
+});
+
+test("a screen another page opened has the way back above its title; an embedded one has none (S-2830)", () => {
+  const back = { label: "Garden club", name: "Back to Garden club", href: "#records", onClick: () => undefined };
+  const { rerender } = render(<OpenedFrom.Provider value={back}><PageHeader title="Projects" /></OpenedFrom.Provider>);
+  expect(screen.getByRole("link", { name: "Back to Garden club" })).toHaveAttribute("href", "#records");
+  rerender(<OpenedFrom.Provider value={back}><PageHeader title="Projects" level={3} /></OpenedFrom.Provider>);
+  expect(screen.queryByRole("link")).toBeNull();
+  rerender(<OpenedFrom.Provider value={null}><PageHeader title="Projects" /></OpenedFrom.Provider>);
+  expect(screen.queryByRole("link")).toBeNull();
 });

@@ -172,6 +172,7 @@ def _lessons(
         return ""
     from engine import provenance
     from engine.knowledge_section import lessons_for
+    from engine.mail_addresses import name_and_address
 
     # Mail whose source no side places is unplaced work: general lessons, and those resting on this source.
     where = provenance.UNPLACED if sides is None else sides
@@ -189,7 +190,16 @@ def _lessons(
         settings=cfg.dispatch.knowledge,
         today=date.today(),
         record=record,
+        senders={name_and_address(h.sender)[1].strip().lower() for h in headers or []} - {""},
     )[0]
+
+
+def _projects(view: Any, cfg: Any, sides: frozenset[str] | None) -> str:
+    """The names of the person's projects this mailbox's mail may be about, so a letter about their work is known."""
+    from engine.mail_project import project_names
+
+    names = project_names(view, cfg, sides) if view is not None else []
+    return "# The user's own projects\n" + "\n".join(f"- {name}" for name in names) if names else ""
 
 
 def build_task(
@@ -226,7 +236,11 @@ def build_task(
     sections: list[Any] = []
     stable = "\n\n".join(
         p
-        for p in ("# Practice\n" + practice(kind.playbook), _lessons(view, cfg, sides, source, headers, sections))
+        for p in (
+            "# Practice\n" + practice(kind.playbook),
+            _projects(view, cfg, sides),
+            _lessons(view, cfg, sides, source, headers, sections),
+        )
         if p
     )
     task = AiTask(

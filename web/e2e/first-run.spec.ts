@@ -235,7 +235,8 @@ test("an email mistyped on the People step, then corrected, adds the person (S-1
   await expect(main.getByRole("heading", { level: 2, name: "People" })).toBeVisible(LOADED);
   const addRow = main.getByRole("form", { name: "Add someone" });
   await addRow.getByLabel("Name").fill("Tam Okonkwo");
-  await choose(addRow.getByLabel("Who they are"), { label: "my friend" });
+  await choose(addRow.getByLabel("Who they are"), { label: "your friend" });
+  await page.screenshot({ path: test.info().outputPath("who-they-are.png") });
   const email = addRow.getByLabel(/^Email/);
   await email.fill("tam@okonkwo");
   const add = addRow.getByRole("button", { name: "Add", exact: true });

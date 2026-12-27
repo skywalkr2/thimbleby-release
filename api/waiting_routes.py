@@ -33,7 +33,6 @@ def counted(
     """The total, and for each side its own things plus those on no side (they show under every side), and the things
     from a connection that serves no side counted once, as not assigned. For each view (its id and its side): the
     things in it, those on no project at all in its side, and those on no side."""
-    loose = sum(1 for thing in found if thing.side is None)
     # What came from a connection that serves no side is counted once, as not assigned, never under every side.
     held = [*held, sides.UNASSIGNED] if held and any(t.side == sides.UNASSIGNED for t in found) else held
     return WaitingCount(
@@ -43,9 +42,9 @@ def counted(
         sides=[
             SideCount(
                 side=side,
-                count=loose + sum(1 for t in found if t.side == side),
-                tab=first_tab([t for t in found if t.side is None or t.side == side]),
-                tabs=tab_counts([t for t in found if t.side is None or t.side == side]),
+                count=sum(1 for t in found if t.under(side)),
+                tab=first_tab([t for t in found if t.under(side)]),
+                tabs=tab_counts([t for t in found if t.under(side)]),
             )
             for side in held
         ],
@@ -71,8 +70,9 @@ def build_waiting_router(ws: Workspace, cfg: Config, store: Store, events: Event
     @r.get("/waiting")
     def counts() -> WaitingCounts:
         """How many things wait on each screen that lists them: What changed (finished work not shown yet),
-        Follow-ups (ready to send), To-dos and questions (waiting on the person) and Handled for you (handled since the
-        person last opened it). Each carries a count for every side, which includes what is on no side."""
+        Follow-ups (ready to send), To-dos and questions (waiting on the person), Handled for you (handled since the
+        person last opened it) and People (added by the assistant, not looked at yet). Each carries a count for every
+        side, which includes what is on no side."""
         now = worker.now()
         found = waiting.count(ws, store, cfg, now.astimezone(zone(cfg)).date(), now)
         held = sides.side_ids(store.read(), cfg) if sides.side_list(store.read(), cfg) else []
@@ -82,6 +82,7 @@ def build_waiting_router(ws: Workspace, cfg: Config, store: Store, events: Event
             followups=counted(found.followups, held, mine),
             open=counted(found.open, held, mine),
             handled=counted(found.handled, held, mine),
+            people=counted(found.people, held, mine),
         )
 
     @r.post("/waiting/looked")

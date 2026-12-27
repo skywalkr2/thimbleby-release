@@ -197,7 +197,7 @@ export function HoldPill(props: { what: string; due?: string | null }) {
   );
   const [before, after] = t("hold.pill", { what: "\u0001" }).split("\u0001");
   return (
-    <Pill tone="warn" className="pill-gap" title={props.due ? t("hold.was_due", { date: day(props.due) }) : undefined}>
+    <Pill tone="warn" wraps className="pill-gap" title={props.due ? t("hold.was_due", { date: day(props.due) }) : undefined}>
       {before}
       {what}
       {after}

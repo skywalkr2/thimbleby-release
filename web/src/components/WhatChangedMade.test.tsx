@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { besidePane, fakeApi, renderApp } from "../test-utils";
@@ -53,6 +53,20 @@ test("each draft or file a change made is a Made link on its row, with what it i
   // a file in the files list.
   expect(links[0].getAttribute("href")).toMatch(/#records\/minutes\/MIN-2$/);
   expect(links[1].getAttribute("href")).toMatch(/#records\/files$/);
+});
+
+test("a change that drafted a reply has a button to it, on its row and in its detail (S-2844)", async () => {
+  fakeApi({
+    "GET changes": () => [changeWith([{ kind: "reply", id: "ACT-7", label: "Reply to Dana Lark: proof dates", record: { kind: "action", id: "ACT-7" } }])],
+    "GET changes/REQ-1": () => changeWith([{ kind: "reply", id: "ACT-7", label: "Reply to Dana Lark: proof dates", record: { kind: "action", id: "ACT-7" } }]),
+  });
+  renderApp(<WhatChanged />);
+  const open = await screen.findAllByRole("link", { name: "Open the reply: Reply to Dana Lark: proof dates" });
+  expect(open[0].closest("[data-row]")).not.toBeNull();
+  for (const one of open) expect(one.getAttribute("href")).toMatch(/#records\/action\/ACT-7$/);
+  expect(screen.queryByRole("list", { name: "Made:" })).toBeNull();
+  // The first change is open on arrival, so its detail has the button too.
+  await waitFor(() => expect(screen.getAllByRole("link", { name: /^Open the reply/ })).toHaveLength(2));
 });
 
 test("a change that made nothing shows no Made line", async () => {

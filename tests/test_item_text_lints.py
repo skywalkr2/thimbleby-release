@@ -8,6 +8,9 @@ Names come from the fixtures.
 
 from __future__ import annotations
 
+import re
+from importlib import resources
+
 import pytest
 
 from engine.applier import Context, Inputs, check
@@ -62,6 +65,18 @@ def test_a_to_do_that_carries_the_assistants_reasoning_is_flagged(env, text):
     found = action(env, text)
     assert [p.check for p in found] == ["reasoning-in-title"] and found[0].op == 0
     assert "summary" in found[0].message, "the guidance says where the reasoning belongs"
+
+
+def test_no_example_in_the_prompt_is_a_title_the_check_sends_back(env):
+    """The prompt's own examples are read by the check on titles, so the two can't ask for opposite things."""
+    prompt = " ".join((resources.files("engine") / "prompts" / "notes.md").read_text(encoding="utf-8").split())
+    replies = prompt[prompt.index("the user owes them a reply:") :]
+    replies = replies[: replies.index('"reply_owed": true')]
+    examples = [e for e in re.findall(r'"([^"]+)"', replies) if len(e.split()) > 3]
+    assert any(e.startswith("Reply to") for e in examples)
+    assert [e for e in examples if action(env, e)] == []
+    found = [e for e in re.findall(r'"([A-Z][^"]{8,120})"', prompt) if action(env, e)]
+    assert found == [], "an example the assistant may copy into a title is one the check sends back"
 
 
 @pytest.mark.parametrize(

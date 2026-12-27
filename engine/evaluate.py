@@ -1093,11 +1093,11 @@ def _held(e: dict[str, Any], outcomes: list[dict[str, Any]]) -> list[dict[str, A
 
 
 def _awaits_keep(o: dict[str, Any]) -> bool:
-    """Whether a held op waits only for the person to keep an ending or a repeat read from an input, or to say whether a
-    bare "closed" meant done or no longer needed (design 6.33): it is the op a case expects, waiting for the person, not
-    one the checks doubted."""
+    """Whether a held op waits only for the person to keep an ending, a repeat or a project's news read from an input,
+    or to say whether a bare "closed" meant done or no longer needed (design 6.7, 6.33): it is the op a case expects,
+    waiting for the person, not one the checks doubted."""
     holds = [p for p in o.get("problems") or [] if p.get("severity") == "hold"]
-    waits = ("ending-confirm", CHOICE_CHECK, "repeat-confirm")
+    waits = ("ending-confirm", CHOICE_CHECK, "repeat-confirm", "project-news")
     return o["status"] == "held" and bool(holds) and all(p.get("check") in waits for p in holds)
 
 

@@ -1082,6 +1082,28 @@ test("a day with nothing changed names the next meeting to prepare for", async (
   expect(headings()).toEqual(["Coming up"]);
 });
 
+const DETAIL = line({ key: "fact:FACT-7", kind: "fact", text: "The studio has a scheduled release at the end of March 2027 and expects every proof back from the printer well before the fair opens in Leipzig", detail: "a scheduled release at the end of March 2027", link: { kind: "fact", id: "FACT-7" } });
+const sentenceOf = () => document.querySelector<HTMLElement>("[data-brief-sentence]");
+
+test("a detail read in a mail opens the day only when nothing of the person's own does, whole and said once (S-2787)", async () => {
+  const day = (over: Partial<Brief>, ...rest: Brief["sections"]) => ({ ...QUIET, quiet: false, coverage: READY, ...over, sections: [{ key: "changed", more: 0, lines: [DETAIL] }, ...rest] }) as Brief;
+  await show(day({}));
+  await waitFor(() => expect(sentenceOf()).toHaveTextContent("The studio has a scheduled release at the end of March 2027 and expects every proof back from the printer well before the fair opens in Leipzig."));
+  expect(sentenceOf()!.textContent).not.toMatch(/[“”…]/);
+  // The line in the list says it once too: its own words and the quoted ones are the same words.
+  expect(sectionsOf()[0].textContent).not.toMatch(/“/);
+  for (const [brief, says] of [
+    [day({ next_meeting: line({ key: "meeting:EVT-3", kind: "meeting", text: "Piano lesson", day: "2026-10-20", at: "16:00" }) }), /^Piano lesson is at /],
+    [day({}, { key: "risk", more: 0, lines: [line({ key: "own:ACT-1", kind: "own_due", text: "Send the estimate", state: "today", day: "2026-10-20", days: 0 })] }), /^Send the estimate is due today\./],
+    [day({}, { key: "prepare", more: 0, lines: [{ ...PREPARE, related: [] }] }), /^Next to prepare: Planning call/],
+    [{ ...day({}), sections: [{ key: "changed", more: 0, lines: [DETAIL, MOVED] }] }, /^Proof review/],
+  ] as Array<[Brief, RegExp]>) {
+    cleanup();
+    await show(brief);
+    await waitFor(() => expect(sentenceOf()?.textContent ?? "").toMatch(says));
+  }
+});
+
 test("while a source is behind the card is drawn, says the gap and is never quiet, with no lines of its own to show", async () => {
   await show({ ...QUIET, quiet: false, coverage: BEHIND });
   // In few words, naming the account (S-1653): never "Limited coverage".

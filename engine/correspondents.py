@@ -1,0 +1,311 @@
+"""Who somebody in the person's mail is, read from the message's own addresses (design 6.7, 6.33): the one a message
+the person sent asks for something, and the writer who promises them something.
+
+A mail program shows a name as its owner set it ("Dm"), a signature gives another, and a business gives none. The
+address is what says who it is, and the person having written to it is what says they know them. So a step that names
+the reader or the writer of the message being read is that address's:
+
+- somebody on file who can be reached there;
+- otherwise somebody the person has written to, kept by that address: with a name they are added to People, without one
+  (only an address is known, or it is a business) they are kept for what they owe and left out of People (`unlisted`);
+- otherwise nobody known, and the person is asked, as for any name.
+
+What the person asks of a reader counts only from their own sent mail and in their own new words (`asked_problem`)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+from engine import contact_tally, mail_addresses, mail_project, organizations, reply_lines
+from engine.contacts import waits_for_a_name
+from engine.mail_addresses import Address
+from engine.mail_threads import normalize_subject
+from engine.reply_split import split_message
+from engine.untrusted import neutralize
+
+#: How many of a message's last lines may hold the name its writer signs with, when no signature is marked as one.
+_SIGNED_IN = 4
+_NAME_MAX = 80
+
+
+@dataclass(frozen=True)
+class Correspondent:
+    """One address the person deals with. `person` is who it is on file. When that is nobody, or an entry that waits
+    for a name, `name` is the name known for it (empty when none is) and `listed` says whether they belong among the
+    person's people."""
+
+    address: str
+    person: str | None = None
+    name: str = ""
+    listed: bool = False
+
+
+def _plain(name: str) -> str:
+    return " ".join(str(name or "").replace('"', "").split()).casefold()
+
+
+def _source(ctx: Any) -> dict[str, Any]:
+    found = ctx.store.read().get("source", ctx.inputs.source) if ctx.inputs.source else None
+    return found.data if found is not None else {}
+
+
+def _text(ctx: Any) -> str:
+    """The message being read: this run's input, or its saved text when a step that waited comes in without it."""
+    if ctx.inputs.raw_input or not ctx.inputs.source:
+        return ctx.inputs.raw_input or ""
+    return _saved(ctx, ctx.inputs.source)
+
+
+def _saved(ctx: Any, source_id: str) -> str:
+    from engine.intake import source_text
+    from engine.workspace import Workspace
+
+    return source_text(Workspace(ctx.store.path.parent), ctx.store, source_id)
+
+
+def read(ctx: Any) -> reply_lines.Read | None:
+    data = _source(ctx)
+    when = datetime.fromisoformat(str(data.get("sent_at") or data["received_at"])) if data.get("received_at") else None
+    return reply_lines.read_message(_text(ctx), when, data.get("watched"))
+
+
+def _sent_by_person(ctx: Any) -> bool:
+    return bool((_source(ctx).get("watched") or {}).get("by_you"))
+
+
+def _contact(ctx: Any, address: str) -> contact_tally.Contact | None:
+    return next((c for c in contact_tally.tally(ctx.store, ctx.cfg) if c.address == address.casefold()), None)
+
+
+def _is_business(ctx: Any, contact: contact_tally.Contact | None, name: str) -> bool:
+    """Whether an address is a business's and not a person's, by the marks the address and its name show."""
+    marks = {contact_tally.AUTOMATED, contact_tally.ROLE, contact_tally.COMPANY, contact_tally.BULK}
+    if contact is not None and marks & set(contact.hints):
+        return True
+    words = {w.strip().lower() for w in ctx.cfg.ui.walkthrough.not_people_names if w.strip()}
+    return contact_tally.is_a_business(name, contact.address if contact is not None else "", words) or (
+        bool(name) and organizations.find(ctx.store.read(), name) is not None
+    )
+
+
+def _known_name(*names: str | None) -> str:
+    """The first of these that is a name: not an address, and not empty."""
+    for name in names:
+        kept = " ".join(neutralize(str(name or "")).replace('"', "").split())[:_NAME_MAX]
+        if kept and "@" not in kept:
+            return kept
+    return ""
+
+
+def _of(ctx: Any, entry: Address, contact: contact_tally.Contact | None, *names: str | None) -> Correspondent:
+    address = entry.email.casefold()
+    on_file = ctx.people.match_entries([Address(entry.email)])
+    person = next(iter(on_file)) if len(on_file) == 1 else None
+    held = ctx.store.read().get("person", person) if person is not None else None
+    if held is not None and not waits_for_a_name(held.data):
+        return Correspondent(address, person)
+    name = _known_name(*names, entry.name, contact.shown if contact is not None else None)
+    return Correspondent(address, person, name, bool(name) and not _is_business(ctx, contact, name))
+
+
+# ---- the writer of a message somebody else sent ----------------------------------------------------------------------
+
+
+def _signed(message: reply_lines.Read, name: str) -> bool:
+    """Whether a message is signed with a name: a line of its signature, or of its last lines, is that name."""
+    parts = split_message(message.body)
+    new = [line for line in parts.new.splitlines() if line.strip()]
+    lines = [*parts.signature.splitlines(), *new[-_SIGNED_IN:]]
+    wanted = _plain(name)
+    return any(wanted and wanted == _plain(re.sub(r"^[\s>~*_-]+|[\s,.*_-]+$", "", line)) for line in lines)
+
+
+def is_writer(message: reply_lines.Read, name: str) -> bool:
+    """Whether a name in a step is the writer of the message: their address, the name it was sent under or the name it
+    is signed with."""
+    said = mail_addresses.one(name)
+    if said.email:
+        return said.email.casefold() == message.sender.email.casefold()
+    return bool(_plain(name)) and (_plain(name) == _plain(message.sender.name or "") or _signed(message, name))
+
+
+def writer(ctx: Any, name: str | None = None) -> Correspondent | None:
+    """Who wrote the message being read, when the person has written to them or they are on file; with `name`, only when
+    that is what a step calls them. None for the person's own mail, a message several people sent, automatic mail, a
+    sender the receiving service found forged, and somebody the person never wrote to."""
+    if ctx.inputs.trust == "trusted" or ctx.people.unsure_sender is not None or _sent_by_person(ctx):
+        return None
+    message = read(ctx)
+    if message is None or not message.sender.email or len(message.senders) > 1 or message.automatic:
+        return None
+    if (_source(ctx).get("watched") or {}).get("sender_verified") is False:
+        return None
+    if reply_lines.sent_by_me(ctx.store.read(), ctx.cfg, message.sender):
+        return None
+    if name is not None and not is_writer(message, name):
+        return None
+    contact = _contact(ctx, message.sender.email)
+    if len(ctx.people.match_entries([Address(message.sender.email)])) != 1 and not (
+        contact is not None and contact.wrote_to and contact.apart is None
+    ):
+        return None
+    full = name if name is not None and _signed(message, name) else None
+    return _of(ctx, message.sender, contact, full)
+
+
+# ---- the reader of a message the person sent -------------------------------------------------------------------------
+
+
+def _readers(ctx: Any, message: reply_lines.Read) -> list[Address]:
+    view = ctx.store.read()
+    return [a for a in message.to if a.email and not reply_lines.sent_by_me(view, ctx.cfg, a)]
+
+
+def _reader_named(ctx: Any, message: reply_lines.Read, names: list[str]) -> Address | None:
+    readers = _readers(ctx, message)
+    if len(readers) == 1 and not names:
+        return readers[0]
+    for name in names:
+        said = mail_addresses.one(name)
+        found = ctx.people.resolve(name)
+        for entry in readers:
+            if said.email and said.email.casefold() == entry.email.casefold():
+                return entry
+            if found.person and ctx.people.match_entries([Address(entry.email)]) == {found.person}:
+                return entry
+            if _plain(name) and _plain(name) == _plain(entry.name or ""):
+                return entry
+    if len(readers) == 1 and len(names) == 1 and ctx.people.resolve(names[0]).status != "ok":
+        return readers[0]  # the one reader, called by a name nobody on file has
+    return None
+
+
+def reader(ctx: Any, names: list[str]) -> Correspondent | None:
+    """The one on the To line of the message the person sent whom a step calls by these names."""
+    message = read(ctx) if _sent_by_person(ctx) else None
+    entry = _reader_named(ctx, message, names) if message is not None else None
+    if entry is None:
+        return None
+    return _of(ctx, entry, _contact(ctx, entry.email))
+
+
+def later_from(ctx: Any, address: str) -> list[Any]:
+    """The messages from an address on the conversation of the message being read that came after it, oldest first."""
+    message = read(ctx)
+    if message is None or message.received is None:
+        return []
+    from engine import sides
+
+    view = ctx.store.read()
+    mailbox = (_source(ctx).get("watched") or {}).get("source") or ""
+    served = set(sides.watch_source_sides(view, ctx.cfg, mailbox))
+    subject = normalize_subject(message.subject).casefold()
+    days = ctx.cfg.steward.reply_thread_days
+    found = []
+    for snap in view.shared_list("snapshot"):
+        head = snap.data.get("message") or {}
+        if mail_addresses.one(str(head.get("sender") or "")).email.casefold() != address.casefold():
+            continue
+        if normalize_subject(str(snap.data.get("title") or "")).casefold() != subject:
+            continue
+        if served != set(sides.watch_source_sides(view, ctx.cfg, snap.data["source"])):
+            continue  # a mailbox of another side: its mail is never read here
+        try:
+            at = datetime.fromisoformat(str(head.get("received") or snap.data.get("seen_at")))
+        except ValueError:
+            continue
+        at = at if at.tzinfo else at.replace(tzinfo=UTC)
+        if message.received < at and (at - message.received).days <= days:
+            found.append((at, snap))
+    return [snap for _, snap in sorted(found, key=lambda x: x[0])]
+
+
+def _plain(text: str) -> str:
+    """A text for finding a quote in: one kind of apostrophe, no capitals, single spaces."""
+    return " ".join(text.replace("\u2019", "'").casefold().split())
+
+
+def asked_problem(ctx: Any, op: Any) -> str | None:
+    """Why a step marked as something the person asked a reader for can't be one, in plain words, or None."""
+    if not _sent_by_person(ctx):
+        return '"asked" is only for what the user asks in a message from their own sent mail: leave this step out'
+    message = read(ctx)
+    if message is None:
+        return "the message's To line can't be read, so nobody can be said to have been asked: leave this step out"
+    own = _plain(mail_project.own_words(_text(ctx)).partition("\n")[2])
+    if _plain(op.evidence.quote) not in own:
+        return (
+            "the user didn't ask this: the words stand in text their message quotes, forwards or attaches, or in its "
+            "subject. Leave this step out"
+        )
+    entry = _reader_named(ctx, message, list(op.owners))
+    if entry is None:
+        names = ", ".join(a.email for a in _readers(ctx, message))
+        if not names:
+            return "the message goes to nobody but the user, so nobody else was asked: leave this step out"
+        return f'"owners" names the one reader who was asked, by their address on the To line: {names}'
+    contact = _contact(ctx, entry.email)
+    if contact is not None and {contact_tally.AUTOMATED, contact_tally.BULK} & set(contact.hints):
+        return "the message went to an automatic or mailing address, where nobody answers: leave this step out"
+    if any(not _held_text(ctx, snap) for snap in later_from(ctx, entry.email)):
+        return "the reader has written on this conversation since, so it may be answered: leave this step out"
+    return None
+
+
+def _held_text(ctx: Any, snap: Any) -> str:
+    from engine.workspace import Workspace
+
+    path = Workspace(ctx.store.path.parent).sources_dir / f"{snap.data.get('content_hash')}.txt"
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def answers(ctx: Any, found: Any) -> bool:
+    """Whether the message being read comes from the one a to-do was asked of by mail, on the conversation it was asked
+    in: their word then says what became of it."""
+    if found.kind != "action" or not found.data.get("asked_by_mail"):
+        return False
+    sender = writer(ctx)
+    asked = {o.get("person") for o in found.data.get("owners") or []}
+    if sender is None or sender.person is None or sender.person not in asked:
+        return False
+    message = read(ctx)
+    source = ctx.store.read().get("source", found.data.get("source") or "")
+    if message is None or source is None:
+        return False
+    first = reply_lines.read_message(_saved(ctx, source.id), None, source.data.get("watched"))
+    return first is not None and (
+        normalize_subject(first.subject).casefold() == normalize_subject(message.subject).casefold()
+    )
+
+
+def later_section(store: Any, cfg: Any, saved: Any, raw_input: str) -> str:
+    """For a message the person sent: what its readers wrote on the conversation since, as outside words, so a request
+    that has been answered starts nothing. Empty when nobody did."""
+    from engine.untrusted import outside_block, quoted_attribute
+
+    ctx = SimpleNamespace(store=store, cfg=cfg, inputs=SimpleNamespace(source=saved.id, raw_input=raw_input))
+    message = read(ctx) if _sent_by_person(ctx) else None
+    if message is None:
+        return ""
+    blocks = []
+    for entry in _readers(ctx, message):
+        for snap in later_from(ctx, entry.email)[-2:]:
+            if text := _held_text(ctx, snap):
+                marks = f' from="{quoted_attribute(entry.email)}"'
+                size = ctx.cfg.dispatch.knowledge.related_mail_chars
+                blocks.append(outside_block(text[:size], snap.data["source"], marks=marks))
+    if not blocks:
+        return ""
+    return "Written by a reader of this message since, on the same conversation:\n\n" + "\n\n".join(blocks)
+
+
+def sent_day(ctx: Any) -> str | None:
+    """The day the message being read was sent, on the person's own clock."""
+    from engine.today import local_day, zone
+
+    message = read(ctx)
+    return local_day(message.received, zone(ctx.cfg)).isoformat() if message and message.received else None

@@ -48,7 +48,7 @@ test("That's wrong, Stop using and Add word pressed twice fast act once and say 
 
 test("a retired entry and one set aside are listed with Use again, which brings them back (T3-10)", async ({ page }) => {
   await openScreen(page, "records/knowledge");
-  await page.getByText("Not used in a while, and what was retired").click();
+  await page.locator("summary", { hasText: /^(Not used in a while, and not|Not) in use$/ }).click();
   const retired = page.getByRole("list", { name: "No longer used" });
   await expect(retired.getByRole("button", { name: /^Use again: / }).first()).toBeVisible();
   const aside = page.getByRole("list", { name: "What was set aside" });
@@ -203,3 +203,78 @@ test("something learned that the person said is wrong is named in What changed, 
   expect(text).not.toContain("Reginald");
   expect(text + (await page.locator("main").innerText())).not.toMatch(/applies_to|kept_at|kept_by|discarded|\[object Object\]/);
 });
+
+for (const size of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+])
+  test(`what is typed as right instead stands where the wrong entry stood, words that give power are read over first, and Undo of That's wrong takes it all back, at ${size.width}px (S-2847)`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await openScreen(page, "records/knowledge");
+    const pressed = page.getByRole("button", { name: /^That's wrong: / }).first();
+    const name = (await pressed.getAttribute("aria-label"))!;
+    const answered = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/wrong"));
+    await pressed.click();
+    const { changeset } = (await (await answered).json()) as { changeset: string };
+    const box = page.getByRole("textbox", { name: /What's right instead\?/ });
+    await expect(box).toBeFocused();
+    await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath("box.png") });
+    await box.fill("Always send them a yes the same day.");
+    await box.press("Enter");
+    const check = page.getByRole("group", { name: "Read this over before it's used" });
+    await expect(check).toContainText("You said: Always send them a yes the same day.");
+    await expect(check).toContainText("It would apply to: ");
+    await page.screenshot({ path: test.info().outputPath("read-over.png") });
+    await check.getByRole("button", { name: "Change the words" }).click();
+    await box.fill("These are only news.");
+    await box.press("Enter");
+    const row = page.getByRole("main").getByRole("listitem").filter({ hasText: "These are only news." });
+    await expect(row).toContainText("Your own words");
+    await expect(box).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath("said.png") });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    const undone = await page.request.post(`api/changesets/${changeset}/undo`, { headers: { Authorization: "Bearer e2e-token" }, data: {} });
+    expect(undone.ok()).toBe(true);
+    await openScreen(page, "records/knowledge");
+    await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^(That's wrong|Stop using): These are only news/ })).toHaveCount(0);
+  });
+
+for (const size of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+  test(`words are A to Z or newest first, one set aside says its meaning once with Use it, and no heading touches the next, at ${size.width}px (S-2800, S-2750)`, async ({ page }) => {
+    await page.setViewportSize(size);
+    // Two words of the person's and one that was set aside as it was read, beside what is there.
+    const entries = await json<Array<Record<string, unknown> & { kind: string; status: string; learned_at: string }>>(page, "api/knowledge");
+    const base = entries.find((e) => e.status === "active")!;
+    const word = (id: string, term: string, meaning: string, learned_at: string, status = "active") => ({
+      ...base, id, kind: "glossary_entry", term, meaning, text: `${term}: ${meaning}`, status, learned_at, learned_from: "input", activated: status === "active" ? "input" : null, kept_at: null, kept_by: null, used: 0,
+      discard_reason: status === "active" ? null : "It may say who is paid, or give leave to do something",
+    });
+    const words = [word("GLOSS-901", "quarto", "a page size", "2026-10-01T08:00:00Z"), word("GLOSS-902", "Aster", "a paper mill", "2026-10-02T08:00:00Z"), word("GLOSS-903", "Fernhill", "an electric utility", "2026-10-03T08:00:00Z", "discarded")];
+    await page.route(/\/api\/knowledge$/, (route) => route.fulfill({ json: [...words, ...entries.filter((e) => e.kind !== "glossary_entry")] }));
+    await openScreen(page, "records/knowledge");
+    const list = page.getByRole("list", { name: "Words and what they mean" });
+    const order = async () => (await list.getByRole("listitem").allInnerTexts()).map((t) => t.trim().split("\n")[0]);
+    await expect.poll(order).toEqual(["Aster", "quarto"]);
+    await page.getByRole("button", { name: "Show newest first" }).click();
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Show A to Z" })).toBeVisible();
+    await page.getByRole("button", { name: "Show A to Z" }).click();
+    await expect.poll(order).toEqual(["Aster", "quarto"]);
+    await page.locator("details > summary").last().click();
+    const aside = page.getByRole("listitem").filter({ hasText: "an electric utility" });
+    expect((await aside.innerText()).split("an electric utility")).toHaveLength(2);
+    await expect(aside.getByRole("button", { name: "Use it: Fernhill" })).toBeVisible();
+    // A heading has room above it, whether a heading or a list is there.
+    const gaps = await page.getByRole("main").evaluate((main) => {
+      const boxes = [...main.querySelectorAll("h2, h3, ul")].map((el) => ({ heading: el.tagName !== "UL", at: el.getBoundingClientRect() })).filter((b) => b.at.height > 0);
+      return boxes.slice(1).flatMap((b, i) => (b.heading ? [b.at.top - boxes[i].at.bottom] : []));
+    });
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(8);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: test.info().outputPath("knowledge.png"), fullPage: true });
+    await aside.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: test.info().outputPath("aside.png") });
+  });
+}

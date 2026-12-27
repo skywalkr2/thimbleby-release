@@ -10,6 +10,9 @@ settled too, and changes nothing when nothing waits.
 `settle_words` does the same for the questions an earlier version asked about what a word means in somebody else's
 words, which are never asked now: each comes to what it would were its message read now, in use when it only describes
 and otherwise kept as not used, with why.
+
+`settle_set_aside` looks once more at the words set aside because their meaning went on to say what the thing sends,
+does or offers: the part that says what the thing is comes into use when the same check finds that it only describes.
 """
 
 from __future__ import annotations
@@ -66,6 +69,7 @@ def settle(store: Any, cfg: Any, now: datetime | None = None) -> str | None:
     every = [s for kind in proposals.KINDS for s in view.shared_valued(kind, "status", ("proposed",))]
     if not every:
         return None
+    reads = {"assistant": cfg.workspace.assistant_name, "postal": addresses.address_patterns(cfg.language)}
     first = {
         p.stored.id: p for p in proposals.every_waiting(view, alike=cfg.dispatch.knowledge.discard_similarity, cfg=cfg)
     }
@@ -73,12 +77,18 @@ def settle(store: Any, cfg: Any, now: datetime | None = None) -> str | None:
     person = People(store, cfg).pm
     ops, used = [], 0
     for stored in every:
-        how = in_use(view, cfg, first[stored.id]) if stored.id in first else None
+        found, shorter = first.get(stored.id), {}
+        if found is not None and stored.kind == "glossary_entry" and stored.data.get("origin") == "input":
+            part = learning_effects.what_it_is(stored.data, **reads)
+            shorter = learning_effects.word_says(stored.data["term"], part) if part is not None else {}
+            found = replace(found, stored=replace(stored, data={**stored.data, **shorter}))
+        how = in_use(view, cfg, found) if found is not None else None
         if how is None or (how == "person" and person is None):
             fields: dict[str, Any] = {"status": "expired"}
         else:
             own = how == "person"
-            fields = {"status": "active", "kept_at": when, **({"kept_by": person} if own else {"activated": how})}
+            made = {"kept_by": person} if own else {"activated": how}
+            fields = {"status": "active", "kept_at": when, **made, **shorter}
             used += 1
         ops.append(
             {
@@ -89,7 +99,80 @@ def settle(store: Any, cfg: Any, now: datetime | None = None) -> str | None:
             }
         )
     closed = len(ops) - used
-    return apply_as_engine(store, cfg, ops, word(cfg, _said(used, closed)).format(used=used, closed=closed), via=VIA)
+    summary = word(cfg, _said(used, closed)).format(used=used, closed=closed)
+    return apply_as_engine(store, cfg, ops, summary, via=VIA, topic=word(cfg, "learned.settled_title"))
+
+
+#: Why a word was set aside for what its meaning says, and nothing the person or another entry had to do with.
+_FOR_ITS_WORDS = frozenset(
+    (proposals.SEEN_ONCE_REASON, proposals.SAID_MORE_REASON, *(why.rstrip(".") for why in knowledge.what_it_may_give()))
+)
+
+
+def settle_set_aside(store: Any, cfg: Any, now: datetime | None = None) -> str | None:
+    """Put in use, by what the thing is, each word from a message that was set aside for how its meaning is worded and
+    that the person hasn't touched. One change with Undo; an entry an Undo put back was touched, so it stays as it is.
+    Returns the change's id, or None when there was nothing to put in use."""
+    from engine.applier import apply_as_engine
+
+    view = store.read()
+    aside = view.shared_valued("glossary_entry", "status", ("discarded", "expired"))
+    if not aside:
+        return None
+    requests = {row["record_id"] for row in view.ledger(kind="request", op=f"{VIA}.request")}
+    settled = {r.data.get("changeset") for i in requests if (r := view.get("request", i)) is not None}
+    moment = now or datetime.now(UTC)
+    st = knowledge.Standing(
+        False,
+        None,
+        "input",
+        "untrusted",
+        None,
+        None,
+        moment.isoformat(),
+        alike=cfg.dispatch.knowledge.discard_similarity,
+        hold_days=cfg.dispatch.knowledge.discards_hold_days,
+        cfg=cfg,
+    )
+    reads = {"assistant": cfg.workspace.assistant_name, "postal": addresses.address_patterns(cfg.language)}
+    ops: list[dict[str, Any]] = []
+    taken: list[Any] = []
+    for stored in aside:
+        data = stored.data
+        ended = data["status"] == "expired"
+        if data.get("origin") != "input" or not ended and data.get("discard_reason") not in _FOR_ITS_WORDS:
+            continue
+        rows = view.ledger(kind=stored.kind, record_id=stored.id)
+        if any(r["actor"] == "pm" for r in rows) or ended and not any(r["changeset"] in settled for r in rows):
+            continue
+        part = learning_effects.what_it_is(data, **reads)
+        says = data | (learning_effects.word_says(data["term"], part) if part is not None else {})
+        if learning_effects.effect(stored.kind, says, **reads) != learning_effects.DESCRIBES:
+            continue
+        twin = proposals.duplicate_of(view, stored.kind, says, own_id=stored.id, cfg=cfg)
+        if twin is not None and twin.data.get("status") == "active" or knowledge.said_no(view, stored.kind, says, st):
+            continue
+        if any(
+            proposals.subject_of(stored.kind, one) == proposals.subject_of(stored.kind, says)
+            and proposals.scopes_overlap(one.get("applies_to") or {}, says.get("applies_to") or {})
+            and proposals.same_reach(view, cfg, one, says)
+            for one in taken
+        ):
+            continue  # the same word, set aside twice, comes into use once
+        taken.append(says)
+        fields = {"status": "active", "kept_at": moment.isoformat(), "activated": "input", "discard_reason": None}
+        ops.append(
+            {
+                "op": "record.edit",
+                "record": {"kind": stored.kind, "id": stored.id},
+                "fields": {**fields, "meaning": says["meaning"], "text": says["text"]},
+                "read_version": stored.version,
+            }
+        )
+    if not ops:
+        return None
+    summary = word(cfg, "learned.settled_words").format(used=len(ops))
+    return apply_as_engine(store, cfg, ops, summary, via=VIA, topic=word(cfg, "learned.settled_title"))
 
 
 def _outside_words(tx: Any, store: Any, cfg: Any, people: Any) -> list[tuple[Any, dict[str, Any], Any, Any, Any]]:
@@ -174,7 +257,7 @@ def settle_words(store: Any, cfg: Any, now: datetime | None = None) -> str | Non
                 )
                 inputs = Inputs(request.id, None, "", "", "trusted")
                 ctx = Context(store, cfg, people, (), inputs, actor="engine", via=VIA)
-                answer = CHANGESET.validate_python({"summary": summary})
+                answer = CHANGESET.validate_python({"summary": summary, "topic": word(cfg, "learned.settled_title")})
                 seen = {"reviewed": True, "reviewed_by": "app"}
                 _record_changeset(tx, changeset_id, answer, outcomes, "applied", [], ctx, None, now, seen)
                 made = changeset_id

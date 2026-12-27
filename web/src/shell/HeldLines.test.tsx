@@ -1585,6 +1585,26 @@ test("an add-on the app stopped is a line that says why, and Start again sends t
   expect(await screen.findByText("Journey mail is running again.")).toBeInTheDocument();
 });
 
+test("an add-on's newer version is one line with Update on it, and Not now puts it off with Undo (S-2821)", async () => {
+  const user = userEvent.setup();
+  const ready = line("addon_update", { key: "addon_update:mail:1.1.0", group: "decide", subject: "mail", names: ["Harbor mail", "Harbor diary"], text: "1.0.0", version: "1.1.0" });
+  const { calls } = show([ready], {
+    "POST packs/mail/install": () => ({ name: "duo", version: "1.1.0", needs_restart: true, applying: null, libraries: [] }),
+    "POST packs/mail/update/later": () => ({ ok: "mail" }),
+    "POST packs/mail/update/later/undo": () => ({ ok: "mail" }),
+  });
+  const row = await screen.findByRole("region", { name: "Add-on update" });
+  expect(row).toHaveTextContent("Update Harbor mail and Harbor diary");
+  expect(row).toHaveTextContent("1.0.0 → 1.1.0");
+  await user.click(within(row).getByRole("button", { name: "Leave version 1.1.0 of Harbor mail and Harbor diary for now" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST packs/mail/update/later")).toHaveLength(1));
+  await user.click(await screen.findByRole("button", { name: /^Undo/ }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST packs/mail/update/later/undo")).toHaveLength(1));
+  await user.click(within(row).getByRole("button", { name: "Update Harbor mail and Harbor diary to 1.1.0" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST packs/mail/install")).toHaveLength(1));
+  expect(await screen.findByText("Version 1.1.0 of Harbor mail and Harbor diary is installed. It runs after a restart.")).toBeInTheDocument();
+});
+
 test("a run that wasn't closed properly offers Report a problem, never says that the app closed by itself, and Not now sets it aside", async () => {
   const opened: string[] = [];
   const ended = line("ended", { key: "ended", subject: "0.1.0 build 412 (abc123)", waiting_since: "2026-10-21T08:00:00Z" });

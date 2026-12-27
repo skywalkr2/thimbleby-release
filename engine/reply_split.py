@@ -73,6 +73,11 @@ def opens_from(line: str) -> bool:
     return _FROM_LINE.match(line.strip()) is not None
 
 
+def header_field(line: str) -> bool:
+    """Whether a line is a field of a message's header, such as its date or who it is to, in any of those languages."""
+    return _FIELD_LINE.match(line.strip()) is not None
+
+
 def opens_history(line: str) -> bool:
     """Whether a line, read alone, starts quoted history or a forwarded message: a quoted line, an original or
     forwarded message's marker, a reply's "On ... wrote:" line, or the From line of a header block."""

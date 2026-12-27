@@ -331,7 +331,7 @@ def test_a_start_reads_the_catalogs_in_the_background_so_a_newer_entry_is_listed
     thread.join(timeout=30)
     ids = [e.id for f in packs.read_feeds([FEED], ws.private_dir, 24, trust=lambda _u: OWN) for e in f.entries]
     assert ids == ["harbor"], "the screen's ordinary read, with no Refresh, lists the entry the catalog has now"
-    assert worker.events.touched_since(before) == {"packs"}, "the open screens are told to read the list again"
+    assert worker.events.touched_since(before) == {"packs", "today"}, "the open screens are told to read again"
 
 
 def test_a_start_offline_keeps_the_copy_and_says_why(tmp_path, monkeypatch):
@@ -368,7 +368,24 @@ def test_a_start_before_the_network_is_up_asks_again_by_itself_until_the_add_ons
     assert waited == list(packs.UNREACHED_FIRST_WAITS[:2]), "soon at first, and not again once it answered"
     (feed,) = packs.read_feeds([FEED], ws.private_dir, 24, trust=lambda _u: OWN)
     assert [e.id for e in feed.entries] == ["harbor"]
-    assert worker.events.touched_since(before) == {"packs"}, "the open screens are told to read the list again"
+    assert worker.events.touched_since(before) == {"packs", "today"}, "the open screens are told to read again"
+
+
+def test_an_app_left_running_reads_the_catalogs_again_once_a_day(tmp_path, monkeypatch):
+    """A newer version published while the app runs is found without a restart or the Add-ons screen being opened."""
+    from datetime import timedelta
+
+    ws, cfg, worker = _worker_with_catalog(tmp_path, monkeypatch, feed_only(FEED_TEXT))
+    worker.read_catalogs_soon().join(timeout=30)
+    start = worker.now()
+    hours = cfg.workspace.plugins.catalog.refresh_hours
+    monkeypatch.setattr(worker, "now", lambda: start + timedelta(hours=hours - 1))
+    assert worker.read_catalogs_if_due() is None
+    monkeypatch.setattr(worker, "now", lambda: start + timedelta(hours=hours, minutes=1))
+    thread = worker.read_catalogs_if_due()
+    assert thread is not None
+    thread.join(timeout=30)
+    assert worker.read_catalogs_if_due() is None, "asked for once, not at every pass"
 
 
 def test_asking_again_for_the_catalogs_ends_when_the_app_stops(tmp_path, monkeypatch):

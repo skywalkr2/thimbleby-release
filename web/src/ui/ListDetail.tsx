@@ -1,16 +1,17 @@
-// A list and the detail of the row chosen (design 7.13): from 1024px the detail is a pane beside the list, which keeps its
-// place; below that it opens as a drawer. `detail` is null while no row is chosen. When the list would be left narrower than
-// `fit` pixels beside the pane (the width its priority columns need), the pane overlays the list instead of squeezing it. `onRoom`
-// tells the parent, whether or not a pane is open, whether the pane would fit beside the list: a parent that chooses a row on its
-// own as the list opens does so only then, never to cover its list with an overlay the person did not ask for. With
+// A list and the detail of the row chosen (design 7.13): the detail is a pane beside the list wherever its own area has room for both, by the
+// one rule Today and every list share (lib/widths.ts), and the pane gives up its width first, so the list keeps what it needs. In a window
+// too narrow for both it opens as a drawer; in a wider one whose room something else has taken (the side menu opened, Ask), the
+// pane lies over the list. `detail` is null while no row is chosen. `onRoom` tells the parent, whether or not a pane is open, whether the
+// pane would fit beside the list: a parent that chooses a row on its own as the list opens does so only then, never to cover its list. With
 // `anchorTo` (a selector for the thing the detail describes) the pane starts level with that thing and carries a pointer to it.
 // With `floating` as well, the pane is a card beside that thing instead of a column: on the side with room, inside the list's area,
-// covering as little of the other things as it can, and the list keeps its whole width (below 1024px it is still a drawer, a sheet
+// covering as little of the other things as it can, and the list keeps its whole width (in a narrow window it is still a drawer, a sheet
 // from the bottom on a phone).
 // `detailKey` names the thing the detail shows: choosing another thing starts the detail afresh, so what was typed in the
 // pane for one thing never shows under the next.
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useMediaQuery } from "../lib/media";
+import { BOTH_MIN, PANE_QUERY } from "../lib/widths";
 import { useWords } from "../lib/wording";
 import { Drawer } from "./Drawer";
 import { IconButton } from "./IconButton";
@@ -19,19 +20,15 @@ import { placeCard, placeCardAway, type Box, type CardPlace } from "./cardPlacem
 import { PaneTitle } from "./PaneTitle";
 import styles from "./ListDetail.module.css";
 
-/** The gap between the list and the pane, as the layout sets it (--gutter, 24px from 1024px). */
-const GAP = 24;
-
 /** `titleHref` makes the detail's title a link to the thing the detail is about (a message's saved page); without one the
  * title is plain text and nothing about it looks clickable. */
-export function ListDetail(props: { children: ReactNode; detail: ReactNode | null; detailKey?: string; title: string; titleHref?: string; onClose: () => void; fit?: number; anchorTo?: string; floating?: boolean; onRoom?: (fits: boolean) => void }) {
+export function ListDetail(props: { children: ReactNode; detail: ReactNode | null; detailKey?: string; title: string; titleHref?: string; onClose: () => void; anchorTo?: string; floating?: boolean; onRoom?: (fits: boolean) => void }) {
   const { t } = useWords();
-  const beside = useMediaQuery("(min-width: 1024px)");
+  const beside = useMediaQuery(PANE_QUERY);
   const open = props.detail !== null;
-  const fit = props.fit ?? 640;
   const split = useRef<HTMLDivElement>(null);
   const [pane, setPane] = useState<HTMLElement | null>(null);
-  // An empty element as wide as the pane is, so the room is known before any pane is open.
+  // An empty element as wide as a card is, so its place is known before it is drawn.
   const probe = useRef<HTMLDivElement>(null);
   const room = useRef(props.onRoom);
   room.current = props.onRoom;
@@ -49,11 +46,10 @@ export function ListDetail(props: { children: ReactNode; detail: ReactNode | nul
       return;
     }
     const whole = split.current?.clientWidth ?? 0;
-    const paneWidth = pane?.offsetWidth ?? probe.current?.offsetWidth ?? 0;
-    const tooNarrow = whole > 0 && paneWidth > 0 && whole - paneWidth - GAP < fit;
+    const tooNarrow = whole > 0 && whole < BOTH_MIN;
     setOverlay(tooNarrow);
-    if (whole > 0 && paneWidth > 0) room.current?.(!tooNarrow);
-  }, [pane, fit, floating]);
+    if (whole > 0) room.current?.(!tooNarrow);
+  }, [floating]);
   useLayoutEffect(() => {
     measure();
     const el = split.current;

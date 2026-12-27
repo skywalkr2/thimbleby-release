@@ -593,14 +593,15 @@ for (const size of formSizes) {
       // The person's own page shows the relation, and the work side shows neither it nor the date.
       await go(page, `records/person/${id}`);
       await heading(page, name);
-      await expect(page.getByText(/my daughter/).first()).toBeVisible(LOADED);
+      await expect(page.getByText(/your daughter/).first()).toBeVisible(LOADED);
+      await page.screenshot({ path: test.info().outputPath(`your-daughter-${size.width}.png`) });
       await expect(page.getByText("Birthday · every year, next on").first()).toBeVisible(LOADED);
       expect(await wider(page)).toBeLessThanOrEqual(0);
 
       await go(page, `records/project/${encodeURIComponent(job.id)}`);
       await heading(page, job.name);
       const jobRow = section(page).locator("li", { hasText: name });
-      await expect(jobRow).not.toContainText("my daughter");
+      await expect(jobRow).not.toContainText("daughter");
       await jobRow.getByRole("button", { name: `More actions for ${name}` }).click();
       await page.getByRole("menuitem", { name: "Edit" }).click();
       const work = page.getByRole("form", { name: `What ${name} is here` });

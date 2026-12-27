@@ -54,9 +54,11 @@ test("a skeleton's lines sit in boxes as tall as a row's title and meta line, so
   expect(sheet).toMatch(/\.lines > \.bar, \.lines > \.short \{ margin-block: var\(--space-1\); \}/);
 });
 
-test("the toast keeps its close button on the words' row: the words yield width before the buttons wrap", () => {
+test("the toast keeps its close button beside the words, whose own buttons go under them where both don't fit", () => {
   const sheet = readFileSync(join(__dirname, "..", "lib", "toasts.module.css"), "utf8");
-  expect(sheet).toMatch(/\.message \{ flex: 1 1 8rem;/);
+  expect(sheet).toMatch(/\.toast \{\n {2}pointer-events: auto; display: flex; align-items/);
+  expect(sheet).toMatch(/\.dismiss \{\n {2}flex: none;/);
+  expect(sheet).toMatch(/\.body \{[^}]*flex-wrap: wrap;/);
 });
 
 test("a phone's tabs are one row that scrolls inside its own box, and every segment of a segmented control shares the track equally", () => {

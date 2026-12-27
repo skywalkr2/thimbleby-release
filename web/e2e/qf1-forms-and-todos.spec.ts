@@ -9,8 +9,8 @@ test.describe("QF1", () => {
   });
 
   test("a question's Drop is the only form on it, and Cancel brings the answer back", async ({ page }) => {
-    // The form opens under the line below 1280px, where these checks look for it; from 1280px it opens in the rail (today-rail.spec.ts).
-    await page.setViewportSize({ width: 1200, height: 900 });
+    // The form opens under the line where Today is one column, where these checks look for it; beside the list it opens in the rail (today-rail.spec.ts).
+    await page.setViewportSize({ width: 960, height: 900 });
     await openScreen(page, "today");
     const line = page.locator('[data-queue-line="decision"]').first();
     await line.getByRole("button", { name: "Answer", exact: true }).click();
@@ -25,8 +25,8 @@ test.describe("QF1", () => {
   });
 
   test("a dropped question is listed under Dropped on Follow-ups and Ask again opens it again", async ({ page }) => {
-    // The form opens under the line below 1280px, where these checks look for it; from 1280px it opens in the rail (today-rail.spec.ts).
-    await page.setViewportSize({ width: 1200, height: 900 });
+    // The form opens under the line where Today is one column, where these checks look for it; beside the list it opens in the rail (today-rail.spec.ts).
+    await page.setViewportSize({ width: 960, height: 900 });
     await openScreen(page, "today");
     const line = page.locator('[data-queue-line="decision"]').first();
     await line.getByRole("button", { name: "Answer", exact: true }).click();

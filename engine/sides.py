@@ -988,7 +988,7 @@ def filed_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] | 
         return _judged_view(view, cfg, kind, record)
     if not isinstance(found, dict) or found.get("by") == "people":
         return None
-    if found.get("by") == "given":
+    if found.get("by") in ("given", "message"):
         return _judged_view(view, cfg, kind, record)
     project = view.get("project", found.get("project", ""))
     if project is None or found["project"] not in projects_of(record.data):
@@ -1011,7 +1011,22 @@ def filed_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] | 
         "move_options": options,
         "field": "projects" if kind == "question" else "project",
         "version": record.version,
+        **_suggested_view(view, cfg, record, project.id),
     }
+
+
+def _suggested_view(view: Any, cfg: Any, record: Any, where: str) -> dict[str, Any]:
+    """The project an item's message seems to be about, to offer as a move, while the item is still where it was filed
+    and the project still there and going on."""
+    from engine.endings import project_ended
+
+    reason = record.data.get("filed_by") or {}
+    found = view.get("project", reason.get("suggested") or "")
+    if found is None or reason.get("project") != where or project_ended(view, found.id):
+        return {}
+    side = side_of_project(view, cfg, found.id)
+    named = {"project": found.id, "name": str(found.data.get("name") or ""), "side": side}
+    return {"suggested": named} if side else {}
 
 
 def person_name(view: Any, person: str | None) -> str | None:
@@ -1025,11 +1040,14 @@ def _judged_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] 
     no rule or signal stamped a reason (`by` is `judgment`, `side_name` the side it is on). `move_options` lists every
     other side, and `same_message` how many other open items of its message or thread sit on that side with it (a move
     can take them along). None for an item the person made, one on no side, one still waiting under Personal for the
-    grouped question, and when there is no other side."""
+    grouped question, one the person has since moved themselves, and when there is no other side."""
     from engine import filing
+    from engine.side_words import picked
     from engine.unfiled import KINDS, PERSON
 
     if kind not in KINDS or view.creators(kind).get(record.id, (PERSON, ""))[0] == PERSON:
+        return None
+    if picked(view.ledger(kind=kind, record_id=record.id, fields=["project", "projects"])):
         return None
     where = projects_of(record.data)
     if len(where) != 1 or (project := view.get("project", where[0])) is None:
@@ -1037,7 +1055,9 @@ def _judged_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] 
     side = side_of_project(view, cfg, project.id)
     if side is None:
         return None
-    given = (record.data.get("filed_by") or {}).get("by") == "given"
+    reason = record.data.get("filed_by") or {}
+    about = reason.get("by") == "message" and reason.get("project") == project.id
+    given = reason.get("by") == "given"
     if not given and project.id == personal_project(view, cfg) and record.id not in filing.kept_ids(view, project.id):
         return None  # waiting under Personal on a guess: the grouped question of `engine.filing` asks about it
     options = [
@@ -1048,8 +1068,8 @@ def _judged_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] 
     if not options:
         return None
     return {
-        "by": "judgment",
-        "word": None,
+        "by": "message" if about else "judgment",
+        "word": reason.get("word") if about else None,
         "project": project.id,
         "project_name": str(project.data.get("name") or ""),
         "side_name": side_names(view, cfg).get(side),
@@ -1059,6 +1079,7 @@ def _judged_view(view: Any, cfg: Any, kind: str, record: Any) -> dict[str, Any] 
         "field": "projects" if kind == "question" else "project",
         "version": record.version,
         "same_message": len(filing.siblings(view, cfg, kind, record.id)),
+        **_suggested_view(view, cfg, record, project.id),
     }
 
 

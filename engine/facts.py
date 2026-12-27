@@ -6,7 +6,6 @@ the newer fact, so undoing the newer fact brings the older one back with no seco
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
 from typing import Any
@@ -23,40 +22,15 @@ def told_by_person(data: Mapping[str, Any], pm: str | None) -> bool:
 
 
 #: Words that make a first name after them part of a longer one, however they are written.
-_TITLES = frozenset({"st", "saint", "mr", "mrs", "ms", "miss", "dr", "prof", "mt"})
+TITLES = frozenset({"st", "saint", "mr", "mrs", "ms", "miss", "dr", "prof", "mt"})
 
 
 def told_words(view: Any, cfg: Any, data: Mapping[str, Any], pm: str | None) -> str:
-    """A fact's words as they are said back to the person who told it: where they name the person as the owner of
-    something ("<name>'s daughter"), the word for "your" stands instead. The record keeps its own words, which others
-    may read. A first name someone else on file has too is left as it is, and so is one that is part of a longer name
-    ("Alex <name>'s birthday", "St <name>'s Church"): a first name is the person's only where it stands alone."""
-    text = str(data["text"])
-    me = view.get("person", pm) if pm else None
-    if me is None or not told_by_person(data, pm):
-        return text
-    from engine.sides import word
+    """A fact's words as the person reads them: "you" where they name the person, whoever said it (`engine/to_you.py`).
+    The record keeps its own words, which others may read."""
+    from engine.to_you import speaker
 
-    full = " ".join(str(me.data["full_name"]).split())
-    first = " ".join(str(me.data.get("first_name") or "").split()) or full.split(" ")[0]
-    shared = any(
-        p.id != pm and str(p.data.get("full_name") or "").split()[:1] == [first]
-        for p in view.shared_mentioning("person", first)
-    )
-    names = [full] if shared else [full, first]
-    yours = word(cfg, "fact.your")
-
-    def said(found: re.Match[str]) -> str:
-        before = found.string[: found.start()].rstrip()
-        last = re.search(r"(\w+)(\.?)$", before)
-        title = last is not None and last[1].casefold() in _TITLES
-        opens = not title and (not before or before[-1] in ".!?")
-        if " " not in found[0][:-2] and (title or (not opens and last is not None and last[1][:1].isupper())):
-            return found[0]
-        return yours[:1].upper() + yours[1:] if opens else yours
-
-    pattern = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
-    return re.sub(rf"(?<!\w)(?:{pattern})['’]s(?!\w)", said, text, flags=re.IGNORECASE)
+    return speaker(view, cfg, pm)(str(data["text"]))
 
 
 def superseded_by(view: Any, fact_id: str) -> str | None:

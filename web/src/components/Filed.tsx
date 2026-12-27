@@ -15,6 +15,7 @@ type Filed = S["FiledView"];
  * from, placed it. A side is a group, not a project, so an item filed on one reads "Filed in <side>, not in a project". */
 export function filedWords(filed: Filed, t: T): string {
   if (filed.by === "judgment") return t("filed.by_judgment", { side: filed.side_name ?? filed.project_name });
+  if (filed.by === "message") return t("filed.by_message", { project: filed.project_name, word: filed.word ?? "" });
   if (filed.by === "thread") return t("filed.thread", { side: filed.side_name ?? filed.project_name });
   const from = filed.by === "sender" || filed.by === "domain" || filed.by === "source";
   if (filed.side_name) {
@@ -28,7 +29,7 @@ export function filedWords(filed: Filed, t: T): string {
 /** The sides an item can move to: a side to pick when there are several, none to pick from when there is one (it moves in a
  * single step, to `move_to`) or none. */
 export function movesToPick(filed: Filed): S["FiledMove"][] {
-  if (filed.by === "judgment") return [];
+  if (filed.by === "judgment" || filed.by === "message") return [];
   return (filed.move_options ?? []).length > 1 ? (filed.move_options ?? []) : [];
 }
 
@@ -58,7 +59,7 @@ export type WrongChoice = { key: string; label: string; side: S["FiledMove"]; al
 /** What "Wrong side?" offers on an item the assistant filed by its own judgment: a choice for each other side, and one
  * for moving the rest of its message or thread there with it. None for an item filed by a rule. */
 export function wrongSideChoices(filed: Filed, tn: (key: string, n: number, vars?: Record<string, string | number>) => string, t: T): WrongChoice[] {
-  if (filed.by !== "judgment") return [];
+  if (filed.by !== "judgment" && filed.by !== "message") return [];
   const together = filed.same_message ?? 0;
   return (filed.move_options ?? []).flatMap((side) => [
     { key: side.project, label: t("filed.wrong_to", { side: side.name }), side, all: false },
@@ -87,6 +88,21 @@ export function useWrongSide() {
     );
 }
 
+/** Takes the project an item's message seems to be about: it moves there, the toast says so and has Undo, and the sender's next
+ * message about it is filed there without asking. */
+export function useTakeSuggested() {
+  const act = useAct();
+  const { t } = useWords();
+  return (kind: string, id: string, filed: Filed) => {
+    const to = filed.suggested;
+    if (!to) return Promise.resolve(undefined);
+    return act(
+      () => api.filingWrongSide({ kind: kind as S["FilingWrongSide"]["kind"], id, side: to.side, project: to.project, read_version: filed.version, with_message: false }),
+      (done) => ({ message: t("filed.moved", { project: to.name }), undo: () => api.undo(done.changeset) }),
+    );
+  };
+}
+
 /** The line on an item's page: why it is where it is, and the button that moves it to the other side. */
 export function FiledLine(props: { kind: string; id: string; filed: Filed }) {
   const { t, tn } = useWords();
@@ -95,6 +111,7 @@ export function FiledLine(props: { kind: string; id: string; filed: Filed }) {
   const { filed } = props;
   const options = movesToPick(filed);
   const wrongSide = useWrongSide();
+  const takeSuggested = useTakeSuggested();
   const wrong = wrongSideChoices(filed, tn, t);
   const pick = useId();
   const wrongPick = useId();
@@ -159,6 +176,16 @@ export function FiledLine(props: { kind: string; id: string; filed: Filed }) {
             ))}
           </Select>
           <span className="hint"> {t("filed.move_hint")}</span>
+        </>
+      )}
+      {filed.suggested && (
+        <>
+          {" "}
+          {/* Its message seems to be about a project on another side: said, and taken there in one step. */}
+          <span>{t("filed.seems_about", { project: filed.suggested.name })}</span>{" "}
+          <Button size="sm" onClick={() => void takeSuggested(props.kind, props.id, filed)}>
+            {t("filed.move", { project: filed.suggested.name })}
+          </Button>
         </>
       )}
     </p>

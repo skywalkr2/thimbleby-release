@@ -2,6 +2,7 @@
 // and a wide window (design 7.7), a to-do's grey line under its title (7.5), and the rows of a record's page that have a button after
 // their value (7.12). Every size is measured in the page. The project `copy-webkit` runs it in WebKit and `layout-chromium` in
 // Chromium, on the same server.
+import { MENU_FROM, PANE_FROM } from "../src/lib/widths";
 import { expect, type Page } from "@playwright/test";
 import { openScreen } from "./open-screen";
 import { test } from "./test";
@@ -9,10 +10,11 @@ import { places, serveEvening, wrongColumns } from "./today-columns";
 
 const shot = (name: string) => (process.env.SHOT_DIR ? `${process.env.SHOT_DIR}/${name}.png` : null);
 
-test("Today is one column on a phone and in a middle window and two from 1280px, with no sideways scroll", async ({ page, baseURL }) => {
+// The title is the one its story cites; the widths are the ones the layout changes at now (src/lib/widths.ts).
+test("Today is one column on a phone and in a middle window and two where two columns fit, with no sideways scroll", async ({ page, baseURL }) => {
   await serveEvening(page, baseURL);
   await openScreen(page, "today");
-  for (const width of [320, 390, 768, 1024, 1279, 1280, 1680]) {
+  for (const width of [320, 390, 768, PANE_FROM - 1, PANE_FROM, MENU_FROM - 1, MENU_FROM, 1280, 1680]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(async () => {
       const p = await places(page);
@@ -119,6 +121,8 @@ test("a to-do whose words are a long sentence is readable open beside its list: 
       if (width > 64 !== wide) await toggle.click();
       await expect.poll(async () => Math.round((await menu.boundingBox())!.width) > 200).toBe(wide);
       const at = `${size.width}px, menu ${wide ? "open" : "as icons"}`;
+      // With the menu open in a narrow window the details lie over the list, from the next draw on.
+      await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       await expect(pane, at).toBeVisible();
       for (const row of await buttonRows(page)) {
         expect(row.sameLine, `${at}: ${JSON.stringify(row)}`).toBe(true);

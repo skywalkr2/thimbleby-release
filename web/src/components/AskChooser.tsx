@@ -10,6 +10,7 @@ import { NoteBox, useNoted } from "./NoteBox";
 import { NewPersonForm } from "./NextSteps";
 import { PersonPicker } from "./PersonPicker";
 import { RowMenu } from "./RowMenu";
+import { useLeaveName } from "./WaysOut";
 import { Drawer } from "../ui/Drawer";
 import { Button } from "../ui/Button";
 import { Actions } from "../ui/Actions";
@@ -54,8 +55,10 @@ export function AskChooser(props: {
   const noted = useNoted();
   const [noting, setNoting] = useState(false);
   const [adding, setAdding] = useState(false);
+  const leaveName = useLeaveName();
   const word = ask.about === "owner" ? t("ask.add_owner") : t("ask.use_person");
-  // A name that is the person's own (their mailbox, their signature) is answered in one click, first among the choices.
+  // A name nobody could place is most often someone new, so adding them is the one filled button until a person is picked; one that
+  // could be people already known asks which of them. The person's own name (their mailbox, their signature) is one click beside it.
   const me = ask.about === "held-op" ? people.data?.find((p) => p.is_pm) : undefined;
   const near = ask.about === "owner" && props.fold ? ask.suggestion : null;
   const foldInto = near?.fold_into && near.fold_version != null ? { id: near.fold_into, version: near.fold_version, text: near.fold_into_text ?? "" } : null;
@@ -71,6 +74,7 @@ export function AskChooser(props: {
   };
   // Who a name is, or that it is a business, is one change in every message it settles, with one Undo.
   const whoIs = ask.about === "held-op";
+  const addsThem = whoIs && !!ask.name && !person && ask.options.length === 0;
   const back = whoIs ? { undo: () => undone(api.answerUndo(ask.id)) } : {};
   const also = "also_person" in ask ? { person: ask.also_person ?? [], business: ask.also_business ?? [] } : { person: [], business: [] };
   const same = also.person.length === also.business.length;
@@ -107,14 +111,21 @@ export function AskChooser(props: {
       <AlsoSettles heading={tn("ask.also", also.person.length)} messages={also.person} />
       {!same && <AlsoSettles heading={tn("ask.also_business", also.business.length)} messages={also.business} />}
       <Actions align="end">
+        {addsThem && (
+          <Button variant="primary" data-key="primary" onClick={() => setAdding(true)}>
+            {t("ask.add_them", { name: ask.name ?? "" })}
+          </Button>
+        )}
+        {!addsThem && (
+          <Button variant="primary" data-key="primary" disabled={!person} onClick={() => void choose()}>
+            {word}
+          </Button>
+        )}
         {me && (
-          <Button variant="primary" data-key="primary" onClick={() => void choose(undefined, me.id, me.name)}>
+          <Button onClick={() => void choose(undefined, me.id, me.name)}>
             {t("ask.this_is_me")}
           </Button>
         )}
-        <Button variant={me ? "secondary" : "primary"} data-key={me ? undefined : "primary"} disabled={!person} onClick={() => void choose()}>
-          {word}
-        </Button>
         {ask.about === "held-op" && ask.name && (
           <Button onClick={() => void business()}>
             {t("ask.is_business")}
@@ -128,6 +139,7 @@ export function AskChooser(props: {
         <RowMenu
           label={label}
           actions={[
+            ...(whoIs && ask.name ? [{ id: "leave-name", label: t("ask.leave_name"), run: () => leaveName(ask.id, ask.name ?? "") }] : []),
             { id: "note", label: t("note.add"), run: () => setNoting(true), disabled: !person, reason: t("ask.note_needs_person") },
           ]}
         />

@@ -116,6 +116,12 @@ def _message(view: Any, data: dict[str, Any]) -> dict[str, Any]:
     return (snap.data.get("message") if snap is not None else None) or {}
 
 
+def participants(view: Any, source_id: str | None) -> list[str]:
+    """Everybody a saved message's service lists as on it, its header lines aside; nobody for anything else."""
+    source = view.get("source", source_id) if source_id else None
+    return list(_message(view, source.data).get("participants") or []) if source is not None else []
+
+
 def sender_of(view: Any, people: People, source: Any | None) -> Sender:
     """Who a saved input is from: whoever the person said, themselves for their own words, nobody that can be told for
     a forged message, else the one person on file its From entry is."""
@@ -207,6 +213,17 @@ def conversation_side(view: Any, cfg: Any, source: str | None) -> str | None:
             if before and wanted & {str(before.get("message_id")), *map(str, before.get("references") or [])}:
                 homes.add(home)
     return homes.pop() if len(homes) == 1 else None
+
+
+def same_conversation(view: Any, one: str | None, other: str | None) -> bool:
+    """Whether two saved messages belong to one mail conversation: one names the other, or both name the same one before
+    them. What only claims to be from its sender is in none."""
+    ids: list[set[str]] = []
+    for source_id in (one, other):
+        found = view.get("source", source_id) if source_id else None
+        message = _message(view, found.data) if found is not None and not forged(view, source_id) else {}
+        ids.append({str(m) for m in (message.get("message_id"), *(message.get("references") or [])) if m})
+    return bool(ids[0] & ids[1])
 
 
 # ---- the questions ---------------------------------------------------------------------------------------------------

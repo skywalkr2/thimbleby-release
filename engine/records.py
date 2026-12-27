@@ -263,11 +263,12 @@ class FiledBy(BaseModel):
     `domain`, the watched `source` it was read from, a project's `alias`, a project's `name`, a configured side `word`,
     the person's rule about a `sender`, or the `thread` it goes on with), the word, domain, address or source that
     matched (none for people and a thread) and the project it was filed under. `given` means that nothing had to be
-    worked out: the assistant read where it belongs, or the person said so for the whole message."""
+    worked out: the assistant read where it belongs, or the person said so for the whole message. `message` means that
+    the message it came from is about the project, `word` being what the message called it."""
 
     model_config = ConfigDict(extra="forbid")
 
-    by: Literal["people", "source", "domain", "alias", "name", "word", "sender", "thread", "given"] = Field(
+    by: Literal["people", "source", "domain", "alias", "name", "word", "sender", "thread", "given", "message"] = Field(
         description="The signal that decided."
     )
     word: str | None = Field(None, description="The word, domain or source that matched; none when people decided.")
@@ -279,6 +280,11 @@ class FiledBy(BaseModel):
         False,
         description="True only on an item an earlier version filed on a guess, which is still asked about (design "
         "6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about.",
+    )
+    suggested: Annotated[str | None, RefTo("project", blocks_delete=False)] = Field(
+        None,
+        description="The project on another side that the message seems to be about, when its writer isn't somebody "
+        "whose mail is filed there without asking.",
     )
 
 
@@ -574,6 +580,21 @@ class Person(Record):
         self.alias_sides = [n for n in self.alias_sides if " ".join(n.name.split()).casefold() in names]
         return self
 
+    unlisted: bool = Field(
+        False,
+        description="Kept only so that what they owe has someone to be on: an address the person wrote to with no name "
+        "known for it, or a business. People leaves them out; naming them there puts them among the people.",
+    )
+    added_after: int | None = Field(
+        None,
+        ge=0,
+        description="How many messages the person had sent them when the assistant added them by itself. Empty for "
+        "everyone the person added, named or said yes to.",
+    )
+    seen_at: date | None = Field(
+        None,
+        description="The day the person first opened or changed an entry the assistant added; until then it is new.",
+    )
     role: str | None = Field(None, description="Their job or part in the work, in plain words.")
     team: str | None = Field(None, description="The id of the team they belong to.")
     org: Annotated[str | None, RefTo("organization")] = Field(
@@ -935,7 +956,17 @@ class Action(Record):
     reply: str | None = Field(
         None,
         description="The reply the assistant drafted for a question someone asked the person, ready to copy. Empty "
-        "when no recorded fact holds the answer; the action's text then says what is missing.",
+        "when no recorded fact holds the answer; `reply_needs` then says what is missing.",
+    )
+    reply_from: list[Annotated[str, RefTo("fact", blocks_delete=False)]] = Field(
+        default_factory=list,
+        description="The ids of the facts the drafted reply's answer comes from, shown beside the draft to the person "
+        "alone.",
+    )
+    reply_needs: str | None = Field(
+        None,
+        description="For a reply owed whose answer isn't known: what the person has to add, in a few words ('the date "
+        "the proofs ship').",
     )
     secret_left_out: bool = Field(
         False,
@@ -978,6 +1009,10 @@ class Action(Record):
         description="Set while the action waits for something outside the person's control; the person sets and "
         "clears it. An action on hold is never counted as due, overdue or in need of a follow-up, and keeps its due "
         "date for when it comes off hold.",
+    )
+    asked_by_mail: bool = Field(
+        False,
+        description="The person asked for it in a message they sent (its source): its owner was asked that day.",
     )
     told: dict[Annotated[str, RefTo("person", blocks_delete=False)], date] = Field(
         default_factory=dict, description="Who has been told about it: a person id mapped to the day they were told."
@@ -1281,6 +1316,10 @@ class Watched(BaseModel):
     )
     by_us: bool = Field(False, description="The author is one of the names the app publishes under.")
     by_you: bool = Field(False, description="The change is the person's own work, from their source or their names.")
+    also_in: list[str] = Field(
+        default_factory=list,
+        description="For mail: the other watched sources that hold a copy of the same message, which was read once.",
+    )
     credited_to: Annotated[str | None, MayName("person"), MayName("team")] = Field(
         None, description="The person or team the source names as the author of all it holds, as an id."
     )
@@ -1445,11 +1484,22 @@ class JobRun(Record):
     )
 
 
+class CitedRecord(BaseModel):
+    """The record an answer's words stand in."""
+
+    kind: str
+    id: str
+
+
 class Cite(BaseModel):
     """Words an answer rests on, and where they come from."""
 
     quote: str = Field(description="The exact words.")
     source: str | None = Field(None, description="Where they are: the help material, or a saved source's id.")
+    record: CitedRecord | None = Field(None, description="The record of the workspace whose words they are.")
+    place: Literal["guide", "settings"] | None = Field(
+        None, description="The user guide or the settings, when the words stand there and in no record."
+    )
 
 
 class Answer(Record):
@@ -1609,6 +1659,11 @@ class Snapshot(Record):
     )
     event: SnapshotEvent | None = Field(None, description="For a calendar item: when and where, for the agenda.")
     message: SnapshotMessage | None = Field(None, description="For a mail item: from whom and when.")
+    headers_only: bool | None = Field(
+        None,
+        description="A message read by its header lines alone, so what it says is not known from here. Empty on one "
+        "saved before this was noted.",
+    )
     closed_by: str | None = Field(
         None, description="The triage rule that closed its latest change, so Today leaves it out (a newsletter, say)."
     )
@@ -3463,6 +3518,17 @@ class KnowledgeEvidence(BaseModel):
 Rule.model_rebuild()
 
 
+class MailReach(BaseModel):
+    """Whose mail a lesson is for: the sender and the conversation of the message it was learned from."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sender: str | None = Field(None, description="The sender's address, lower case; none when it isn't known.")
+    messages: list[str] = Field(
+        default_factory=list, description="The ids of the message and of those it answers, which are its conversation."
+    )
+
+
 class KnowledgeRecord(Record):
     """What the four kinds of knowledge share (design 6.22). Not a record type itself. The assistant proposes an entry
     or the person states it; it guides runs only once active. `text` is the entry's own wording, in plain words;
@@ -3546,6 +3612,15 @@ class Lesson(KnowledgeRecord):
 
     guard: str | None = Field(None, description="The check or behavior that prevents a repeat, in plain words.")
     signal: Annotated[str | None, RefTo("signal")] = Field(None, description="The correction it came from.")
+    mail: MailReach | None = Field(
+        None,
+        description="Learned from one correction of a message: it is for mail from that sender and for that "
+        "conversation only. Written by the app, never by the assistant's answer; empty for a lesson for any mail.",
+    )
+    instead_of: str | None = Field(
+        None,
+        description="The wording the person said was wrong, when these are their own words for what is right instead.",
+    )
 
 
 #: The weekday names a routine's days use, Monday first.
@@ -3754,6 +3829,9 @@ class Run(Record):
     input_tokens: int | None = Field(None, description="Tokens sent, when the provider reports them.")
     output_tokens: int | None = Field(None, description="Tokens received, when the provider reports them.")
     cached_input_tokens: int | None = Field(None, description="Tokens sent that were read from the provider's cache.")
+    cache_write_tokens: int | None = Field(
+        None, description="Tokens sent that were written to the provider's cache; none when it doesn't say."
+    )
     cost_usd: float | None = Field(None, description="What the call cost in US dollars; none when it can't be told.")
     equivalent_usd: float | None = Field(
         None,
@@ -3840,6 +3918,7 @@ class Signal(Record):
         "answer_not_helpful",
         "confirmed",
         "dismissed",
+        "not_needed",
     ] = Field(
         description="What the person did: sent_back, undone, dropped or reworded something the assistant made; "
         "pulled_back an automatic change; draft_edited a draft before approving it; held_declined a held op; "
@@ -3862,7 +3941,10 @@ class Signal(Record):
         'said "All looks good" to a batch of the assistant\'s work (no longer recorded: nothing done waits for an '
         "approval; kept for what an earlier version recorded); dismissed, let go of a "
         'batch in which something was refused (the ref is the request; the note is "taken back" once the person '
-        "undid it; the person saw it and let it go, so it is neither a confirmation nor a correction)."
+        "undid it; the person saw it and let it go, so it is neither a confirmation nor a correction); not_needed, "
+        "said a reminder of a dated fact is nothing they need (the refs are the facts; the note, in the app's own "
+        'words, names the kind of day, who told of it and the fact, or is "taken back" once the person undid '
+        "it). It teaches about that sender and that kind of day only, and is not counted as a mistake."
     )
     refs: list[str] = Field(default_factory=list, description="The ids of the records the correction is about.")
     run: str | None = Field(None, description="The id of the AI run whose work was corrected, when there was one.")
@@ -4395,7 +4477,10 @@ class PersonOffer(Record):
         "offered", description="offered while it waits for the person; kept once they were added; dismissed."
     )
     offered_at: datetime = Field(description="When the assistant offered it.")
-    person: str | None = Field(None, description="The person it became, once kept.")
+    person: Annotated[str | None, RefTo("person", blocks_delete=False)] = Field(
+        None,
+        description="The person it became, once kept; it stays when they are removed, so they aren't offered again.",
+    )
     may_be: Annotated[str | None, RefTo("person", blocks_delete=False)] = Field(
         None,
         description="The id of the person on file it may be, when the name is theirs or close to it: nobody is added, "
@@ -4639,10 +4724,12 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("on_hold.on", "action"),
         ("on_hold.on", "question"),
         ("source", "source"),
+        ("reply_from[]", "fact"),
         ("told{}", "person"),
         ("followed_up{}", "person"),
         ("by_kind.owners_before[]", "person"),
         ("filed_by.person", "person"),
+        ("filed_by.suggested", "project"),
     ],
     "question": [
         ("to", "person"),
@@ -4655,6 +4742,7 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("source", "source"),
         ("sides_allowed.by", "person"),
         ("filed_by.person", "person"),
+        ("filed_by.suggested", "project"),
     ],
     "source": [
         ("projects[]", "project"),
@@ -4686,6 +4774,7 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("said_by", "person"),
         ("about", "person"),
         ("filed_by.person", "person"),
+        ("filed_by.suggested", "project"),
     ],
     "rule": [
         *MORE_EVIDENCE_REFERENCES,
@@ -4715,6 +4804,7 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("question", "question"),
         ("source", "source"),
         ("filed_by.person", "person"),
+        ("filed_by.suggested", "project"),
     ],
     "lesson": [*KNOWLEDGE_REFERENCES, ("signal", "signal")],
     "glossary_entry": [*KNOWLEDGE_REFERENCES, ("project", "project")],

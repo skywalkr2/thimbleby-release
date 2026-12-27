@@ -12,6 +12,7 @@ import { day } from "../lib/dates";
 import { useSize } from "../lib/files";
 import { useListChoice, type ListChoice } from "../lib/list-choice";
 import { useMediaQuery } from "../lib/media";
+import { PANE_QUERY } from "../lib/widths";
 import { usePluginActions } from "../lib/plugin-actions";
 import { onSide, useSideFilter, useSideOf, useSides } from "../lib/sides";
 import { recordView, viewHref } from "../lib/views";
@@ -33,8 +34,6 @@ import { Actions } from "../ui/Actions";
 import { RowList } from "../ui/RowList";
 import { Row, ExpandableRow } from "../ui/Row";
 import { DefinitionList, Definition } from "../ui/DefinitionList";
-/** The width the list needs beside the pane before the pane would overlay it. */
-const FILES_FIT = 420;
 /** The media types shown as text in the preview, and how much of the start of one is shown. */
 const TEXT_TYPES = ["text/plain", "text/markdown", "text/csv"];
 const PREVIEW_CHARS = 2000;
@@ -68,7 +67,7 @@ export function Files() {
     if (was === 0 && everything.length > 0 && (!active || active === document.body) && !document.querySelector("[data-modal-open]")) addButton.current?.focus();
   }, [everything.length]);
   const shown = everything.filter((f) => onSide(sideOf(f.project), side.choice));
-  const beside = useMediaQuery("(min-width: 1024px)");
+  const beside = useMediaQuery(PANE_QUERY);
   const choice = useListChoice({ keys: shown.map((f) => f.id), beside, reset: side.choice });
   const selected = shown.find((f) => f.id === choice.chosen) ?? null;
 
@@ -87,7 +86,6 @@ export function Files() {
       <ListDetail
         title={selected?.name ?? ""}
         onClose={choice.close}
-        fit={FILES_FIT}
         detail={selected ? <FileDetail file={selected} project={placeOf(selected.project)} side={!!selected.project && sides.has(selected.project)} earlier={everything.find((f) => f.id === selected.replaces)?.name} /> : null}
       >
         <ListState query={files} failed={t("files.load_failed")} row={{ lead: false, framed: true }}>

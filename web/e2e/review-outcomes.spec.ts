@@ -7,6 +7,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
+import { PANE_FROM } from "../src/lib/widths";
 
 const base = { untrusted: false, unpriced: 0, actions: [] as string[], questions: [] as string[], outcome: {}, count: 1 };
 const title = { kind: "email", person_name: "Robin Sample", topic: "the autumn catalogue print run" };
@@ -50,7 +51,7 @@ const settled = reviewLine(2, [batchItem("CS-1", 0, PAPER), batchItem("CS-2", 0,
 });
 
 const rowOf = (page: Page) => page.locator('[data-queue-line="review"]');
-const panelOf = (page: Page, width: number) => (width >= 1280 ? page.locator("[data-queue-inspector]") : page.locator("[data-review-sheet]"));
+const panelOf = (page: Page, width: number) => (width >= PANE_FROM ? page.locator("[data-queue-inspector]") : page.locator("[data-review-sheet]"));
 
 /** Serves Today with the queue as `state.lines` now says; every write the review makes is logged and answered as the server does. */
 type State = { lines: unknown[]; asked: number };

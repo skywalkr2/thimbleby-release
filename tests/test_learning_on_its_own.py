@@ -388,3 +388,14 @@ def test_what_waited_before_is_moved_once_with_one_line_and_one_undo(app):
     assert "1" in said and settle(store, cfg) is None, "once"
     assert client.post(f"/api/changesets/{change}/undo", json={}).status_code == 200
     assert (status("glossary_entry", word), status("lesson", power)) == ("proposed", "proposed")
+
+
+def test_what_the_app_settled_by_itself_is_named_by_what_it_did_and_never_as_the_persons_note(app):
+    client, store, cfg = app
+    left_waiting(store, "glossary_entry", text="GOFO: ships orders", term="GOFO", meaning="the shipping service")
+    settle(store, cfg)
+    row = next(r for r in client.get("/api/changes").json() if r["changeset"] and "GOFO" in str(r["changeset"]))
+    assert row["title"]["kind"] == "own" and row["title"]["topic"] == "Settled what I had learned"
+    assert row["note"] is None and row["changeset"]["summary"]
+    ((done,),) = [d["items"] for d in client.get("/api/handled/work").json()["days"]]
+    assert done["title"] == "Settled what I had learned" and done["sentence"] == row["changeset"]["summary"]

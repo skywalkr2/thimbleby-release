@@ -5,6 +5,8 @@ Names and ids come from the fictional workspace's records."""
 
 from __future__ import annotations
 
+import pytest
+
 from engine.applier import Context, Inputs, check
 from engine.names import People
 from engine.ops import CHANGESET
@@ -58,6 +60,20 @@ def test_a_drafted_reply_is_checked_the_same_way(env):
     }
     (hit,) = found(env, reply, "bookkeeping")
     assert "ledger" in hit.message
+
+
+@pytest.mark.parametrize("words", ["according to what is recorded for the book", "a recorded fact gives the date"])
+def test_a_drafted_reply_that_speaks_of_what_is_recorded_is_sent_back(env, words):
+    _, cfg, _ = env
+    reply = {
+        "op": "action.add",
+        "text": "Reply about the proofs",
+        "owners": [pm_of(cfg)],
+        "reply": f"The proofs ship on November 3, {words}.",
+        "evidence": {"quote": "When do they ship?"},
+    }
+    assert found(env, reply, "bookkeeping")
+    assert not found(env, {**reply, "reply": "Hi Ana, the proofs ship on November 3."}, "bookkeeping")
 
 
 def test_the_internal_terms_are_a_setting(env):

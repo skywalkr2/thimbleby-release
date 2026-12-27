@@ -116,3 +116,29 @@ def test_a_weekends_away_row_on_monday_opens_all_of_what_it_speaks_of(tmp_path):
         assert arrived(store, cfg, monday).total < 7, "the usual hours hold only some of them"
     finally:
         store.close()
+
+
+def test_mail_i_sent_never_came_in(mailboxes):
+    """S-2820: a message the person sent is no row and is not counted, and a conversation they wrote in last stands by
+    the newest message from somebody else."""
+    ws, cfg, store = mailboxes
+    data = yaml.safe_load((ws.config_dir / "watch.yaml").read_text(encoding="utf-8"))
+    data["sources"].append({**data["sources"][0], "id": "shop-sent", "label": "Shop sent", "role": "sent"})
+    (ws.config_dir / "watch.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    cfg.files["watch"] = load_config(ws.config_dir, env={}).files["watch"]
+    first, answer, later = NOW - timedelta(hours=3), NOW - timedelta(hours=2), NOW - timedelta(hours=1)
+    came(store, "shop", first, sender="Ana <ana@example.com>", message_id="<q@example.com>")
+    came(
+        store,
+        "shop-sent",
+        answer,
+        sender="me@example.com",
+        message_id="<a@example.com>",
+        references=["<q@example.com>"],
+    )
+    found = arrived(store, cfg, NOW)
+    assert ([r.source for r in found.items], found.total) == (["shop"], 1)
+    assert dict(found.mailboxes) == {"shop": 1}
+    # One that only says it was sent, from somebody else, still came in: reusing an id hides nothing.
+    came(store, "home", later, sender="Osric Pell <osric@example.com>", message_id="<a@example.com>", in_sent=True)
+    assert arrived(store, cfg, NOW).total == 2

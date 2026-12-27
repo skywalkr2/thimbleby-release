@@ -127,7 +127,7 @@ class AnthropicMessagesAdapter:
         seconds = time.monotonic() - started
         usage = answer.usage
         # `input_tokens` is only what wasn't read from or written to the cache; the router counts it as the whole
-        # prompt with the cached part inside it, so the three are added up here.
+        # prompt, and prices the parts read from and written to the cache inside it, so the three are added up here.
         read = _int(usage.get("cache_read_input_tokens"))
         written = _int(usage.get("cache_creation_input_tokens"))
         fresh = _int(usage.get("input_tokens"))
@@ -140,6 +140,7 @@ class AnthropicMessagesAdapter:
             input_tokens=total,
             output_tokens=_int(usage.get("output_tokens")),
             cached_input_tokens=read,
+            cache_write_tokens=written,
             truncated=answer.stop in CUT_OFF_STOPS,
             refused=refused,
             refusal=REFUSAL_TEXT if refused else None,

@@ -31,6 +31,7 @@ stub_answer:
   ops:
   - op: action.add
     text: Reply to Corner Lamp Books about the paperback edition
+    reply_needs: the date the paperback comes out
     owners:
     - Avery Lane
     project: PRJ-1

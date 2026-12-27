@@ -32,7 +32,7 @@ def _subject_of(raw_input: str, headers: dict[str, str]) -> str:
     return _clean_subject(headers.get("subject") or (wrapped.group("title") if wrapped else ""))
 
 
-def _first_words(body: str) -> str:
+def first_words(body: str) -> str:
     """The first words of a message's body: its first line whole when short, else its first words and an ellipsis."""
     for line in body.splitlines():
         words = line.split()
@@ -58,7 +58,7 @@ def title_of(cfg: Any, people: Any, raw_input: str | None) -> str | None:
     if found is None or not found[0].get("from"):
         return None
     headers, body = found
-    subject = _subject_of(raw_input or "", headers) or _first_words(body)
+    subject = _subject_of(raw_input or "", headers) or first_words(body)
     sender = sender_name(headers["from"], people)
     if not subject:
         return None

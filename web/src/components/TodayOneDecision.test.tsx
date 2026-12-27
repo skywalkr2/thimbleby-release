@@ -101,6 +101,7 @@ function show(lines: Line[], extra: Routes = {}) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   forgetLine();
   forgetMoves();

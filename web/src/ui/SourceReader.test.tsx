@@ -30,6 +30,20 @@ test("the reader opens at the quote, read-only, with the input marked as from ou
   expect(document.querySelector("textarea, input")).toBeNull();
 });
 
+test("mail the person sent is titled by who it went to, with no mark, and words they pasted say so (S-2825)", async () => {
+  const sent = { kind: "email_sent", person: null, person_name: "Wren Aldous", sender: null, topic: TITLE } as S["ItemTitle"];
+  fakeApi({ "GET sources/SRC-1": () => source({ words: "own", sent }), "GET sources/SRC-2": () => source({ words: "pasted" }) });
+  renderApp(
+    <>
+      <SourceReader id="SRC-1" />
+      <SourceReader id="SRC-2" />
+    </>,
+  );
+  expect(await screen.findByText(/^Email you sent to Wren Aldous · Venue booking confirmation · /)).toBeInTheDocument();
+  expect(await screen.findByText("Pasted")).toBeInTheDocument();
+  expect(screen.queryByText(/From outside/)).toBeNull();
+});
+
 test.each([
   [410, "forgotten", /person it came from was forgotten/],
   [410, "removed", /its text was removed/],

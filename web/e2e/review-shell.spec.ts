@@ -1,8 +1,9 @@
-// The width-aware shell of one review of 41 items (design 7.7, "The review panel"): from 1280px an open review takes the rail's
+// The width-aware shell of one review of 41 items (design 7.7, "The review panel"): where the window holds both an open review takes the rail's
 // place in a panel wide enough for long titles and full action labels; below that, and on a phone, it is one full-height sheet
 // with one scroll area between a fixed heading and a fixed footer, a Close that is always in reach, and a way back to the row
 // that opened it (Escape, Close and the browser's Back). The queue is served by the test with one review of 41 items whose titles
 // run long, so the checks are of the shell and not of the demo's data; it shares the server of Today's capacity.
+import { PANE_FROM } from "../src/lib/widths";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
@@ -155,10 +156,10 @@ test.describe("The review shell for one review of 41 items", () => {
     });
   }
 
-  for (const width of [390, 1000, 1280, 1440]) {
+  for (const width of [390, 900, 1000, 1280, 1440]) {
     test(`at ${width}px Escape, Close and Back return to the same Today row with its focus`, async ({ page }) => {
       await open(page, width, width === 390 ? 844 : 900);
-      const panel = width >= 1280 ? page.locator("[data-queue-inspector]") : page.locator("[data-review-sheet]");
+      const panel = width >= PANE_FROM ? page.locator("[data-queue-inspector]") : page.locator("[data-review-sheet]");
       await expect(panel).toBeVisible();
       // On open the cursor is in the panel (its heading or first control).
       await expect.poll(() => panel.evaluate((e) => e.contains(document.activeElement)), { message: "focus starts in the review" }).toBe(true);
@@ -411,7 +412,7 @@ test.describe("The narrow sheet keeps the review's workflow: evidence, correctio
 // Build B2 (S-0950, S-0951, S-0952): the panel's own scroll, the range and "Go to item", the full names, evidence in place and the
 // words of the correction with its one receipt.
 const fullOf = (n: number) => (n % 5 === 0 ? `${LONG} (${n + 1})` : n % 7 === 0 ? `Check ${FILE} item ${n + 1}` : `Send the spine options for edition ${n + 1}`);
-const panelOf = (page: Page, width: number) => (width >= 1280 ? page.locator("[data-queue-inspector]") : page.locator("[data-review-sheet]"));
+const panelOf = (page: Page, width: number) => (width >= PANE_FROM ? page.locator("[data-queue-inspector]") : page.locator("[data-review-sheet]"));
 const correct = (scope: Locator, n: number) => scope.getByRole("button", { name: `Correct: ${fullOf(n)}`, exact: true });
 const scroller = (page: Page) => page.locator("[data-queue-inspector] > section > :last-child").first();
 
@@ -663,11 +664,17 @@ test.describe("S-1262: Today after reading two mailboxes", () => {
   ];
   const area = { ...base, key: "area:AREA-1", group: "review", kind: "area", text: "Book buying", subject: "AREA-1", reason: "All six are about buying books.", count: 6, names };
   for (const [width, height] of [[1440, 900], [390, 844]] as const) {
-    test(`at ${width}px each line says its verb once, an area names three items, and no status is a line`, async ({ page }) => {
-      await page.route("**/api/today/queue", (route) => route.fulfill({ json: [found("m1", "pat.writer"), found("m2", "sam.work"), area] }));
-      await page.route("**/api/today/learning", (route) => route.fulfill({ json: { active: true, state: "done", read: 8, of: 8 } }));
+    test(`at ${width}px each line says its verb once, a suggested area keeps its items behind one press, and no status is a line`, async ({ page }) => {
+      let suggested = false;
+      await page.route("**/api/today/queue", (route) => route.fulfill({ json: [found("m1", "pat.writer"), found("m2", "sam.work"), ...(suggested ? [area] : [])] }));
       await page.setViewportSize({ width, height });
       await openScreen(page, "today");
+      // Other work of the workspace may be counted too: the count is the same with the suggestion as without it.
+      await expect(page.locator('[data-queue-line="intake_review"]')).toHaveCount(2);
+      const needs = await page.getByText(/^\d+ things need you$/).first().innerText();
+      suggested = true;
+      await page.route("**/api/today/learning", (route) => route.fulfill({ json: { active: true, state: "done", read: 8, of: 8 } }));
+      await page.reload();
       const intake = page.locator('[data-queue-line="intake_review"]');
       await expect(intake).toHaveCount(2);
       for (const line of await intake.all()) {
@@ -677,9 +684,12 @@ test.describe("S-1262: Today after reading two mailboxes", () => {
         expect(text).not.toMatch(/@|waiting for you|couldn't be/);
       }
       const card = page.locator('[data-queue-line="area"]');
-      await expect(card.locator("[data-area-item]")).toHaveCount(3);
-      expect(await card.innerText()).not.toMatch(/\d{4}-\d{2}-\d{2}/);
-      await card.getByRole("button", { name: "Show the other 3" }).click();
+      await expect(card).toBeVisible();
+      await expect(card.locator("[data-area-item]")).toHaveCount(0);
+      // The suggestion comes after what the person has to do, and isn't counted with it.
+      expect(await page.locator("[data-queue-line]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-queue-line")))).toEqual(["intake_review", "intake_review", "area"]);
+      await expect(page.getByText(needs).first()).toBeVisible();
+      await card.getByRole("button", { name: "Show what it would take" }).click();
       await expect(card.locator("[data-area-item]")).toHaveCount(6);
       expect(await card.innerText()).not.toMatch(/\d{4}-\d{2}-\d{2}/);
       await expect(card.getByRole("button", { name: "Start it" })).toBeVisible();

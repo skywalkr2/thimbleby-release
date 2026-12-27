@@ -51,6 +51,9 @@ function useRecordName(ref: S["RecordRef"] | null | undefined): string {
 export function Ask(props: {
   onClose: () => void;
   initial?: string;
+  /** The question it opens on was already sent for (Enter in the search field): it goes as soon as the line saying who answers and what it
+   * may cost is on screen, once. The server asks first above the person's amount, as for any question. */
+  send?: boolean;
   reveal?: string;
   feedbackTo?: string | null;
   pane?: boolean;
@@ -109,7 +112,7 @@ export function Ask(props: {
         waits = await waitsForStart();
         return made;
       },
-      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting"), undefined, undefined, t("ask.toast.asked_account")),
+      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting"), t("ask.toast.asked_account")),
     );
     setBusy(false);
     if (asked) {
@@ -117,6 +120,14 @@ export function Ask(props: {
       field.current?.focus();
     }
   };
+
+  const toSend = useRef(!!props.send);
+  useEffect(() => {
+    if (!toSend.current || gate.blocked) return;
+    toSend.current = false;
+    void submit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gate.blocked]);
 
   // Picking one of several same-named files asks the same question again with that file, by its id; it is estimated and waits for
   // the person's go like any question.
@@ -131,7 +142,7 @@ export function Ask(props: {
         waits = await waitsForStart();
         return made;
       },
-      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting"), undefined, undefined, t("ask.toast.asked_account")),
+      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting"), t("ask.toast.asked_account")),
     );
     setBusy(false);
   };
@@ -149,7 +160,7 @@ export function Ask(props: {
         waits = await waitsForStart();
         return made;
       },
-      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting"), undefined, undefined, t("ask.toast.asked_account")),
+      () => toast(waits, t("ask.toast.asked"), t("ask.toast.asked_waiting"), t("ask.toast.asked_account")),
     );
     setBusy(false);
     return !!sentReply;

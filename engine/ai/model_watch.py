@@ -34,8 +34,9 @@ from typing import Any
 from engine.ai import native_move, switch_check
 from engine.ai.adapters import make_adapter
 from engine.ai.family import is_newer, newest_of_family, of_family
-from engine.ai.pricing import own_price
+from engine.ai.pricing import Rates, own_price
 from engine.ai.task import ModelInfo, usable_for_chat
+from engine.ai.tier_costs import days_with_work
 from engine.config import Config, load_config
 from engine.legacy_names import private_dir
 from engine.secrets import SecretError, resolve_secret
@@ -53,7 +54,7 @@ ASKS, COSTS_MORE, PRICE_UNKNOWN, CHECK_FAILED, CHECK_COST = (
 REASON_ORDER = (COSTS_MORE, PRICE_UNKNOWN, CHECK_FAILED, CHECK_COST, ASKS)
 
 #: (input, output, cached input or None) dollars per million tokens.
-Quote = tuple[float, float, float | None]
+Quote = tuple[float, float, float | None, float | None]
 
 
 def path_of(store: Any) -> Path:
@@ -91,26 +92,39 @@ def quote_of(cfg: Config, account: str, model_id: str, listing: Mapping[str, Mod
     shorts = [k for k, v in provider.models.items() if v == model_id] + [model_id]
     price = next((p for k in shorts if (p := own_price(cfg, account, k)) is not None), None)
     if price is not None:
-        return price.input_per_million, price.output_per_million, price.cached_input_per_million
+        return (
+            price.input_per_million,
+            price.output_per_million,
+            price.cached_input_per_million,
+            price.cache_write_per_million,
+        )
     info = listing.get(model_id)
     if info is None or info.input_per_million is None or info.output_per_million is None:
         return None
-    return info.input_per_million, info.output_per_million, info.cached_input_per_million
+    return (
+        info.input_per_million,
+        info.output_per_million,
+        info.cached_input_per_million,
+        info.cache_write_per_million,
+    )
 
 
 @dataclass(frozen=True)
 class Use:
-    """What a tier's work on an account used per day over the window: fresh and cached input, and output tokens."""
+    """What a tier's work on an account used on a day there was work: fresh and cached input, input written to the
+    service's cache, and output tokens."""
 
     fresh: float = 0.0
     cached: float = 0.0
     output: float = 0.0
+    written: float = 0.0
 
 
-def use_of(store: Any, account: str, tier: str, now: datetime, days: int) -> Use:
-    """The tier's use on the account per day over the last `days`, from the recorded runs."""
+def use_of(store: Any, account: str, tier: str, now: datetime, days: int, worked: int) -> Use:
+    """The tier's use on the account per day, from the recorded runs of the last `days`: over the `worked` days of them
+    on which there was any work, so a new workspace's use isn't spread over days before it was there."""
     start = now - timedelta(days=days)
-    fresh = cached = output = 0.0
+    fresh = cached = output = written = 0.0
     for stored in store.read().since("run", "started_at", start.date().isoformat()):
         run = stored.data
         if run.get("provider") != account or run.get("tier") != tier or run.get("no_work"):
@@ -119,16 +133,19 @@ def use_of(store: Any, account: str, tier: str, now: datetime, days: int) -> Use
             continue
         used = run.get("input_tokens") or 0
         hit = min(run.get("cached_input_tokens") or 0, used)
-        fresh += used - hit
+        put = min(run.get("cache_write_tokens") or 0, used - hit)
+        fresh += used - hit - put
         cached += hit
+        written += put
         output += run.get("output_tokens") or 0
-    return Use(fresh / days, cached / days, output / days)
+    worked = max(1, worked)
+    return Use(fresh / worked, cached / worked, output / worked, written / worked)
 
 
 def per_day(quote: Quote, use: Use) -> float:
     """What the use costs per day at a price."""
-    cached_price = quote[0] if quote[2] is None else quote[2]
-    return (use.fresh * quote[0] + use.cached * cached_price + use.output * quote[1]) / 1e6
+    read = use.fresh + use.cached + use.written
+    return Rates(*quote).cost(read, use.output, cached=use.cached, cache_write=use.written) or 0.0
 
 
 def change_per_day(now: Quote | None, then: Quote | None, use: Use) -> float | None:
@@ -212,16 +229,18 @@ def look(
         offer: dict[str, Any] = {"current": current, "candidate": None}
         known = prices_seen.get(f"{account}/{current}")
         if now_quote is not None:
-            seen[f"{account}/{current}"] = [now_quote[0], now_quote[1], now_quote[2]]
+            seen[f"{account}/{current}"] = list(now_quote)
         old = before.get(tier_name) or {}
         rise = old.get("price_rise") if old.get("current") == current else None
         if now_quote is not None and isinstance(known, list) and known[0] is not None and known[1] is not None:
-            then: Quote = (known[0], known[1], known[2] if len(known) > 2 else None)
+            then: Quote = (known[0], known[1], *(known[n] if len(known) > n else None for n in (2, 3)))
+            # A price kept before writing had its own rate is set beside one without it, so only a real rise counts.
+            same = now_quote if len(known) > 3 else (*now_quote[:3], None)
             if now_quote[0] > then[0] or now_quote[1] > then[1]:
                 rise = {
                     "was": [then[0], then[1]],
                     "now": [now_quote[0], now_quote[1]],
-                    "usd_per_day": change_per_day(then, now_quote, use),
+                    "usd_per_day": change_per_day(then, same, use),
                 }
         if rise:
             offer["price_rise"] = rise
@@ -379,6 +398,7 @@ def run(
     moved: list[str] = []
     looked: list[str] = []
     clean = True
+    worked = days_with_work(store.read(), cfg, now)
     for account in _accounts(cfg):
         try:
             listing = listing_of(cfg, account, env, factory)
@@ -386,7 +406,7 @@ def run(
                 continue
             looked.append(account)
             uses = {
-                t: use_of(store, account, t, now, cfg.ai.models.use_days)
+                t: use_of(store, account, t, now, cfg.ai.models.use_days, worked)
                 for t, tier in cfg.ai.tiers.items()
                 if tier.use.partition("/")[0] == account
             }

@@ -59,6 +59,7 @@ const inbox: S["InboxView"] = {
   mailboxes: [{ source: "mail", count: 2 }],
   left_out: 3,
   set_aside: 2,
+  quiet: 0,
 };
 
 function routes(extra: Routes = {}): Routes {
@@ -498,6 +499,32 @@ test("the count is of everything that came in, and what the list leaves out is s
   await user.click(within(col).getByRole("button", { name: `${80 - listed()} more` }));
   expect(listed()).toBe(50);
   expect(within(col).getByText("30 older messages aren’t listed here: Shop mail (28) and Home mail (2)")).toBeInTheDocument();
+});
+
+test("automatic mail with nothing for me is one line that opens exactly those messages (S-2751)", async () => {
+  const user = userEvent.setup({ advanceTimers: () => {} });
+  const quiet = ["This week in review", "New in the app"].map((title, i) => message({ snapshot: `SNAP-Q${i}`, title }));
+  const { calls } = open({
+    "GET today/arrived": () => ({ ...inbox, items: [message({ snapshot: "SNAP-1", title: "A letter" })], total: 1, quiet: 2 }),
+    "GET today/arrived?quiet=true": () => ({ ...inbox, items: quiet, total: 2, quiet: 2 }),
+  });
+  const col = await column("Came in");
+  const line = await within(col).findByRole("button", { name: "2 automatic messages with nothing for you" });
+  expect(within(col).getByText("1 message")).toBeInTheDocument();
+  expect(within(col).queryByText("New in the app")).toBeNull();
+  expect(calls.some((c) => c.route.includes("quiet"))).toBe(false);
+  await user.click(line);
+  expect(await within(col).findByText("New in the app")).toBeInTheDocument();
+  expect(col.querySelectorAll("[data-came-in-quiet] [data-came-in]").length).toBe(2);
+  await user.click(line);
+  expect(within(col).queryByText("New in the app")).toBeNull();
+});
+
+test("with only automatic mail the card says so, never that no mail came in (S-2751)", async () => {
+  open({ "GET today/arrived": () => ({ ...inbox, items: [], total: 0, quiet: 1 }) });
+  const col = await column("Came in");
+  expect(await within(col).findByText("Only automatic mail has come in, with nothing for you.")).toBeInTheDocument();
+  expect(within(col).getByRole("button", { name: "1 automatic message with nothing for you" })).toBeInTheDocument();
 });
 
 test("a check now also asks again for what a card narrowed to one side shows", async () => {

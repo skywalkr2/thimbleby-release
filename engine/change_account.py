@@ -7,7 +7,7 @@ it stands when it is shown: the words go as each step is answered."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from engine import change_rows, held_lapse
@@ -35,10 +35,11 @@ def _line(cfg: Any, key: str, outcomes: list[Mapping[str, Any]]) -> str:
     return word(cfg, f"{key}.more" if more else key).format(what=listed, count=more)
 
 
-def account(cfg: Any, changeset: Mapping[str, Any]) -> str:
+def account(cfg: Any, changeset: Mapping[str, Any], said_to: Callable[[str], str] = str) -> str:
     """The change's sentence, then what still waits for the person and what they said no to. A change with no sentence
-    says nothing that could be wrong, and stays empty."""
-    said = " ".join(str(changeset.get("summary") or "").split())
+    says nothing that could be wrong, and stays empty. `said_to` says the assistant's sentence to the person
+    (`engine/to_you.py`)."""
+    said = " ".join(said_to(str(changeset.get("summary") or "")).split())
     if not said:
         return ""
     ops = changeset.get("ops") or []
@@ -47,7 +48,7 @@ def account(cfg: Any, changeset: Mapping[str, Any]) -> str:
     refused = [o for o in steps if o.get("status") == "undone" and o.get("reason") == held_lapse.DECLINED_REASON]
     lines = (_line(cfg, "account.waits", waits), _line(cfg, "account.declined", refused))
     if not any(lines):
-        return str(changeset.get("summary") or "")
+        return said_to(str(changeset.get("summary") or ""))
     said = said if said[-1] in ".!?…" else f"{said}."
     return " ".join(part for part in (said, *lines) if part)
 

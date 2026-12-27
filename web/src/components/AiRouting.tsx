@@ -18,6 +18,7 @@ import {
   rulesOf,
   ruleProblem,
   taskKey,
+  useKindName,
   useRoutingSave,
   useTierName,
   type Fit,
@@ -88,7 +89,6 @@ function Part(props: { view: Routing; accounts: Account[]; kinds: Kind[] }) {
       <h3 id="ai-routing-title">{t("ai_routing.title")}</h3>
       <p className="hint">{t("ai_routing.intro")}</p>
       <RefreshedLines lines={refreshed.data?.lines ?? []} time={refreshed.data?.time ?? ""} />
-      <TierCosts view={view} />
       <Kinds view={view} model={model} />
       {view.tiers.length > 1 && <Escalation view={view} model={model} />}
       <Rules view={view} model={model} />
@@ -99,41 +99,17 @@ function Part(props: { view: Routing; accounts: Account[]; kinds: Kind[] }) {
   );
 }
 
-/** What each kind of model costs a day, from what its calls cost over the last few days: one line for each, never a bare
- * figure, and a call with no known price said apart so the amount is read as the least it cost. */
-function TierCosts(props: { view: Routing }) {
-  const { t, tn } = useWords();
-  const tierName = useTierName();
-  const money = useSmallMoney();
-  return (
-    <div data-tier-costs="">
-      <h4>{t("ai_routing.cost.title")}</h4>
-      <p className="hint">{t("ai_routing.cost.hint")}</p>
-      <ul className="plain-list">
-        {props.view.tiers.map((x) => (
-          <li key={x.name} data-tier-cost={x.name}>
-            {x.cost_per_day_usd == null
-              ? t("ai_routing.cost.none", { work: tierName(x.name), days: x.cost_days })
-              : tn("ai_routing.cost.row", x.runs, { work: tierName(x.name), amount: money(x.cost_per_day_usd), days: x.cost_days })}
-            {x.unpriced_runs > 0 && <> {tn("ai_routing.cost.unpriced", x.unpriced_runs)}</>}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 const SKIP_WHY = ["no_accounts", "no_cases"];
 
 function Kinds(props: { view: Routing; model: (tier: string) => string }) {
-  const { t, has } = useWords();
+  const { t } = useWords();
   const save = useRoutingSave();
   const tierName = useTierName();
+  const label = useKindName();
   const packTiers = useQuery({ queryKey: ["pack-tiers"], queryFn: api.packTiers });
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [chosen, setChosen] = useState<Record<string, string>>({});
   const own = (tier: string) => packTiers.data?.tiers.find((x) => x.id === tier)?.label ?? tierName(tier);
-  const label = (k: WorkKind) => (has(`ai_routing.kind.${k.name}`) ? t(`ai_routing.kind.${k.name}`) : k.label);
 
   const choose = async (k: WorkKind, tier: string) => {
     if (tier === k.tier) return;
@@ -154,50 +130,63 @@ function Kinds(props: { view: Routing; model: (tier: string) => string }) {
     if (!done.ok) setProblems((all) => ({ ...all, [k.name]: done.problem }));
   };
 
-  // The kinds of work come in groups, one for each kind of work they start from (everyday, harder), folded to one line each
-  // with the choices inside; a group opens by itself when something in it was changed or failed. When no kind has a test
-  // yet that is said once above, not under each row.
+  // The kinds of work come in groups, one for each kind of work they start from (everyday, harder), each folded to one line that
+  // says how many of them were changed. Inside, a table: one line a kind. Which of them no test covers is said once above.
   const groups: Array<{ tier: string; kinds: WorkKind[] }> = [];
   for (const k of props.view.kinds) {
     const found = groups.find((g) => g.tier === k.default_tier);
     if (found) found.kinds.push(k);
     else groups.push({ tier: k.default_tier, kinds: [k] });
   }
-  const untested = (k: WorkKind) => k.fits.length > 0 && k.fits.every((f) => f.skills === 0);
-  const allUntested = props.view.kinds.length > 0 && props.view.kinds.every((k) => k.fits.length === 0 || untested(k)) && props.view.kinds.some(untested);
+  const untested = props.view.kinds.filter((k) => k.fits.length > 0 && !tested(k));
+  const none = untested.length > 0 && !props.view.kinds.some(tested);
   return (
     <div className={styles.group} role="group" aria-labelledby="ai-routing-kinds">
       <h4 id="ai-routing-kinds">{t("ai_routing.kinds")}</h4>
-      {allUntested && <p className="hint">{t("ai_routing.fit.none_all")}</p>}
-      {groups.map((g) => (
-        <details
-          key={g.tier}
-          className="more-options"
-          data-kind-group={g.tier}
-          open={g.kinds.some((k) => k.custom || problems[k.name]) || undefined}
-        >
-          <summary>{t("ai_routing.group", { work: tierName(g.tier), n: g.kinds.length })}</summary>
-          {g.kinds.map((k) => (
-            <KindRow
-              key={k.name}
-              kind={k}
-              label={label(k)}
-              tiers={props.view.tiers}
-              model={props.model}
-              value={chosen[k.name] ?? k.tier}
-              own={own}
-              problem={problems[k.name]}
-              onChoose={(tier) => void choose(k, tier)}
-              onReset={() => void reset(k)}
-              skipWhy={SKIP_WHY}
-              quietNone={allUntested}
-            />
-          ))}
-        </details>
-      ))}
+      {untested.length > 0 && <p className="hint">{t(none ? "ai_routing.fit.none_all" : "ai_routing.fit.none_some")}</p>}
+      {groups.map((g) => {
+        const changed = g.kinds.filter((k) => k.custom).length;
+        const measured = g.kinds.some((k) => tested(k) || k.suggested_tier || whyNot(k));
+        return (
+          <details key={g.tier} className="more-options" data-kind-group={g.tier}>
+            <summary>{t(changed ? "ai_routing.group_changed" : "ai_routing.group", { work: tierName(g.tier), n: g.kinds.length, changed })}</summary>
+            <table className={styles.kinds} aria-label={tierName(g.tier)}>
+              <thead>
+                <tr>
+                  <th scope="col">{t("ai_routing.col.work")}</th>
+                  <th scope="col">{t("ai_routing.col.does")}</th>
+                  {measured && <th scope="col">{t("ai_routing.col.measured")}</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {g.kinds.map((k) => (
+                  <KindRow
+                    key={k.name}
+                    kind={k}
+                    label={label(k)}
+                    tiers={props.view.tiers}
+                    model={props.model}
+                    value={chosen[k.name] ?? k.tier}
+                    own={own}
+                    problem={problems[k.name]}
+                    onChoose={(tier) => void choose(k, tier)}
+                    onReset={() => void reset(k)}
+                    measured={measured}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </details>
+        );
+      })}
     </div>
   );
 }
+
+/** Whether any test covers this kind of work, for any of the models. */
+const tested = (k: WorkKind) => k.fits.some((f) => f.skills > 0);
+/** Why no model is suggested, when that is worth saying. */
+const whyNot = (k: WorkKind) => (!k.suggested_tier && k.suggestion_why_not && !SKIP_WHY.includes(k.suggestion_why_not) ? k.suggestion_why_not : null);
 
 function KindRow(props: {
   kind: WorkKind;
@@ -210,32 +199,30 @@ function KindRow(props: {
   problem?: string;
   onChoose: (tier: string) => void;
   onReset: () => void;
-  skipWhy: string[];
-  /** The note that no test covers this work is said once above the rows, so not under each. */
-  quietNone?: boolean;
+  /** Whether the table has the column for what was measured. */
+  measured: boolean;
 }) {
   const { t } = useWords();
   const id = useId();
   const { kind } = props;
   const locked = kind.source === "env" || kind.source === "flag";
   const suggested = kind.suggested_tier;
+  const why = whyNot(kind);
   return (
-    <div className="setting beside" data-kind={kind.name}>
-      <div className="setting-main">
-        <div className="setting-head">
-          <label className="setting-label" htmlFor={id}>
-            {props.label}
-          </label>
-          {kind.custom && !locked && (
-            <span className="setting-changed">
-              <span>{t("settings.changed")}</span>
-              <span aria-hidden="true"> · </span>
-              <button type="button" className="link-button" aria-label={t("ai_routing.reset_named", { kind: props.label })} onClick={props.onReset}>
-                {t("settings.reset")}
-              </button>
-            </span>
-          )}
-        </div>
+    <tr data-kind={kind.name}>
+      <th scope="row">
+        <label htmlFor={id}>{props.label}</label>
+        {kind.custom && !locked && (
+          <span className="setting-changed">
+            <span>{t("settings.changed")}</span>
+            <span aria-hidden="true"> · </span>
+            <button type="button" className="link-button" aria-label={t("ai_routing.reset_named", { kind: props.label })} onClick={props.onReset}>
+              {t("settings.reset")}
+            </button>
+          </span>
+        )}
+      </th>
+      <td>
         <Select id={id} value={props.value} disabled={locked} onChange={(e) => props.onChoose(e.target.value)}>
           {props.tiers.map((x) => (
             <option key={x.name} value={x.name}>
@@ -251,39 +238,43 @@ function KindRow(props: {
             {props.problem}
           </p>
         )}
-      </div>
-      <div className="setting-help">
-        <Measured kind={kind} label={props.label} model={props.model} quietNone={props.quietNone} />
-        {suggested && suggested !== kind.tier && (
-          <p className={styles.suggest} data-suggestion="">
-            <span>{t("ai_routing.suggest", { model: props.model(suggested) })}</span>
-            <Button
-              size="sm"
-              disabled={locked}
-              aria-label={t("ai_routing.suggest_use_named", { model: props.model(suggested), kind: props.label })}
-              onClick={() => props.onChoose(suggested)}
-            >
-              {t("ai_routing.suggest_use")}
-            </Button>
-          </p>
-        )}
-        {suggested && suggested === kind.tier && <p className="hint">{t("ai_routing.suggest.same")}</p>}
-        {!suggested && kind.suggestion_why_not && !props.skipWhy.includes(kind.suggestion_why_not) && (
-          <p className="hint">{t(`ai_routing.suggest.why.${kind.suggestion_why_not}`)}</p>
-        )}
-      </div>
-    </div>
+      </td>
+      {props.measured && (
+        <td>
+          {(tested(kind) || why || (suggested && suggested === kind.tier)) && (
+            <details className={`more-options ${styles.measured}`}>
+              <summary aria-label={t("ai_routing.fit.what", { kind: props.label })}>{t("ai_routing.fit.show")}</summary>
+              <Measured kind={kind} label={props.label} model={props.model} />
+              {suggested && suggested === kind.tier && <p className="hint">{t("ai_routing.suggest.same")}</p>}
+              {why && <p className="hint">{t(`ai_routing.suggest.why.${why}`)}</p>}
+            </details>
+          )}
+          {suggested && suggested !== kind.tier && (
+            <p className={styles.suggest} data-suggestion="">
+              <span>{t("ai_routing.suggest", { model: props.model(suggested) })}</span>
+              <Button
+                size="sm"
+                disabled={locked}
+                aria-label={t("ai_routing.suggest_use_named", { model: props.model(suggested), kind: props.label })}
+                onClick={() => props.onChoose(suggested)}
+              >
+                {t("ai_routing.suggest_use")}
+              </Button>
+            </p>
+          )}
+        </td>
+      )}
+    </tr>
   );
 }
 
 /** What was measured for a kind of work, for the model each tier uses: counts with their denominators, never a bare
  * percentage, and an out-of-date or missing result said as such. */
-function Measured(props: { kind: WorkKind; label: string; model: (tier: string) => string; quietNone?: boolean }) {
+function Measured(props: { kind: WorkKind; label: string; model: (tier: string) => string }) {
   const { t } = useWords();
   const small = useSmallMoney();
   const fits = props.kind.fits;
-  if (!fits.length) return null;
-  if (fits.every((f) => f.skills === 0)) return props.quietNone ? null : <p className="hint">{t("ai_routing.fit.none")}</p>;
+  if (!tested(props.kind)) return null;
   const result = (f: Fit) => {
     const cost = f.cost_per_pass_usd == null || f.passes === 0 ? "" : t("ai_routing.fit.cost", { amount: small(f.cost_per_pass_usd) });
     const counts = { passes: f.passes, runs: f.runs, measured: f.measured, skills: f.skills };

@@ -38,30 +38,14 @@ const kind = (name: string, label: string, over: Partial<S["AiWorkKindView"]> = 
   ...over,
 });
 
-test("each kind of model shows what it costs a day, and a tier with no calls says so", async () => {
-  server(
-    start({
-      tiers: [
-        { name: "routine", account: "main", escalate_to: "deep", escalate_source: "file", runs: 12, unpriced_runs: 2, cost_days: 7, cost_per_day_usd: 0.14 },
-        { name: "deep", account: "big", escalate_to: null, escalate_source: "default", runs: 0, unpriced_runs: 0, cost_days: 7, cost_per_day_usd: null },
-      ],
-    }),
-  );
-  renderApp(<AiRouting />);
-  const found = within(await screen.findByRole("heading", { name: "What each kind of model costs a day" }).then((h) => h.parentElement as HTMLElement));
-  expect(found.getByText(/about \$0\.14 a day over the last 7 days, from 12 calls\./)).toBeInTheDocument();
-  expect(found.getByText(/2 calls had no known price, so this is the least it cost\./)).toBeInTheDocument();
-  expect(found.getByText(/no calls in the last 7 days\./)).toBeInTheDocument();
-  expect(document.body.textContent).not.toMatch(/\d\s?%|NaN|undefined/);
-});
-
 function start(over: Partial<View> = {}): View {
   return {
     kinds: [kind("notes", "Notes"), kind("sort-mail", "Sort mail", { fits: [fit("routine", { skills: 0, measured: 0, runs: 0, passes: 0, cost_per_pass_usd: null, status: "not_measured" }), fit("deep", { skills: 0, measured: 0, runs: 0, passes: 0, cost_per_pass_usd: null, status: "not_measured" })] }), kind("ex/draft-chapter", "Draft chapter", { fits: [fit("routine", { measured: 0, runs: 0, passes: 0, status: "not_measured", cost_per_pass_usd: null }), fit("deep", { status: "stale" })] })],
     tiers: [
-      { name: "routine", account: "main", escalate_to: "deep", escalate_source: "file", runs: 12, unpriced_runs: 0, cost_days: 7, cost_per_day_usd: 0.14 },
-      { name: "deep", account: "big", escalate_to: null, escalate_source: "default", runs: 0, unpriced_runs: 0, cost_days: 7, cost_per_day_usd: null },
+      { name: "routine", account: "main", escalate_to: "deep", escalate_source: "file" },
+      { name: "deep", account: "big", escalate_to: null, escalate_source: "default" },
     ],
+    costs: { window_days: 7, days: 0, tiers: [] },
     rules: [{ task: "notes", input_chars_over: null, quoted_messages_over: 3, data_level: null, tier: "deep" }],
     rules_source: "file",
     rule_suggestions: [],
@@ -190,7 +174,9 @@ test("what was measured is said with counts, a cost for each pass, and out of da
   const notes = within(rowOf("notes"));
   expect(notes.getByText("Everyday work · Main account: passes 18 of 20 · about $0.02 for each pass")).toBeInTheDocument();
   expect(notes.getByText("Harder work · Strong account: passes 20 of 20 · about $0.10 for each pass")).toBeInTheDocument();
-  expect(within(rowOf("sort-mail")).getByText("No tests cover this kind of work yet, so nothing is measured for it.")).toBeInTheDocument();
+  // That no test covers a kind of work is said once above the table, never under its row.
+  expect(rowOf("sort-mail").textContent).not.toMatch(/[Nn]o test/);
+  expect(screen.getAllByText("Where nothing was measured, no test covers that kind of work yet.")).toHaveLength(1);
   const chapter = within(rowOf("ex/draft-chapter"));
   expect(chapter.getByText("Everyday work · Main account: not measured yet")).toBeInTheDocument();
   expect(chapter.getByText(/Harder work · Strong account: out of date, passed 18 of 20 when last measured, so it doesn't count/)).toBeInTheDocument();
@@ -430,4 +416,16 @@ test("the kinds of work come in folded groups, and when no test covers any of th
   expect(groups.length).toBeGreaterThan(0);
   expect(groups.every((g) => !g.open)).toBe(true);
   expect(groups[0].querySelector("summary")?.textContent).toMatch(/\d kinds of work$/);
+});
+
+test("the kinds of work open closed, also when one was changed, and read as a table with one line a kind", async () => {
+  server(start({ kinds: [kind("notes", "Notes", { custom: true, tier: "deep", source: "file" }), kind("sort-mail", "Sort mail"), kind("ask", "Ask")] }));
+  renderApp(<AiRouting />);
+  await screen.findByLabelText(NOTES);
+  const group = document.querySelector<HTMLDetailsElement>("details[data-kind-group]")!;
+  expect(group.open).toBe(false);
+  expect(group.querySelector("summary")).toHaveTextContent("Everyday work: 3 kinds of work, 1 changed");
+  const table = group.querySelector("table")!;
+  expect([...table.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual(["Kind of work", "Who does it", "What was measured"]);
+  expect([...table.querySelectorAll("tbody tr")].map((tr) => tr.children.length)).toEqual([3, 3, 3]);
 });

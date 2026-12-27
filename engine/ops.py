@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import types
+from dataclasses import dataclass
 from datetime import date
 from datetime import date as date_type
 from typing import Annotated, Any, Literal, Union, get_args, get_origin
@@ -29,7 +30,17 @@ from pydantic.json_schema import SkipJsonSchema
 
 from engine.dates import DayOrMonthDay, is_month_day_maybe_timed, parse_month_day
 from engine.id_words import KNOWLEDGE_KINDS, named, named_one_of, named_text_of
-from engine.records import ActTemplate, EntryRepeat, FiledBy, RefTo, Routine, Scope, canonical_time, entry_problem
+from engine.records import (
+    ActTemplate,
+    EntryRepeat,
+    FiledBy,
+    MailReach,
+    RefTo,
+    Routine,
+    Scope,
+    canonical_time,
+    entry_problem,
+)
 
 Tier = Literal["data", "outbound", "system"]
 
@@ -79,6 +90,22 @@ class EvidenceIn(BaseModel):
             if len(texts) == 1:
                 return {"quote": texts[0]}
         return value
+
+
+@dataclass(frozen=True)
+class Written:
+    """Marks an op's field as holding words written to be used: a draft the person reads, changes, copies or sends."""
+
+
+#: What the fields that hold a draft are marked with; an op that fills one has made something the person can open.
+WRITTEN = Written()
+
+
+def written_fields(model: type[BaseModel]) -> tuple[str, ...]:
+    """The names of an op's fields that hold words written to be used."""
+    return tuple(
+        name for name, field in model.model_fields.items() if any(isinstance(m, Written) for m in field.metadata)
+    )
 
 
 class LinkIn(BaseModel):
@@ -471,8 +498,8 @@ class RecordSetOp(OpModel):
     YYYY-MM-DDTHH:MM only when the words give a time; a vague time is left unset); person role, org, why_they_matter,
     side (personal, business or both) and relation (how they relate to the person, such as "my sister"). The new value
     must be valid for the field. Evidence is required for due, status, owners, target, owner, effort_minutes, remind_at
-    and needed_by, and, when the input is someone else's (a mail, a page), for text, notes, role and why_they_matter
-    too."""
+    and needed_by, for a project's summary and phase, and, when the input is someone else's (a mail, a page), for text,
+    notes, role and why_they_matter too."""
 
     op: Literal["record.set"]
     kind: Literal["project", "action", "question", "person", "fact"] = Field(
@@ -561,11 +588,29 @@ class ActionAddOp(OpModel):
     )
     project: str | None = Field(None, description="Project id, if the action belongs to one.")
     filed_by: FiledByField = None
-    reply: str | None = Field(
+    reply: Annotated[str | None, WRITTEN] = Field(
         None,
         description="For an action that is a reply the person owes: the drafted reply, ready to copy, only when a "
-        "recorded fact holds the answer, naming the fact it comes from. Left out when nothing recorded holds the "
-        "answer. It stays marked as a draft until the person approves it.",
+        "recorded fact holds the answer. Plain words to the one who asked, as the person would write them, with a "
+        "greeting by name when it is known; never a mention of facts, records or the app. Left out when nothing "
+        "recorded holds the answer. It stays marked as a draft until the person approves it.",
+    )
+    reply_from: list[str] = Field(
+        default_factory=list,
+        description="The ids of the facts the answer in `reply` comes from. The person alone sees them, beside the "
+        "draft.",
+    )
+    reply_needs: str | None = Field(
+        None,
+        max_length=160,
+        description="For a reply the person owes whose answer nothing recorded holds: what they will have to add, in a "
+        "few words that finish \"You'll need to add ...\" ('the date the proofs ship'). It never goes in `text`.",
+    )
+    asked: bool = Field(
+        False,
+        description="True only when the user, in a message they sent, asks its reader for this. `owners` is then the "
+        "one reader who was asked, as the To line gives them, and the action counts as asked on the day the message "
+        "was sent, so it waits for their answer. Refused for any other input and for words the message only quotes.",
     )
     reply_owed: bool = Field(
         False,
@@ -595,7 +640,7 @@ class ActionReplyOp(OpModel):
 
     op: Literal["action.reply"] = "action.reply"
     id: str = Field(description="The id of the action.")
-    text: str | None = Field(
+    text: Annotated[str | None, WRITTEN] = Field(
         None, min_length=1, description="The person's own wording of the reply; left out, the draft is approved."
     )
 
@@ -938,7 +983,7 @@ class QuestionAddOp(OpModel):
         "", description="The person, by name or id. Leave it out only for a decision or a `term`, which go to the user."
     )
     title: str = Field("", description="The question in one line. Leave it out when `term` is set: the app writes it.")
-    text: str = Field("", description="The detail the reader needs to answer.")
+    text: Annotated[str, WRITTEN] = Field("", description="The detail the reader needs to answer.")
     links: list[LinkIn] = Field(default_factory=list, description="Pages the reader can open to see what it is about.")
     project: str | None = Field(None, description="Project id, if the question is about one.")
     filed_by: FiledByField = None
@@ -1466,7 +1511,7 @@ class PersonOfferIn(BaseModel):
     name: str = Field(
         min_length=1,
         max_length=80,
-        description="The name to add them under: as the list shows it, or made plain from it when the list gives none.",
+        description="The name to add them under, as the list shows it: a person's own, never a business's.",
     )
     why: str = Field(
         min_length=1,
@@ -1795,7 +1840,7 @@ class TextEditOp(OpModel):
     op: Literal["text.edit"] = "text.edit"
     record: RecordRef = Field(description="The record whose field it is.")
     field: str = Field(description="The long text field.")
-    text: str = Field(description="The whole new text.")
+    text: Annotated[str, WRITTEN] = Field(description="The whole new text.")
     occurrence: str | None = Field(
         None,
         description="For a text of a calendar entry that repeats: which date of it the text is for, as when its rule "
@@ -1818,7 +1863,7 @@ class TextProposeOp(OpModel):
     op: Literal["text.propose"] = "text.propose"
     record: RecordRef = Field(description="The record whose field it is.")
     field: str = Field(description="The long text field.")
-    text: str = Field(description="The whole proposed text.")
+    text: Annotated[str, WRITTEN] = Field(description="The whole proposed text.")
     base: int | None = Field(None, description="The number of the version it was made from.")
     note: str | None = Field(None, description="Where it came from, for the review.")
     unmapped: list[str] = Field(
@@ -1884,7 +1929,7 @@ class TextDraftOp(OpModel):
     op: Literal["text.draft"] = "text.draft"
     record: RecordRef = Field(description="The record whose field it is.")
     field: str = Field(description="The long text field.")
-    text: str = Field(description="The whole drafted text.")
+    text: Annotated[str, WRITTEN] = Field(description="The whole drafted text.")
     base: int | None = Field(None, description="The number of the version it was made from.")
     run: str | None = Field(None, description="The AI run that wrote it.")
     paragraph_map: list[dict[str, Any]] = Field(
@@ -2240,7 +2285,9 @@ class ReportDraftOp(OpModel):
 
     op: Literal["report.draft"]
     title: str = Field(min_length=1, max_length=120, description="One line naming what is missing.")
-    text: str = Field(min_length=1, max_length=4000, description="The report, written for the maintainers.")
+    text: Annotated[str, WRITTEN] = Field(
+        min_length=1, max_length=4000, description="The report, written for the maintainers."
+    )
 
     def describe(self) -> str | None:
         return "Draft a report: " + " ".join(self.title.split())
@@ -2250,6 +2297,10 @@ def _named_changes(op: OpModel) -> dict[str, Any]:
     """What an update op changes: each field it gives a value, as plain data. A field left null stays as it is."""
     data = op.model_dump(mode="json", exclude={"op", "group", "id"}, exclude_none=True, by_alias=True)
     return dict(sorted(data.items()))
+
+
+#: Marks a field the app fills in itself, which the op reference leaves out.
+_APP_WRITES: dict[str, Any] = {"app_writes": True}
 
 
 class LessonAddOp(OpModel):
@@ -2266,8 +2317,22 @@ class LessonAddOp(OpModel):
         description="The kind of work the corrected item stands for, in a few words, when a later item of that kind "
         "may be meant too; leave it out when only the item itself is meant.",
     )
+    for_every: str | None = Field(
+        None,
+        description="Only when learning from a correction of a message, and most often left out: the lesson is then "
+        "for that sender and that conversation. When it holds whoever sends such a message: "
+        '"words" when the user\'s own '
+        "note says so (quote those words in evidence), or the id of an earlier lesson, from another sender's message, "
+        "that says the same.",
+    )
     applies_to: Scope = Field(default_factory=Scope, description="What it applies to.")
     evidence: EvidenceIn | None = Field(None, description="The exact words from the input it rests on, if any.")
+    #: Whose mail it is for, and the project that message is about. The app writes both from the message that was
+    #: corrected, never the answer.
+    mail: SkipJsonSchema[MailReach | None] = Field(None, json_schema_extra=_APP_WRITES)
+    placed: SkipJsonSchema[list[str]] = Field(default_factory=list, json_schema_extra=_APP_WRITES)
+    #: The wording the person said was wrong, when this is what they typed in its place.
+    instead_of: SkipJsonSchema[str | None] = Field(None, json_schema_extra=_APP_WRITES)
 
     def describe(self) -> str | None:
         return "Lesson: " + " ".join(self.text.split())[:150]
@@ -2620,7 +2685,7 @@ class ActDraftOp(OpModel):
     op: Literal["act.draft"] = "act.draft"
     channel: str = Field(min_length=1, description="The channel that will carry it out.")
     target: ActTargetIn = Field(description="Where it goes and what it does.")
-    parts: dict[str, str] = Field(
+    parts: Annotated[dict[str, str], WRITTEN] = Field(
         default_factory=dict, description="The content in named parts, exactly as it will go; a mailbox act has none."
     )
     template: ActTemplate | None = Field(None, description="The template the content was rendered from, if any.")
@@ -2674,7 +2739,9 @@ class ActEditOp(OpModel):
     op: Literal["act.edit"] = "act.edit"
     id: str = Field(description="The id of the act.")
     read_version: int = Field(ge=1, description="The version of the act the person was looking at.")
-    parts: dict[str, str] | None = Field(None, description="The content, replacing the parts now there.")
+    parts: Annotated[dict[str, str] | None, WRITTEN] = Field(
+        None, description="The content, replacing the parts now there."
+    )
     recipients: list[ActRecipientIn] | None = Field(None, description="Who it goes to, replacing the list now there.")
     account: str | None = Field(None, description="The account that carries it, replacing the one now named.")
 
@@ -3772,7 +3839,7 @@ def reference_for(
         model = (registry or OP_MODELS)[name]
         fields = []
         for key, info in model.model_fields.items():
-            if key in ("op", "group"):
+            if key in ("op", "group") or info.json_schema_extra == _APP_WRITES:
                 continue
             fields.append(_field_line(info.alias or key, info))
         doc = (model.__doc__ or "").strip()

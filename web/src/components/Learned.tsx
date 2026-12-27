@@ -3,16 +3,19 @@
 // pick from that changes it at once. "That's wrong" takes it out everywhere, with Undo. While the assistant is still
 // learning the line says so.
 import { useQuery } from "@tanstack/react-query";
-import { useId, useMemo } from "react";
+import { useId, useMemo, useState } from "react";
 import { api, type S } from "../lib/api";
+import { useAfterWrong } from "../lib/after-wrong";
 import { useKnowledgeActs } from "../lib/knowledge-acts";
-import { reachWords } from "../lib/knowledge";
+import { mailWords, reachWords } from "../lib/knowledge";
+import { fromSomebodyElse } from "../lib/outside-mark";
 import { reachChoices, sideChoices, useReachNames, useReachWords, type ReachChoice } from "../lib/reach";
 import { useReadable } from "../lib/readable";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import styles from "./Learned.module.css";
 import { Select } from "../ui/Select";
+import { RightInstead } from "./RightInstead";
 
 type Entry = S["KnowledgeView"];
 
@@ -43,7 +46,9 @@ function Reach(props: { entry: Entry }) {
     () => (entry.reach_side ? sideChoices(entry.applies_to, entry.reach_side_name ?? "") : reachChoices(entry.applies_to)),
     [entry.applies_to, entry.reach_side, entry.reach_side_name],
   );
-  const said = entry.reach_side ? words(choices[0]) : reachWords(entry.applies_to, reach.names, wording);
+  // Whose mail it is for stands with every reach: picking where it applies doesn't change it.
+  const mail = mailWords(entry, wording);
+  const said = entry.reach_side ? [mail, words(choices[0])].filter(Boolean).join(" \u00b7 ") : reachWords(entry.applies_to, reach.names, wording, entry);
   const change = (chosen: ReachChoice["id"]) => {
     const picked = choices.find((c) => c.id === chosen);
     if (picked && chosen !== "current") void acts.narrow(entry, picked.scope, chosen === "every-side");
@@ -54,7 +59,7 @@ function Reach(props: { entry: Entry }) {
       <Select id={id} value="current" aria-describedby={saidId} onChange={(e) => change(e.target.value as ReachChoice["id"])}>
         {choices.map((c) => (
           <option key={c.id} value={c.id}>
-            {words(c)}
+            {mail && c.id === "current" ? said : [mail, words(c)].filter(Boolean).join(" \u00b7 ")}
           </option>
         ))}
       </Select>
@@ -76,7 +81,7 @@ function Evidence(props: { entry: Entry }) {
   return (
     <p className={styles.evidence}>
       {t(own ? "learned.evidence.own" : "learned.evidence")} <q>{quote}</q>
-      {!own && entry.trust === "untrusted" && (
+      {!own && fromSomebodyElse(entry) && (
         <>
           {" "}
           <span className="tag">{t("learned.from_outside")}</span>
@@ -87,11 +92,10 @@ function Evidence(props: { entry: Entry }) {
 }
 
 /** What was learned, in use from now on. */
-function InUseLine(props: { entry: Entry }) {
+function InUseLine(props: { entry: Entry; onWrong: () => void }) {
   const { t } = useWords();
   const { entry } = props;
   const readable = useReadable();
-  const acts = useKnowledgeActs();
   return (
     <div className={styles.line} data-learned={entry.id}>
       <p className={styles.said}>
@@ -100,7 +104,7 @@ function InUseLine(props: { entry: Entry }) {
       <Evidence entry={entry} />
       <div className={styles.acts}>
         <Reach entry={entry} />
-        <Button size="sm" aria-label={t("knowledge.wrong_named", { text: readable(entry.text) })} onClick={() => void acts.wrong(entry)}>
+        <Button size="sm" aria-label={t("knowledge.wrong_named", { text: readable(entry.text) })} onClick={props.onWrong}>
           {t("knowledge.wrong")}
         </Button>
       </div>
@@ -128,6 +132,23 @@ function LearningLine(props: { line: S["LearnedLine"] }) {
   );
 }
 
+/** What was learned, or in its place the box that asks what is right instead of it. */
+function LearnedPlace(props: { line: S["LearnedLine"]; after: ReturnType<typeof useAfterWrong<Entry>>; readable: (text: string) => string; onWrong: () => void }) {
+  const { after } = props;
+  const entry = props.line.entry!;
+  const place = after.places.find((p) => p.item.id === entry.id);
+  if (place && place.shows !== "item") return <RightInstead entry={entry} text={props.readable(entry.text)} said={place.said} onSaid={(said) => after.said(entry, said)} />;
+  return (
+    <InUseLine
+      entry={entry}
+      onWrong={() => {
+        props.onWrong();
+        void after.wrong(entry);
+      }}
+    />
+  );
+}
+
 /** What was learned from the corrections on a card: those about its changes (a send-back, a routed answer, a change
  * asked for) and those about its records. Nothing is drawn while there is nothing to show. */
 export function LearnedLines(props: { changesets?: Array<string | null | undefined>; records?: string[] }) {
@@ -135,7 +156,15 @@ export function LearnedLines(props: { changesets?: Array<string | null | undefin
   const learned = useLearned();
   const changesets = (props.changesets ?? []).filter((c): c is string => !!c);
   const records = props.records ?? [];
-  const found = (learned.data?.lines ?? []).filter(
+  const readable = useReadable();
+  const entries = useMemo(() => (learned.data?.lines ?? []).flatMap((line) => (line.state === "learned" && line.entry ? [line.entry] : [])), [learned.data]);
+  const after = useAfterWrong(entries);
+  // The line something was taken out of leaves the list; it stays here for what the person says instead.
+  const [asked, setAsked] = useState<S["LearnedLine"][]>([]);
+  const lines = learned.data?.lines ?? [];
+  const open = after.places.filter((p) => p.shows !== "item");
+  const held = asked.filter((line) => open.some((p) => p.item.id === line.entry?.id) && !lines.some((l) => l.signal === line.signal));
+  const found = [...lines, ...held].filter(
     (line) => (line.changeset && changesets.includes(line.changeset)) || records.some((r) => (line.refs ?? []).includes(r)),
   );
   if (!found.length) return null;
@@ -148,7 +177,7 @@ export function LearnedLines(props: { changesets?: Array<string | null | undefin
           ) : line.state === "nothing" ? (
             <NothingLine />
           ) : line.entry ? (
-            <InUseLine entry={line.entry} />
+            <LearnedPlace key={line.entry.id} line={line} after={after} readable={readable} onWrong={() => setAsked((now) => [...now.filter((l) => l.signal !== line.signal), line])} />
           ) : null}
         </li>
       ))}

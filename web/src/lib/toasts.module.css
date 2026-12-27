@@ -12,19 +12,22 @@
 :global(body:has([data-modal-open])) .region { bottom: auto; top: var(--space-4); }
 .stack { display: grid; gap: var(--space-2); }
 .toast {
-  pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3);
+  pointer-events: auto; display: flex; align-items: flex-start; gap: var(--space-3);
   background: var(--text); color: var(--canvas); border-radius: var(--radius-lg); box-shadow: var(--elev-3);
   padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); font-size: var(--text-sm); line-height: var(--lh-sm);
 }
-.icon { display: inline-grid; place-items: center; flex: none; }
-/* The words keep a readable width: with several buttons the buttons wrap under them rather than squeeze them, but the one close button always stays on the words' row. */
-.message { flex: 1 1 8rem; min-width: 0; overflow-wrap: anywhere; }
+.icon { display: inline-grid; place-items: center; flex: none; min-height: var(--btn-h-sm); }
+/* The words are never squeezed: a button stands beside them only when both fit on one line in full, else on a line of its own under
+   them, which leaves the words the whole width between the icon and the close button. */
+.body { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; align-content: center; column-gap: var(--space-3); min-height: var(--btn-h-sm); }
+.message { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.actions { flex: none; max-width: 100%; display: flex; flex-wrap: wrap; column-gap: var(--space-2); margin-inline-start: calc(-1 * var(--space-2)); }
 .action {
   min-height: var(--btn-h-sm); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-btn); background: transparent; color: inherit; cursor: pointer;
   font-family: var(--font-ui); font-size: var(--text-sm); font-weight: var(--weight-semibold); text-decoration: underline; text-underline-offset: 3px;
 }
 .dismiss {
-  display: grid; place-items: center; width: var(--btn-h-sm); height: var(--btn-h-sm); border: 0; border-radius: var(--radius-full);
+  flex: none; display: grid; place-items: center; width: var(--btn-h-sm); height: var(--btn-h-sm); border: 0; border-radius: var(--radius-full);
   background: transparent; color: inherit; cursor: pointer;
 }
 .action:hover, .dismiss:hover { background: var(--text-muted); }

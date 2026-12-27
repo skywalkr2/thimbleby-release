@@ -20,7 +20,9 @@ What to write:
 - Name the area at the level of the whole interest, never one variant of it: a place, a shop, a season, a version or a
   stage is not part of the name ("House search", not "Chester County house search"; "Gardening", not "Spring bulbs").
   Name the area by its subject, in two or three plain words. Never name it for a shop, a service, a sender or a person,
-  and never the same as, or a narrower kind of, an area or project the user has kept or one already offered and waiting. Say in one sentence why the items belong together.
+  and never the same as, or a narrower kind of, an area or project the user has kept or one already offered and waiting. Say in one
+  sentence why the items belong together, said to the user: "you" and "your" ("You joined a book club and ordered
+  three novels"), never their name, "the user", "he" or "she", and with no day written as year-month-day.
 - An item about a narrower kind of an area already kept or offered (mystery novels, when "Book collecting" exists) belongs
   inside that area: it is left out, and no new area is offered for it. Offer an area only when its subject overlaps none.
 - An area the user turned down for good is an interest they do not want suggested, at any level: offer no area for it,

@@ -1139,6 +1139,58 @@ def test_the_meeting_prep_view_carries_what_is_known(client):
     assert (body["known"]["agenda"], body["known"]["availability"]) == ("unknown", "known")
 
 
+# ---- a detail read in a mail --------------------------------------------------------------------------------------
+
+
+def a_detail(store, clock, text, **more) -> str:
+    """A detail the assistant recorded from an outside mail an hour before the brief."""
+    clock.now = NOW - timedelta(hours=1)
+    made = make(
+        store, "fact", _RULE, text=text, trust="untrusted", evidence={"source": "note", "quote": text.lower()}, **more
+    )
+    clock.now = NOW
+    return made
+
+
+def changed_lines(found) -> list[brief.Line]:
+    return next((s.lines for s in found.sections if s.key == "changed"), [])
+
+
+def test_a_detail_from_an_outside_mail_is_told_only_when_it_touches_something_open_of_the_persons(env_b):
+    ws, cfg, store, clock = env_b
+    read_all(store)
+    a_detail(store, clock, "Profiles like yours list a figure of 40")
+    assert changed_lines(built(env_b)) == [], "a figure on a profile touches nothing of theirs"
+    with store.transaction() as tx:
+        plan = tx.create("project", {"name": "The garden shed"}, _TEST).id
+    shed = a_detail(store, clock, "The timber comes in 3 metre lengths", project=plan)
+    assert changed_lines(built(env_b)) == [], "a project with nothing of theirs open in it"
+    make(store, "action", text="Order the timber", owners=[{"person": me(cfg)}], status="open", project=plan)
+    assert [x.link for x in changed_lines(built(env_b))] == [("fact", shed)]
+
+
+def test_a_detail_never_comes_before_a_changed_date_and_leaves_the_day_to_its_next_meeting(env_b):
+    ws, cfg, store, clock = env_b
+    read_all(store)
+    lesson = a_meeting(store, "Piano lesson", at(0, "09:05"), at(0, "10:00"))
+    detail = a_detail(store, clock, "The lesson room is on the second floor", event=lesson)
+    found = built(env_b)
+    assert [x.link for x in changed_lines(found)] == [("fact", detail)]
+    assert (found.next_meeting.text, found.next_meeting.at, found.next_meeting.statement) == (
+        "Piano lesson",
+        "09:05",
+        "confirmed",
+    )
+    # A date that moved earlier than the detail came in still comes first, and then nothing else has to open the day.
+    moved = an_invitation(store, clock, NOW - timedelta(days=3), "Print call", at(1, "10:30"), at(1, "11:30"))
+    clock.now = NOW - timedelta(hours=3)
+    update(store, "event", moved, _RULE, start=at(1, "14:00"), end=at(1, "15:00"))
+    clock.now = NOW
+    found = built(env_b)
+    assert [x.kind for x in changed_lines(found)] == ["invitation", "fact"]
+    assert found.next_meeting is None
+
+
 # ---- the approved quiet and busy days -----------------------------------------------------------------------------
 
 

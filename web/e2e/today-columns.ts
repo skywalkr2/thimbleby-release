@@ -1,5 +1,6 @@
 // What the checks of Today's columns share (design 7.7), so Chromium and WebKit, the engine of the Mac app's window, are held to the
 // same: a quiet evening served by the test (one line in the list, four messages in, one delivery), and where each part stands.
+import { PANE_FROM } from "../src/lib/widths";
 import { type Page, type Route } from "@playwright/test";
 import { serverDay } from "./test";
 
@@ -55,7 +56,7 @@ export const places = (page: Page): Promise<Places> =>
     };
   });
 
-/** What is wrong with the columns at the window's width: beside each other from 1280px, one under the other below it. */
+/** What is wrong with the columns at the window's width: beside each other from the width that holds both, one under the other below it. */
 export function wrongColumns(p: Places): string[] {
   const wrong: string[] = [];
   const say = (bad: boolean, what: string) => void (bad && wrong.push(`${p.width}px: ${what}`));
@@ -64,7 +65,7 @@ export function wrongColumns(p: Places): string[] {
   say(p.schedule.top < p.list.bottom, "the schedule is under the list");
   say(p.week.top < p.brief.bottom, "This week is under the wrap-up");
   say(p.setup.top < p.week.bottom, "setup is under This week");
-  if (p.width >= 1280) {
+  if (p.width >= PANE_FROM) {
     say(p.schedule.top !== p.cameIn.top || p.cameIn.left < p.schedule.right, "the schedule and Came in stand side by side");
     say(p.schedule.left !== p.list.left || p.cameIn.right !== p.list.right, "the two are as wide as the list together");
     say(p.brief.left < p.list.right || p.brief.top !== p.list.top, "the wrap-up is first in the right column");

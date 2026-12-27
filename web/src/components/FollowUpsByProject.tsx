@@ -134,8 +134,6 @@ export function groupBySide(sections: Section[], sideOrder: Array<{ id: Side; na
     }));
 }
 
-/** The width the list needs beside the pane: a project's name and how many are open. */
-const BY_PROJECT_FIT = 420;
 
 export function FollowUpsByProject(props: { /** What to say when no section holds an item. */ empty: string; sections: Section[]; everything?: Section[]; compact: boolean; beside?: boolean; onOpenPerson: (person: string) => void }) {
   const words = useWords();
@@ -165,7 +163,6 @@ export function FollowUpsByProject(props: { /** What to say when no section hold
     <ListDetail
       title={selected ? selected.title : ""}
       onClose={choice.close}
-      fit={BY_PROJECT_FIT}
       detailKey={selected?.key}
       detail={selected ? <ProjectItems group={selected} soon={soonOf(selected)} onOpenPerson={props.onOpenPerson} /> : null}
     >

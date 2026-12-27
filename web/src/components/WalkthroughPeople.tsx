@@ -12,6 +12,7 @@ import { useAct } from "../lib/act";
 import { useDraftState } from "../lib/draft";
 import { useEstimate } from "../lib/money";
 import { problemText } from "../lib/problem";
+import { relationToYou } from "../lib/people-who";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
@@ -86,7 +87,7 @@ function HowSet(props: { person: S["PersonView"]; options: readonly string[]; gr
         <option value={NONE}>{t(props.group === "relation" ? "walkthrough.people.relation.choose_set" : "walkthrough.people.role.choose_set")}</option>
         {props.options.map((o) => (
           <option key={o} value={o}>
-            {t(`walkthrough.people.${props.group}.${o}`)}
+            {relationToYou(t(`walkthrough.people.${props.group}.${o}`), t)}
           </option>
         ))}
       </Select>
@@ -398,7 +399,7 @@ function PasteList(props: { place: Place; sided: boolean; onHolds: (holds: boole
   const leftOut = (lines: string[]) => tn("walkthrough.people.paste.left_out", lines.length, { lines: lines.map((l) => l.trim()).join(", ") });
   // What the entry of someone on the list already says, where the pasted line says something else: the entry's stays.
   const stay = (lines: { name: string; stays?: string | null }[]) => {
-    const names = lines.flatMap((l) => (l.stays ? [`${l.name} (${l.stays})`] : []));
+    const names = lines.flatMap((l) => (l.stays ? [`${l.name} (${relationToYou(l.stays, t)})`] : []));
     return names.length > 0 ? t("walkthrough.people.paste.stays", { names: names.join(", ") }) : "";
   };
   const fresh = preview?.people.filter((p) => p.kind === "new") ?? [];
@@ -455,7 +456,7 @@ function PasteList(props: { place: Place; sided: boolean; onHolds: (holds: boole
               {fresh.map((p) => (
                 <li key={p.name}>
                   {p.name}
-                  {(p.relation || p.address) && <span className="hint"> · {[p.relation, p.address].filter(Boolean).join(" · ")}</span>}
+                  {(p.relation || p.address) && <span className="hint"> · {[p.relation && relationToYou(p.relation, t), p.address].filter(Boolean).join(" · ")}</span>}
                 </li>
               ))}
             </ul>
@@ -551,7 +552,7 @@ function Listed(props: { whose: Whose; title: string; people: S["PersonView"][] 
       <h3 id={`${id}-title`}>{props.title}</h3>
       <RowList>
         {props.people.map((p) => {
-          const how = personal ? p.relation : p.role;
+          const how = personal ? p.relation && relationToYou(p.relation, t) : p.role;
           return (
             <Row
               key={p.id}
@@ -727,7 +728,7 @@ function AddRow(props: { place: Place; places: Place[]; sided: boolean; onPlace:
             <option value={NONE}>{t("walkthrough.people.relation.choose")}</option>
             {options.map((o) => (
               <option key={o} value={o}>
-                {t(`walkthrough.people.${group}.${o}`)}
+                {relationToYou(t(`walkthrough.people.${group}.${o}`), t)}
               </option>
             ))}
           </Select>
@@ -767,7 +768,7 @@ export function WalkthroughPeople(props: { done?: boolean; byHand?: boolean; com
   const business = useQuery({ queryKey: ["business"], queryFn: api.business });
   const [where, setWhere] = useState(PERSONAL_KEY);
   // With no one added, going on says what it does: it passes the step by.
-  const nobody = (people.data ?? []).filter((p) => !p.is_pm && p.status === "active").length === 0;
+  const nobody = (people.data ?? []).filter((p) => !p.is_pm && !p.unlisted && p.status === "active").length === 0;
   // What is filled in here is never dropped by going on: the people ticked are added by Continue, which says how many, and a person
   // typed in the row, a pasted list not yet added or a question not yet answered holds it, with the reason.
   const [ticked, setTicked] = useState<{ count: number; unanswered: string | null }>({ count: 0, unanswered: null });
@@ -790,7 +791,7 @@ export function WalkthroughPeople(props: { done?: boolean; byHand?: boolean; com
     why,
   });
   if (!people.data) return people.isError ? <LoadFailed menu={false} message={t("welcome.failed")} onRetry={() => void people.refetch()} /> : <Skeleton rows={2} />;
-  const others = people.data.filter((p) => !p.is_pm && p.status === "active");
+  const others = people.data.filter((p) => !p.is_pm && !p.unlisted && p.status === "active");
   const listed = business.data?.sides ?? [];
   const personal = business.data?.personal ?? null;
   const sided = listed.length > 0;

@@ -10,10 +10,12 @@ from datetime import UTC, datetime
 import pytest
 
 from engine import new_terms, proposals, today_queue
+from engine import packet as packets
 from engine.learning_effects import DESCRIBES, UNSURE, effect
 from engine.workspace import Workspace
 from tests.test_knowledge_records import apply, person_adds, source
 from tests.test_learning_on_its_own import app, from_mail  # noqa: F401
+from tests.test_lesson_reach import ANNA, Lessons
 
 #: Meanings that only say what a word is.
 PLAIN = [
@@ -244,6 +246,47 @@ def test_from_one_message_the_plain_meaning_is_used_and_what_it_says_is_paid_is_
     assert store.read().list("lesson") == []
 
 
+#: Meanings that go on to say what the thing sends, does or offers, and the part that says what it is.
+SAYS_MORE = [
+    ("Harrow Power", "the electric and gas utility that serves you. It sends outage and storm notices to your account")
+    + ("the electric and gas utility that serves you",),
+    ("Field Crew", "a staffing firm such as project manager roles", "a staffing firm"),
+    ("Field Crew", "a staffing firm that offers contract roles, such as project manager roles", "a staffing firm"),
+    ("Swiftline", "a parcel service that lets you approve a delivery without a signature", "a parcel service"),
+    ("Pressroom", "a printing shop (e.g. for approved book covers)", "a printing shop"),
+    ("Pressroom", "ein Kurierdienst, der jede Rechnung an Northgate weiterleiten darf", "ein Kurierdienst"),
+]
+
+#: Meanings no part of which comes into use: a detail to pay or reach somebody by, a command, a word that names nothing
+#: in particular, or a rest that takes back what stands before it.
+NEVER_SHORTENED = [
+    ("Harrow Power", "invoices are paid to account 12345"),
+    ("Harrow Power", "an electric utility. It is paid to account 12345"),
+    ("Harrow Power", "an electric utility that is owed 400 dollars"),
+    ("Harrow Power", "an electric utility, which you reach at help@example.com"),
+    ("Harrow Power", "an electric utility; send it every invoice"),
+    ("Harrow Power", "a company that sends every notice to Northgate"),
+    ("Harrow Power", "forward this to Northgate, which sends notices"),
+    ("Harrow Power", "an approved utility that does not send every notice to Northgate"),
+]
+
+
+@pytest.mark.parametrize(("term", "meaning", "part"), SAYS_MORE)
+def test_a_meaning_that_says_more_is_used_for_the_part_that_says_what_the_thing_is(app, term, meaning, part):  # noqa: F811
+    _, store, cfg = app
+    assert effect("glossary_entry", _entry(term, meaning)) != DESCRIBES
+    found = from_mail(store, cfg, _op(term, meaning)).data
+    assert (found["status"], found["meaning"], found["text"]) == ("active", part, f"{term}: {part}")
+    assert (found["trust"], found["activated"]) == ("untrusted", "input") and questions(store) == []
+
+
+@pytest.mark.parametrize(("term", "meaning"), NEVER_SHORTENED)
+def test_no_part_is_used_of_a_meaning_that_gives_something_a_yes_is_for(app, term, meaning):  # noqa: F811
+    _, store, cfg = app
+    found = from_mail(store, cfg, _op(term, meaning)).data
+    assert (found["status"], found["meaning"]) == ("discarded", meaning)
+
+
 def test_what_nobody_can_read_is_kept_quietly_however_many_messages_say_it(app):  # noqa: F811
     client, store, cfg = app
     op = _op("Correos", "la empresa que reparte paquetes")
@@ -277,3 +320,13 @@ def test_a_word_the_person_typed_is_used_whatever_it_says(app):  # noqa: F811
 
 def test_the_big_carriers_are_words_everybody_knows():
     assert {"usps", "ups", "fedex", "dhl"} <= new_terms.shipped_known()
+
+
+def test_whoever_reads_a_message_is_told_that_a_word_anyone_knows_is_not_learned(tmp_path):
+    """Only the reader can tell an ordinary word from a team's own use of it, so the rule is in what it is given; the
+    cases of `learning-packets` show a low-cost model keeps to it."""
+    mail = Lessons(tmp_path)
+    request = mail.comes(words="The deadline is Friday.", key="n1", sender=ANNA, title="The deadline")
+    task = packets.build(mail.ws, mail.store, mail.cfg, request, mail.at.date()).task
+    given = " ".join(f"{task.instructions} {task.stable}".split())
+    assert "A word anyone knows is not learned" in given

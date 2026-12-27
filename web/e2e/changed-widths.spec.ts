@@ -1,6 +1,7 @@
-// What changed at the laptop widths (design 7.13): the side menu is the icon rail from 1024px to 1279px, a change's detail is
+// What changed at the laptop widths (design 7.13): the side menu is the icon rail where the page has no room for two columns beside the whole menu, a change's detail is
 // chosen on arrival only where it stands beside the list and does not cover it, no change asks to be
 // approved, and a long title is cut by its row's width (two lines, then an ellipsis), never by a count of characters.
+import { MENU_FROM, PANE_FROM } from "../src/lib/widths";
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 
@@ -63,10 +64,11 @@ async function open(page: Page, width: number) {
   ).toHaveCount(3, LOADED);
 }
 
+// The title is the one its story cites; the widths are the ones the layout changes at now (src/lib/widths.ts).
 test("What changed at 1440, 1280 and 1024px: the menu, the detail on arrival, nothing to approve on a row, titles cut by the row's width", async ({
   page,
 }) => {
-  for (const width of [1440, 1280, 1024]) {
+  for (const width of [1440, 1280, 1024, 900]) {
     await page.unrouteAll();
     await open(page, width);
     const nav = await page
@@ -77,15 +79,15 @@ test("What changed at 1440, 1280 and 1024px: the menu, the detail on arrival, no
       .first()
       .boundingBox();
     const pane = page.locator("aside[data-detail-pane]");
-    if (width >= 1280)
+    if (width >= MENU_FROM)
       expect(nav!.width, `the labelled menu at ${width}px`).toBeGreaterThan(
         200,
       );
     else expect(nav!.width, `the icon rail at ${width}px`).toBeLessThan(80);
-    if (width === 1024) {
+    if (width < PANE_FROM) {
       // Nothing covers the list on arrival; a line the person picks opens its detail.
       await expect(pane).toHaveCount(0);
-      expect(list!.width, "the list keeps its width at 1024px").toBeGreaterThan(
+      expect(list!.width, "the list keeps its width where the pane has no room").toBeGreaterThan(
         560,
       );
     } else {

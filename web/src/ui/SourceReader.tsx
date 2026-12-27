@@ -11,6 +11,8 @@ import { Highlighted, SafeLink, SourceText } from "../components/SafeText";
 import { SourceLimit } from "../components/SourceLimit";
 import { api, ApiError } from "../lib/api";
 import { dayAndTime } from "../lib/dates";
+import { whoseWords } from "../lib/outside-mark";
+import { titleWords } from "../lib/queue-words";
 import { useSideFilter } from "../lib/sides";
 import { useWords } from "../lib/wording";
 import { Button } from "./Button";
@@ -39,12 +41,13 @@ export function SourceReader(props: { id: string; quote?: string; /** Leave out 
     );
   }
   const s = source.data;
+  const mark = s.trust === "untrusted" ? whoseWords(s.words, t) : "";
   return (
     <div className="source" data-source-reader="">
       {!props.bare && (
         <div className="src">
-          {s.title} · {dayAndTime(s.received_at)}
-          {s.trust === "untrusted" && <span className="tag">{t("source.outside")}</span>}
+          {s.sent ? titleWords(s.sent, t) : s.title} · {dayAndTime(s.received_at)}
+          {mark && <span className="tag">{mark}</span>}
         </div>
       )}
       {s.side_name && filter.offered && (

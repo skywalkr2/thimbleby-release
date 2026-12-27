@@ -17,6 +17,12 @@ const has = (key: string) => key in words;
 const base = { person: null, person_name: null, sender: null, topic: "" } as const;
 const tn = (key: string, n: number, vars: Record<string, string | number> = {}) => t(`${key}.${n === 1 ? "one" : "other"}`, { ...vars, n });
 
+test("mail the person sent is titled by who it went to (S-2825)", () => {
+  expect(titleWords({ ...base, kind: "email_sent", person_name: "Pat Example", topic: "Reading venue" }, t, has)).toBe("Email you sent to Pat Example · Reading venue");
+  expect(titleWords({ ...base, kind: "email_sent", sender: "Wren Aldous", others: 2 }, t, has)).toBe("Email you sent to Wren Aldous and 2 more");
+  expect(titleWords({ ...base, kind: "email_sent" }, t, has)).toBe("Email you sent");
+});
+
 test("a title with a topic reads 'kind from person · topic'", () => {
   expect(titleWords({ ...base, kind: "email", person_name: "Pat Example", topic: "Reading venue" }, t, has)).toBe("Email from Pat Example · Reading venue");
 });
@@ -28,6 +34,11 @@ test("a title with no topic says the topic is missing instead of using a piece o
 
 test("work the app started is named by its kind of task and what it is about", () => {
   expect(titleWords({ ...base, kind: "task", task: "notes", subject: "Launch reading" }, t, has)).toBe("Filing notes · Launch reading");
+});
+
+test("a change the app made by itself is titled by what it did", () => {
+  expect(titleWords({ ...base, kind: "own", topic: "Settled what I had learned" }, t, has)).toBe("Settled what I had learned");
+  expect(titleWords({ ...base, kind: "own" }, t, has)).toBe("Something Helper started");
 });
 
 test("the follow-on after a move is titled by what happened to the item, never by the name of the run", () => {
@@ -45,6 +56,23 @@ test("a kind of task the sheet doesn't name reads as the assistant's work, with 
 test("work with no known kind or subject still says whose work it is", () => {
   expect(titleWords({ ...base, kind: "task" }, t, has)).toBe("Something Helper started");
   expect(titleWords({ ...base, kind: "task", task: "notes" }, t, has)).toBe("Filing notes");
+});
+
+test("news of where a project stands is one question that says each change a yes makes (S-2835)", () => {
+  const set = { ask: "step", item: "Lantern Walk", record: "PRJ-1", record_kind: "project", step: "set" } as const;
+  const held = {
+    ...set,
+    step: "standing",
+    field: "status",
+    value: "At risk",
+    from_value: "On track",
+    comes_with: [{ ...set, field: "summary", value: "The first draft of the booklet is with the printer.", from_value: null }],
+  } as const;
+  expect(heldTitle(held as never, t)).toBe("Update 'Lantern Walk' with this news?");
+  expect(heldAnswers(held as never, t)).toEqual({ primary: "Update it", other: "Leave it as it is" });
+  expect(heldEffect(held as never, t, tn)).toBe(
+    "The status of 'Lantern Walk' changes from On track to At risk. The summary of 'Lantern Walk' becomes “The first draft of the booklet is with the printer.”. It has none now.",
+  );
 });
 
 test("a held guess at how long a to-do takes is a question with the length in words and answers that name it", () => {

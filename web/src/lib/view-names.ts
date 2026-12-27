@@ -47,13 +47,19 @@ export const OWN_LIST: Record<string, View> = {
   file: "records/files",
 };
 
+/** The wording key a way back to a screen names it by. A person with nothing beside Personal has no list of projects in their menu:
+ * the address of that list shows Personal's page, so it is named Personal. */
+export function backNameKey(view: View | null, sides: { justMe: boolean; personal: string | null }): string | null {
+  const personal = sides.justMe ? sides.personal : null;
+  if (personal !== null && (view === "records/projects" || view === recordView("project", personal))) return "nav.personal";
+  return viewNameKey(view);
+}
+
 /** The way back from a record's page and the wording key that names it: the screen the page was opened from, else the list the
- * page belongs to. A person with nothing beside Personal has no list of projects in their menu: the address of that list shows
- * Personal's page, so it is named Personal; Personal's own page, opened directly, goes back to Today, and an area's to Personal. */
+ * page belongs to. For a person with nothing beside Personal, Personal's own page, opened directly, goes back to Today, and an area's to Personal. */
 export function wayBack(from: View | null, kind: string, id: string, sides: { justMe: boolean; personal: string | null }): { view: View; key: string } {
   const personal = sides.justMe ? sides.personal : null;
   let view: View = from ?? OWN_LIST[kind] ?? "today";
   if (personal && !from && kind === "project") view = id === personal ? "today" : recordView("project", personal);
-  const toPersonal = personal !== null && (view === "records/projects" || view === recordView("project", personal));
-  return { view, key: toPersonal ? "nav.personal" : (viewNameKey(view) ?? "nav.home") };
+  return { view, key: backNameKey(view, sides) ?? "nav.home" };
 }

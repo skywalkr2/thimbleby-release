@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { forgetPlaces, moved, restoredRow, settle, trackPlace } from "./origin-place";
+import { behind, forgetPlaces, moved, openedFrom, restoredRow, settle, trackPlace } from "./origin-place";
 
 // A place is kept when an activation leads out of a screen and is given back when the person returns to it: the row, the scroll
 // and the control used; a row that is gone falls back to the heading.
@@ -87,4 +87,34 @@ test("a screen reached from the navigation menu starts afresh, with nothing rest
   document.querySelector<HTMLAnchorElement>("nav a")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   moved("record/person/P-1", "records/people");
   expect(restoredRow()).toBeNull();
+});
+
+test("a page opened from another knows which, a return goes back along the way, and the menu leaves nothing behind (S-2830)", () => {
+  document.body.innerHTML = `<nav><a href="#today">Today</a></nav><div data-nav-menu><a href="#records/files">Files</a></div>
+    <main><h1>Garden club</h1><a id="on" href="#records/projects">See every project</a><a id="way" data-back-link href="#back">Back</a></main>`;
+  const go = (press: string | null, to: string) => {
+    if (press) document.querySelector(press)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    moved(screen, to);
+    screen = to;
+  };
+  expect(openedFrom()).toBeNull();
+  go("#on", "records/projects");
+  expect(openedFrom()).toEqual({ view: "records/people", title: "Garden club" });
+  go("#on", "record/project/PRJ-1");
+  expect(openedFrom()?.view).toBe("records/projects");
+  expect(behind((v) => v === "records/people")?.view).toBe("records/people");
+  // The page's way back, and the browser's own (nothing was pressed), both return along the way.
+  go("#way", "records/projects");
+  expect(openedFrom()?.view).toBe("records/people");
+  go(null, "records/people");
+  expect(openedFrom()).toBeNull();
+  // A tab of the same screen is not another page.
+  go("#on", "work/changed");
+  go("#on", "work/handled");
+  expect(openedFrom()?.view).toBe("records/people");
+  go("nav a", "today");
+  expect(openedFrom()).toBeNull();
+  go("#on", "records/projects");
+  go("[data-nav-menu] a", "records/files");
+  expect(openedFrom()).toBeNull();
 });

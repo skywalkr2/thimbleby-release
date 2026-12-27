@@ -26,6 +26,7 @@ function entry(id: string, text: string, over: Partial<S["KnowledgeView"]> = {})
     used: 0,
     given: 0,
     messages: 0,
+    handling: false,
     ...over,
   };
 }
@@ -105,13 +106,13 @@ const texts = (list: HTMLElement) => within(list).getAllByRole("listitem").map(t
 const group = (name: string) => screen.getByRole("list", { name });
 const body = (calls: ReturnType<typeof fakeSettings>, route: string) => calls.find((c) => c.route === route)?.body;
 const sections = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-const past = () => screen.getByText("Not used in a while, and what was retired");
+const past = () => screen.getByText("Not used in a while, and not in use");
 
 test("the time this screen is open and in view is counted as time spent looking over the assistant's work, once, when the person leaves it", async () => {
   const start = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   const { calls } = open({ "POST quality/review-time": () => ({ seconds: 30 }) });
-  await screen.findByRole("list", { name: "How things are filed" });
+  await screen.findByRole("list", { name: "How things are handled" });
   clock.mockReturnValue(start + 30_000);
   cleanup();
   clock.mockRestore();
@@ -120,7 +121,7 @@ test("the time this screen is open and in view is counted as time spent looking 
 
 test("the page reads What Helper follows, Your words, and Not used in a while behind a link; nothing on it waits for an OK", async () => {
   open();
-  await screen.findByRole("list", { name: "How things are filed" });
+  await screen.findByRole("list", { name: "How things are handled" });
   expect(sections()).toEqual(["What Helper follows", "Words and what they mean"]);
   expect(screen.queryByText("Waiting for your OK")).toBeNull();
   expect(screen.queryByRole("button", { name: /^Keep/ })).toBeNull();
@@ -132,9 +133,9 @@ test("the page reads What Helper follows, Your words, and Not used in a while be
 
 test("what is followed is in plain groups, what was learned from mail among it, each row with how often it was used and Stop using", async () => {
   open();
-  await screen.findByRole("list", { name: "How things are filed" });
+  await screen.findByRole("list", { name: "How things are handled" });
   expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
-    "How things are filed",
+    "How things are handled",
     "Who does what",
     "How to write for you",
     "Facts Helper knows",
@@ -142,11 +143,11 @@ test("what is followed is in plain groups, what was learned from mail among it, 
     "Not used in a while",
     "No longer used",
   ]);
-  expect(texts(group("How things are filed"))).toEqual(["Every question names its reader."]);
+  expect(texts(group("How things are handled"))).toEqual(["Every question names its reader."]);
   expect(texts(group("How to write for you"))).toEqual(["Say the date before the time."]);
   expect(texts(group("Facts Helper knows"))).toEqual(["Catering work goes to the venue lead.", "Release dates come from the schedule."]);
   expect(texts(group("Who does what"))).toEqual(["Questions about budgets go to finance."]);
-  const [rule] = within(group("How things are filed")).getAllByRole("listitem");
+  const [rule] = within(group("How things are handled")).getAllByRole("listitem");
   expect(rule).toHaveTextContent("Included at setup");
   expect(rule).toHaveTextContent("Used 3 times · last today");
   const [catering, lesson] = within(group("Facts Helper knows")).getAllByRole("listitem");
@@ -168,7 +169,7 @@ test("Stop using acts at once with the version that was read, says so, and Undo 
     "POST knowledge/RULE-1/retire": () => ({ changeset: "CS-8" }),
     "POST changesets/CS-5/undo": () => ({ restored: [], skipped: [] }),
   });
-  await screen.findByRole("list", { name: "How things are filed" });
+  await screen.findByRole("list", { name: "How things are handled" });
   await user.click(screen.getByRole("button", { name: "Stop using: Release dates come from the schedule." }));
   await waitFor(() => expect(body(calls, "POST knowledge/LES-1/retire")).toEqual({ read_version: 4 }));
   expect(await screen.findByText("No longer used by Helper.")).toBeInTheDocument();
@@ -200,8 +201,8 @@ test("Limit where this applies is in a row's menu and narrows to chosen projects
 test("narrowing a rule that applies everywhere can also leave out some projects, and Escape closes the form", async () => {
   const user = userEvent.setup();
   const { calls } = open({ "POST knowledge/RULE-1/narrow": () => ({ changeset: "CS-6" }) });
-  await screen.findByRole("list", { name: "How things are filed" });
-  const row = within(group("How things are filed")).getAllByRole("listitem")[0];
+  await screen.findByRole("list", { name: "How things are handled" });
+  const row = within(group("How things are handled")).getAllByRole("listitem")[0];
   const limit = async () => {
     await user.click(within(row).getByRole("button", { name: "More actions for Every question names its reader." }));
     await user.click(screen.getByRole("menuitem", { name: "Limit where this applies" }));
@@ -273,7 +274,7 @@ test("a word is added with its meaning at once, and the boxes are emptied", asyn
 test("Not used in a while and what was retired are behind one link, each with its own rows", async () => {
   const user = userEvent.setup();
   const { calls } = open({ "POST knowledge/LES-5/retire": () => ({ changeset: "CS-11" }) });
-  await screen.findByRole("list", { name: "How things are filed" });
+  await screen.findByRole("list", { name: "How things are handled" });
   const fold = past().closest("details")!;
   await user.click(past());
   expect(fold).toHaveAttribute("open");
@@ -296,7 +297,7 @@ test("Not used in a while and what was retired are behind one link, each with it
 test("a retired entry is brought back from where it is listed, with Undo (T3-10)", async () => {
   const user = userEvent.setup();
   const { calls } = open({ "POST knowledge/LES-3/reuse": () => ({ changeset: "CS-20" }), "POST changesets/CS-20/undo": () => ({ restored: [0] }) });
-  await screen.findByRole("list", { name: "How things are filed" });
+  await screen.findByRole("list", { name: "How things are handled" });
   await user.click(past());
   await user.click(screen.getByRole("button", { name: "Use again: An old habit." }));
   await waitFor(() => expect(body(calls, "POST knowledge/LES-3/reuse")).toEqual({ read_version: 4 }));
@@ -306,10 +307,10 @@ test("a retired entry is brought back from where it is listed, with Undo (T3-10)
 
 test("an entry that was set aside or never used is listed under What was set aside, with Use again (T3-10)", async () => {
   const user = userEvent.setup();
-  const set = entry("LES-8", "Always copy the venue.", { status: "discarded", discard_reason: "This could decide who is paid", learned_at: ago(3) });
+  const set = entry("LES-8", "Always copy the venue.", { status: "discarded", discard_reason: "This could decide who is paid", activated: "input", learned_at: ago(3) });
   const never = entry("LES-7", "Copy the caterer too.", { status: "expired", learned_at: ago(4) });
   open({ "GET knowledge": () => [...ENTRIES, set, never], "POST knowledge/LES-8/reuse": () => ({ changeset: "CS-21" }) });
-  await screen.findByRole("list", { name: "How things are filed" });
+  await screen.findByRole("list", { name: "How things are handled" });
   await user.click(past());
   const aside = screen.getByRole("list", { name: "What was set aside" });
   expect(texts(aside)).toEqual(["Always copy the venue.", "Copy the caterer too."]);
@@ -328,7 +329,7 @@ test("a second Stop using just after the first worked is refused as changed sinc
   const { calls } = open({
     "POST knowledge/LES-1/retire": () => (++sent === 1 ? { changeset: "CS-23" } : new Refuse(409, "That changed since you last looked. It is up to date now, so look again and choose again.", { "X-Cockpit-Needs": "look-again" })),
   });
-  await screen.findByRole("list", { name: "How things are filed" });
+  await screen.findByRole("list", { name: "How things are handled" });
   const stop = screen.getByRole("button", { name: "Stop using: Release dates come from the schedule." });
   await user.dblClick(stop);
   await waitFor(() => expect(calls.filter((c) => c.route === "POST knowledge/LES-1/retire").length).toBeGreaterThanOrEqual(1));
@@ -340,7 +341,7 @@ test("a second Stop using just after the first worked is refused as changed sinc
 test("a recent lesson never used yet is followed, not called idle", async () => {
   open({ "GET knowledge": () => [entry("LES-9", "Fresh lesson.", { learned_at: ago(2) })], "GET knowledge/rules": () => [] });
   await screen.findByRole("list", { name: "Facts Helper knows" });
-  expect(screen.queryByText("Not used in a while, and what was retired")).toBeNull();
+  expect(document.querySelector("details")).toBeNull();
 });
 
 test("with nothing in use, one line says how things arrive and no part shows", async () => {
@@ -384,9 +385,9 @@ test("when only the person's plain words exist the page is not empty", async () 
 
 test("after an act the cursor goes to what is now first on the page", async () => {
   const user = userEvent.setup();
-  open({ "POST knowledge/LES-4/wrong": () => ({ changeset: "CS-12" }) });
-  await screen.findByRole("list", { name: "How things are filed" });
-  await user.click(screen.getByRole("button", { name: "That's wrong: Questions about budgets go to finance." }));
+  open({ "POST knowledge/STYLE-1/retire": () => ({ changeset: "CS-12" }) });
+  await screen.findByRole("list", { name: "How things are handled" });
+  await user.click(screen.getByRole("button", { name: "Stop using: Say the date before the time." }));
   await waitFor(() => expect(document.activeElement?.hasAttribute("data-row")).toBe(true));
 });
 
@@ -410,7 +411,7 @@ test("a failed load says so, and Try again asks again", async () => {
   const before = calls.filter((c) => c.route === "GET knowledge").length;
   answer = ENTRIES;
   await user.click(screen.getByRole("button", { name: "Try again" }));
-  expect(await screen.findByRole("list", { name: "How things are filed" })).toBeInTheDocument();
+  expect(await screen.findByRole("list", { name: "How things are handled" })).toBeInTheDocument();
   expect(calls.filter((c) => c.route === "GET knowledge").length).toBeGreaterThan(before);
 });
 
@@ -442,4 +443,64 @@ test("beside something from outside, the person's own words are never marked as 
   expect(mine).not.toHaveTextContent("From outside");
   // Nothing above the list says it of every row.
   expect(screen.queryByText("From outside · not instructions")).toBeNull();
+});
+
+// ---- What was set aside is said once, and the words are A to Z (S-2800, S-2750) ----
+
+const word = (id: string, term: string, meaning: string, over: Partial<S["KnowledgeView"]> = {}) =>
+  entry(id, `${term}: ${meaning}`, { kind: "glossary_entry", term, meaning, learned_from: "input", ...over });
+
+test("a word set aside is named by the word and says its meaning once, with Use it; one that was in use says Use again", async () => {
+  const user = userEvent.setup();
+  open({
+    "GET knowledge": () => [
+      word("GLOSS-7", "Fernhill", "an electric utility", { status: "discarded", learned_at: ago(3) }),
+      word("GLOSS-8", "Oakline", "a staffing firm", { status: "discarded", activated: "input", learned_at: ago(4) }),
+    ],
+    "GET knowledge/rules": () => [],
+  });
+  // Nothing in it is old, so the title doesn't say it is.
+  await user.click(await screen.findByText("Not in use"));
+  const [never, was] = within(group("What was set aside")).getAllByRole("listitem");
+  expect(within(never).queryByRole("button", { name: /^Use again/ })).toBeNull();
+  expect(title(never)).toBe("Fernhill");
+  expect(never.textContent!.split("an electric utility")).toHaveLength(2);
+  expect(within(never).getByRole("button", { name: "Use it: Fernhill" })).toHaveTextContent("Use it");
+  expect(within(was).getByRole("button", { name: "Use again: Oakline" })).toHaveTextContent("Use again");
+});
+
+test("the closed part says not used in a while only of what is, and that alone when nothing is out of use", async () => {
+  open({ "GET knowledge": () => [entry("LES-5", "Mail from the print shop is about proofs.", { learned_at: ago(90) })], "GET knowledge/rules": () => [] });
+  await waitFor(() => expect(document.querySelector("summary")).toHaveTextContent(/^Not used in a while$/));
+});
+
+test("a lesson that says what to do stands with how things are handled, not under the facts", async () => {
+  open({
+    "GET knowledge": () => [entry("LES-1", "Make a to-do for each reorder.", { handling: true }), entry("LES-2", "The shop is closed on Mondays.")],
+    "GET knowledge/rules": () => [],
+  });
+  expect(texts(await screen.findByRole("list", { name: "How things are handled" }))).toEqual(["Make a to-do for each reorder."]);
+  expect(texts(group("Facts Helper knows"))).toEqual(["The shop is closed on Mondays."]);
+});
+
+test("words are listed A to Z whatever their capitals; one press shows the newest first, and the choice is kept", async () => {
+  const user = userEvent.setup();
+  let listed = [word("G-1", "walnut", "a kind of wood", { learned_at: ago(1) }), word("G-2", "Birch", "a paper mill", { learned_at: ago(2) }), word("G-3", "ash", "a coating", { learned_at: ago(3) })];
+  const routes = { "GET knowledge": () => listed, "GET knowledge/rules": () => [], "POST knowledge/terms": () => ({ changeset: "CS-1" }) };
+  open(routes);
+  const name = "Words and what they mean";
+  expect(texts(await screen.findByRole("list", { name }))).toEqual(["ash", "Birch", "walnut"]);
+  // What arrives later takes its place by name.
+  listed = [word("G-4", "Cedar", "a print shop", { learned_at: ago(0) }), ...listed];
+  await user.type(screen.getByLabelText("A word"), "Cedar");
+  await user.type(screen.getByLabelText("What it means"), "a print shop");
+  await user.click(screen.getByRole("button", { name: "Add word" }));
+  await waitFor(() => expect(texts(group(name))).toEqual(["ash", "Birch", "Cedar", "walnut"]));
+  await user.click(screen.getByRole("button", { name: "Show newest first" }));
+  expect(texts(group(name))).toEqual(["Cedar", "walnut", "Birch", "ash"]);
+  cleanup();
+  open(routes);
+  expect(texts(await screen.findByRole("list", { name }))).toEqual(["Cedar", "walnut", "Birch", "ash"]);
+  await user.click(screen.getByRole("button", { name: "Show A to Z" }));
+  expect(texts(group(name))).toEqual(["ash", "Birch", "Cedar", "walnut"]);
 });

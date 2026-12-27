@@ -51,9 +51,9 @@ test.describe("batch U5: What changed and the shell", () => {
     });
   }
 
-  test("at 1024×768 What changed's rows have no detail over them and none asks for an approval", async ({ page }) => {
+  test("at 960×768 What changed's rows have no detail over them and none asks for an approval", async ({ page }) => {
     await serveChanges(page);
-    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.setViewportSize({ width: 960, height: 768 });
     await openScreen(page, "work/changed");
     await expect(page.locator("aside[data-detail-pane]")).toHaveCount(0);
     await expect(page.locator("[data-row-list]:not([data-detail]) > li[data-row]")).toHaveCount(3);
@@ -108,32 +108,72 @@ test.describe("batch U5: What changed and the shell", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
-  test("S-1137: the hand-in's confirmation says where its result will appear, and its link opens What changed on that very hand-in's own row", async ({ page }) => {
-    await page.setViewportSize({ width: 1440, height: 900 });
-    await openScreen(page, "today");
-    const note = `Order the harbor posters from the print shop (${Date.now()})`;
-    await page.getByRole("button", { name: "Hand something in" }).first().click();
-    const drawer = page.getByRole("dialog", { name: "Hand something in" });
-    await drawer.getByLabel("Paste or type it here").fill(note);
-    const sent = page.waitForResponse((r) => r.url().endsWith("/api/handin/sheet") && r.request().method() === "POST");
-    await drawer.getByRole("button", { name: "Hand in", exact: true }).click();
-    const request = ((await (await sent).json()) as { request: string }).request;
-    const toasts = page.getByRole("region", { name: "Notifications" });
-    await expect(toasts).toContainText(/What it finds will be in What .+ did\./, { timeout: 20_000 });
-    await toasts.getByRole("button", { name: /^See What .+ did$/ }).click();
-    await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible({ timeout: 20_000 });
-    // The row waits for the assistant's result, however long that takes on a busy machine: the server lists the hand-in once it has it.
-    const results = async () => (await (await page.request.get("api/changes")).json()) as Array<{ id: string; source_title: string | null }>;
-    await expect.poll(async () => (await results()).some((c) => c.id === request), { timeout: 45_000 }).toBe(true);
-    // The row of this hand-in (by its request, which the server holds under the note's own words) is the one the link opens: it is
-    // the chosen row and has the cursor, and no other row is.
-    const own = page.locator(`[data-row][data-choice="${request}"]`);
-    await expect(own).toBeVisible({ timeout: 30_000 });
-    await expect(own).toHaveAttribute("aria-current", "true", { timeout: 30_000 });
-    await expect(own).toBeFocused();
-    await expect(page.locator('[data-row][aria-current="true"]')).toHaveCount(1);
-    const listed = (await (await page.request.get("api/changes")).json()) as Array<{ id: string; note: string | null; source: string | null }>;
-    // Typed words are the person's own: they are the hand-in's note, and no source is made of them.
-    expect(listed.find((c) => c.id === request)).toMatchObject({ note, source: null });
-  });
+  // The hand-in is real; what came of it is given here, about a to-do whose row the message would lie over, so what the message says,
+  // where it leads and where it sits are measured on the built app.
+  for (const width of [1440, 390]) {
+    test(`at ${width}px the hand-in's message says only that it is being read, then names what came of it, keeps its words wide and its row clear, and opens that very item (S-1137, S-2836)`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 900 });
+      await openScreen(page, "today");
+      const reply = "Reply to Ana Cole: when the harbor posters are ready and who collects them";
+      let request = "";
+      let read = false;
+      const target = { id: "" };
+      await page.route(/\/api\/changes\/REQ-\d+$/, async (route) => {
+        const real = await route.fetch();
+        if (!request || !route.request().url().endsWith(request)) return route.fulfill({ response: real });
+        const found = (await real.json()) as Record<string, unknown>;
+        const made = [{ kind: "reply", id: target.id, label: reply, record: { kind: "action", id: target.id } }];
+        const changeset = { id: "CS-0", summary: "", status: "applied", reviewed: false, trust: "untrusted", ops: [], made };
+        return route.fulfill({ json: { ...found, state: read ? "review" : "running", changeset: read ? changeset : null } });
+      });
+      await page.getByRole("button", { name: "Hand something in" }).first().click();
+      const drawer = page.getByRole("dialog", { name: "Hand something in" });
+      await drawer.getByLabel("Paste or type it here").fill(`Order the harbor posters from the print shop (${Date.now()})`);
+      const sent = page.waitForResponse((r) => r.url().endsWith("/api/handin/sheet") && r.request().method() === "POST");
+      await drawer.getByRole("button", { name: "Hand in", exact: true }).click();
+      request = ((await (await sent).json()) as { request: string }).request;
+      const toasts = page.getByRole("region", { name: "Notifications" });
+      await expect(toasts).toContainText(/^Handed in\. .+ is on it\.$/, { timeout: 20_000 });
+      // Nothing of it exists yet, so there is no way to a list that doesn't hold it.
+      await expect(toasts.getByRole("button")).toHaveCount(1);
+      await expect(toasts.getByRole("button", { name: "Dismiss" })).toBeVisible();
+      // The row it will be about: the last one whole in the window, which is then drawn in so the message would lie over that row.
+      await page.evaluate(() => (window.location.hash = "#work/open"));
+      const list = page.getByRole("list", { name: "Open to-dos" });
+      await expect(list.locator('a[href*="#records/action/"]').first()).toBeVisible({ timeout: 20_000 });
+      const foot = await list.locator('a[href*="#records/action/"]').evaluateAll((links) => {
+        const rows = links.map((link) => ({ link, bottom: link.closest("li")!.getBoundingClientRect().bottom }));
+        const last = rows.filter((r) => r.bottom <= window.innerHeight - 40).pop();
+        return { id: last?.link.getAttribute("href")!.split("/").pop() ?? "", bottom: last?.bottom ?? 0 };
+      });
+      target.id = foot.id;
+      await page.setViewportSize({ width, height: Math.round(foot.bottom) + 60 });
+      expect(target.id, "a to-do's row at the foot of the window").not.toBe("");
+      const row = page.locator("main li").filter({ has: page.locator(`a[href$="#records/action/${target.id}"]`) }).first();
+      read = true;
+      await expect(toasts).toContainText(reply, { timeout: 20_000 });
+      const measured = await row.evaluate((about) => {
+        const box = (el: Element) => el.getBoundingClientRect();
+        const region = document.querySelector('[aria-label="Notifications"]')!;
+        const words = region.querySelector("[data-toast-message]")!;
+        const [message, line, said] = [box(words.closest('[class*="toast"]')!), box(about), box(words)];
+        const button = box([...region.querySelectorAll("button")].find((b) => b.textContent === "Open it")!);
+        return {
+          share: said.width / message.width,
+          moved: (region as HTMLElement).style.bottom !== "",
+          covers: message.top < line.bottom && message.bottom > line.top && message.left < line.right && message.right > line.left,
+          beside: button.top < said.bottom && button.bottom > said.top,
+          wraps: said.height > 1.5 * parseFloat(getComputedStyle(words).lineHeight),
+        };
+      });
+      await page.screenshot({ path: info.outputPath(`handed-news-${width}.png`) });
+      expect(measured.share, "the words have at least half the message's width").toBeGreaterThanOrEqual(0.5);
+      expect(measured.moved, "the message moved from the foot, where it would lie over the row").toBe(true);
+      expect(measured.covers, "the message lies over the row it is about").toBe(false);
+      if (measured.wraps) expect(measured.beside, "a button stands on its own line where both don't fit").toBe(false);
+      await toasts.getByRole("button", { name: "Open it" }).click();
+      await expect(page).toHaveURL(new RegExp(`#records/action/${target.id}$`));
+      await expect(toasts.getByText(reply)).toHaveCount(0);
+    });
+  }
 });

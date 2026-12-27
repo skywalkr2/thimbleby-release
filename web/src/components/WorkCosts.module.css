@@ -1,0 +1,8 @@
+/* What each kind of work costs a day: three columns that stay side by side at any width, the words wrapping. */
+.table { width: 100%; max-width: 640px; border-collapse: collapse; font-size: var(--text-sm); line-height: var(--lh-sm); }
+.table th, .table td { padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--border); vertical-align: baseline; }
+.table th { text-align: start; font-weight: var(--weight-regular); overflow-wrap: anywhere; }
+.table td, .table thead th:not(:first-child) { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.table thead th { color: var(--text-muted); }
+.table tbody tr:not(.group) th { padding-inline-start: var(--space-4); }
+.group th, .group td { font-weight: var(--weight-semibold); }

@@ -54,6 +54,7 @@ from tests.e2e_drop_note import seed_drop_note
 from tests.e2e_evidence import seed_evidence
 from tests.e2e_home import use_home
 from tests.e2e_just_me import seed_first_go, seed_just_me, seed_personal_evening, the_person
+from tests.e2e_mac_screens import seed_mac_screens
 from tests.e2e_many_mails import seed_many_mails
 from tests.e2e_many_sides import seed_many_sides
 from tests.e2e_meetings import seed_meetings
@@ -750,6 +751,13 @@ def main() -> None:
         "of each side and mails from senders nobody knows, for the check that an answer settles only its own message; "
         "/__e2e/one-name says what was seeded",
     )
+    parser.add_argument(
+        "--mac-screens",
+        action="store_true",
+        help="with --worst-case: projects inside a side (one with nothing but a name), to-dos paused on a person with "
+        "a long reason and a week of ten deliveries, for the walk of the screens in the engine of the Mac app's "
+        "window; /__e2e/mac-screens says what was seeded",
+    )
     args = parser.parse_args()
     if args.clock_at:
         import time_machine
@@ -1069,6 +1077,7 @@ def main() -> None:
     just_me = seed_just_me(store, cfg) if args.just_me else None
     many_sided = None
     worst_case = None
+    mac_screens = None
     monday = None
     one_name = None
     makes_sides = args.sides or args.brief_scope or args.many_sides or args.monday or args.one_name
@@ -1087,6 +1096,8 @@ def main() -> None:
         if args.worst_case:
             worst_sides = seed_worst_sides(client)
             worst_case = {**worst_sides, **seed_worst_case(ws, store, cfg, worst_sides["ids"])}
+        if args.mac_screens:
+            mac_screens = seed_mac_screens(store, cfg, worst_sides["ids"], worst_case["people"])
     else:
         sided = None
         scoped = None
@@ -1469,6 +1480,20 @@ def main() -> None:
         """What the side filter's records are."""
         return JSONResponse({"enabled": sided is not None, **(sided or {})})
 
+    async def add_people(request):
+        """Put these people (`{name: messages the person sent}`) among theirs, as a look at their mail adds them."""
+        by = WriteContext(actor="assistant", trust="untrusted", op="person.offer")
+        with app.state.store.transaction() as tx:
+            made = [
+                tx.create(
+                    "person", {"full_name": name, "added_after": sent, "how_to_reach": {"email": [address]}}, by
+                ).id
+                for name, sent in (await request.json()).items()
+                for address in [f"{name.lower().replace(' ', '.')}@example.com"]
+            ]
+        app.state.events.wrote()
+        return JSONResponse({"people": made})
+
     async def with_sent_to_ai(_request):
         """All that was sent for each question that said `SAY_ALL_MARKER`."""
         return JSONResponse({"sent": sent_to_ai})
@@ -1503,6 +1528,10 @@ def main() -> None:
     async def with_worst_case(_request):
         """What the worst-case seed made, and how the sign-ins of its stand-in accounts went."""
         return JSONResponse({"enabled": worst_case is not None, **(worst_case or {}), "sign_ins": worst_outcome})
+
+    async def with_mac_screens(_request):
+        """What the seed for the walk of the screens made."""
+        return JSONResponse({"enabled": mac_screens is not None, **(mac_screens or {})})
 
     quiet = {"seen": None, "since": time.monotonic()}
 
@@ -1556,6 +1585,7 @@ def main() -> None:
             Route("/__e2e/just-me", alone),
             Route("/__e2e/draft-offer", offered_draft),
             Route("/__e2e/sides", with_sides),
+            Route("/__e2e/add-people", add_people, methods=["POST"]),
             Route("/__e2e/evidence", with_evidence),
             Route("/__e2e/sent-to-ai", with_sent_to_ai),
             Route("/__e2e/brief-scope", with_brief_scope),
@@ -1564,6 +1594,7 @@ def main() -> None:
             Route("/__e2e/repeating", with_repeating),
             Route("/__e2e/many-sides", with_many_sides),
             Route("/__e2e/worst-case", with_worst_case),
+            Route("/__e2e/mac-screens", with_mac_screens),
             Route("/__e2e/worst-case-ready", worst_case_ready),
             Route("/__e2e/review-r3", with_review_r3),
             Route("/__e2e/review-r4", with_review_r4),

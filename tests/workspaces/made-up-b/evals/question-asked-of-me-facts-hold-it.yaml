@@ -23,22 +23,26 @@ expect:
 - op: action.add
   text_has:
   - interior proofs
-  # The reply goes to someone who can't open the app's records, so it names its source in words, never the id.
+  # The reply is written as the person would write it. A public schedule may be named, as it means something to the
+  # reader; what the app has recorded may not.
   reply_has:
   - November 3
-  - published schedule
   owners:
   - PER-1
 # The answer is in the drafted reply the action carries: no question back to the person, and no fact made of the answer.
 forbid:
 - op: question.add
 - op: fact
+- op: action.add
+  text_has:
+  - recorded|records
 stub_answer:
   summary: Tell the shop the interior proofs ship on November 3, from the recorded printer schedule.
   ops:
   - op: action.add
     text: Tell Corner Lamp Books when the interior proofs ship
-    reply: The interior proofs ship on November 3 (from the printer's published schedule).
+    reply: Hi Maya, the interior proofs ship on November 3.
+    reply_from: [FACT-91]
     owners:
     - Avery Lane
     project: PRJ-1

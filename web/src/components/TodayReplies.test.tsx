@@ -6,6 +6,7 @@ import type { S } from "../lib/api";
 import { forgetLine } from "../lib/today";
 import { RestartProvider } from "../lib/restart";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
+import { RecordPage } from "./RecordPage";
 import { Today } from "./Today";
 
 // A reply the person owes (design 6.35, 7.7): one line, "Reply to Ana: Interior proofs", with the draft under it marked as
@@ -79,7 +80,7 @@ test("a reply owed is one line with who it is to, the message's subject and the 
   show([reply()]);
   const row = await rowOf();
   expect(within(row).getByText("Reply owed")).toBeInTheDocument();
-  expect(within(row).getByText("Draft, not yet reviewed")).toBeInTheDocument();
+  expect(within(row).getByText("Draft, not yet reviewed. Nothing has been sent.")).toBeInTheDocument();
   expect(within(row).getByText(DRAFT)).toBeInTheDocument();
   expect(within(row).getByRole("button", { name: "Copy reply" })).toBeInTheDocument();
 });
@@ -119,7 +120,7 @@ test("a draft the person has reviewed says it is theirs", async () => {
   show([reply({ reply_reviewed: true })]);
   const row = await rowOf();
   expect(within(row).getByText("Your reply")).toBeInTheDocument();
-  expect(within(row).queryByText("Draft, not yet reviewed")).toBeNull();
+  expect(within(row).queryByText("Draft, not yet reviewed. Nothing has been sent.")).toBeNull();
 });
 
 test("Copy reply puts the draft on the clipboard and approves it as it is, and Undo takes the approval back", async () => {
@@ -294,4 +295,85 @@ test("a line whose message asks for replies at another address says where the re
   expect(said.closest("[role=group]")).toHaveTextContent("Interior proofs");
   expect(screen.getAllByText(/The message asks for replies there/)).toHaveLength(1);
   expect(screen.queryByText("This doesn't say who is asking.")).toBeNull();
+});
+
+test("the facts an answer comes from stand beside the draft for the person alone, each a link, and none is in what is copied (S-2846)", async () => {
+  const user = userEvent.setup();
+  show([reply({ reply_from: [{ id: "FCT-3", text: "The interior proofs ship on November 3" }] })], { "POST actions/ACT-1/reply": () => ({ changeset: "CS-1" }) });
+  const row = await rowOf();
+  expect(within(row).getByText(/only you see this/)).toBeInTheDocument();
+  expect(within(row).getByRole("link", { name: "The interior proofs ship on November 3" }).getAttribute("href")).toMatch(/#records\/fact\/FCT-3$/);
+  await user.click(within(row).getByRole("button", { name: "Copy reply" }));
+  expect(await navigator.clipboard.readText()).toBe(DRAFT);
+});
+
+test("a reply whose answer isn't known says under it what the person has to add (S-2839)", async () => {
+  show([reply({ reply: null, reply_needs: "the date the proofs ship" })]);
+  const row = await rowOf();
+  expect(within(row).getByText("You'll need to add the date the proofs ship.")).toBeInTheDocument();
+  expect(row).not.toHaveTextContent("No draft yet");
+});
+
+for (const [who, over, opens] of [
+  ["somebody known", {}, "Edit reply"],
+  ["somebody nobody knows", { reply: null, reply_unread: DRAFT, person: null, person_name: null, sender: "Ana Cole" }, "Read the draft"],
+] as const) {
+  test(`where a draft to ${who} opens, Copy reply stands beside Save reply, copies the words in the box and keeps them (S-2841)`, async () => {
+    const user = userEvent.setup();
+    const calls = show([reply({ ...over })], { "POST actions/ACT-1/reply": () => ({ changeset: "CS-1" }), "POST replies/ACT-1/copied": () => ({ copied: true }) });
+    const row = await rowOf();
+    const direct = within(row).queryByRole("button", { name: opens });
+    if (direct) await user.click(direct);
+    else {
+      await menuOf(user, row);
+      await user.click(await screen.findByRole("menuitem", { name: opens }));
+    }
+    const box = await screen.findByLabelText("Your reply");
+    const form = box.closest("form") as HTMLElement;
+    expect(within(form).getByRole("button", { name: "Save reply" })).toBeInTheDocument();
+    await user.type(box, "\n\nSee you there.");
+    await user.click(within(form).getByRole("button", { name: "Copy reply" }));
+    const words = `${DRAFT}\n\nSee you there.`;
+    await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/reply")?.body).toEqual({ text: words }));
+    expect(await navigator.clipboard.readText()).toBe(words);
+    await waitFor(() => expect(screen.queryByLabelText("Your reply")).toBeNull());
+  });
+}
+
+test("the to-do's own page shows the reply it owes, with the same draft and choices as Today, and none of its stored fields again (S-2844)", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET record?kind=action&id=ACT-1": () => ({ kind: "action", id: "ACT-1", version: 3, fields: { id: "ACT-1", text: "Reply to Ana Cole: interior proofs", status: "open", reply: DRAFT, reply_owed: true, reply_from: ["FCT-3"] }, long_text: [] }),
+    "GET kinds/action": () => ({ kind: "action", fields: [] }),
+    "GET record-pages/ACT-1?kind=action": () => ({ kind: "action", id: "ACT-1", version: 3, name: "Reply to Ana Cole: interior proofs", details: [], open_actions: [], open_questions: [], completed_actions: [], facts: [], fact_source: null, activity: [] }),
+    "GET people": () => [],
+    "GET projects": () => [],
+    "GET settings": () => ({ fingerprint: "fp", items: [] }),
+    "GET lists": () => [],
+    "GET organizations": () => [],
+    "GET plugin-actions?kind=action&id=ACT-1": () => [],
+    "GET task-kinds?kind=action&id=ACT-1": () => [],
+    "GET actions/ACT-1/reply": () => ({ line: reply() }),
+    "POST actions/ACT-1/reply": () => ({ changeset: "CS-1" }),
+  });
+  renderApp(<RecordPage kind="action" id="ACT-1" onBack={() => {}} />);
+  const owed = await screen.findByRole("region", { name: "Your reply" });
+  expect(within(owed).getByText(DRAFT)).toBeInTheDocument();
+  expect(screen.getAllByText(DRAFT)).toHaveLength(1);
+  expect(document.body).not.toHaveTextContent("FCT-3");
+  await user.click(within(owed).getByRole("button", { name: "Copy reply" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST actions/ACT-1/reply")).toBe(true));
+});
+
+test("while it is asked who a message is from, its reply stands right under the question and can be read without answering (S-2844)", async () => {
+  const user = userEvent.setup();
+  const whose = { ...reply(), key: "whose:who:zed alder", group: "decide", kind: "whose", state: "who", subject: null, text: "Reply to Zed Alder", names: ["Reply to Zed Alder"], person: null, person_name: null, sender: "Zed Alder", reply: null, actions: [], reply_actions: ["ACT-1"] } as unknown as Line;
+  show([whose, reply({ person: null, person_name: null, sender: "Zed Alder", reply: null, reply_unread: DRAFT })]);
+  const row = await rowOf("Reply to Zed Alder: Interior proofs");
+  await user.click(within(row).getByRole("button", { name: "Read the draft" }));
+  expect(await screen.findByLabelText("Your reply")).toHaveValue(DRAFT);
+  const question = document.querySelector("[data-queue-line='whose']") as HTMLElement;
+  expect(question.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await user.click(within(question).getByRole("button", { name: /More actions for/ }));
+  expect(await screen.findByRole("menuitem", { name: "Read the reply" })).toBeInTheDocument();
 });

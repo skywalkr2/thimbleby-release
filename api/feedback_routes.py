@@ -10,6 +10,8 @@ from fastapi import APIRouter, HTTPException
 
 from api.schemas import (
     AlphaNumbers,
+    AnswersSentBack,
+    CheckCount,
     FeedbackProblem,
     FeedbackProblems,
     Ok,
@@ -90,11 +92,24 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
         the account's service, adapter and program version, the request's settings, the status and the error kind;
         never the service's own words. A failure that happened again is one line with how many times and when first and
         last. Secrets, addresses, paths and the names of the workspace's own people, projects and files are masked;
-        nothing the person wrote or read is in it. The app sends nothing: the person sends it."""
+        nothing the person wrote or read is in it. With them, for each kind of work, how often answers were sent back
+        in the same days and by which checks. The app sends nothing: the person sends it."""
         live = current()
         here = zone(live)
         found = problems.recent(ws, store, live, worker.now())
         return FeedbackProblems(
+            days=live.ui.feedback_problem_days,
+            answers=[
+                AnswersSentBack(
+                    what=a.what,
+                    read=a.read,
+                    sent_back_once=a.once,
+                    sent_back_more=a.more,
+                    stronger=a.stronger,
+                    checks=[CheckCount(name=name, count=count) for name, count in a.checks],
+                )
+                for a in problems.sent_back(store, live, worker.now())
+            ],
             problems=[
                 FeedbackProblem(
                     at=p.at.astimezone(here),
@@ -111,7 +126,7 @@ def build_feedback_router(ws: Workspace, cfg: Config, store: Store, worker: Work
                     first=p.first.astimezone(here) if p.first is not None and p.count > 1 else None,
                 )
                 for p in found
-            ]
+            ],
         )
 
     @r.get("/alpha-measures")

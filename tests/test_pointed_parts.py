@@ -541,7 +541,8 @@ def test_picking_one_of_two_same_named_files_reads_and_cites_only_the_picked_one
     record = store.read().get("request", retry).data
     assert record["pointed"]["read"] == [{"source": second, "file": picked["file"], "name": NAME}]
     (answer,) = store.read().find("answer", {"request": retry})
-    assert answer.data["cites"] == [{"quote": "Contents of the second file.", "source": second}]
+    cites = [{k: v for k, v in c.items() if v is not None} for c in answer.data["cites"]]
+    assert cites == [{"quote": "Contents of the second file.", "source": second}]
     assert first not in json.dumps(record["pointed"]) + json.dumps(answer.data)
 
 

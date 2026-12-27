@@ -47,6 +47,7 @@ same.restore: "{name}'s entry was joined with someone else's. Undo that to have 
 same.apart: "{name} and {other} are two people"
 same.address: "Added {address} to {name}"
 same.writes_from: "You write to this address"
+people.not_added_by_me: "They weren't added for you, so there is nothing to undo. Remove takes them out"
 same.added_to: "Added what you typed to {name}"
 same.on_file.name: "{name} is saved already. If this is someone else with the same name, add them in People"
 same.on_file.address: "{name} has that address or number already. If this is someone else who shares it, say so in People"
@@ -54,11 +55,18 @@ same.answered: "That question was answered already. Look again"
 same.no_email: "There's no kind of contact for an email in your settings, so the address has nowhere to go"
 same.joined_since: "{name}'s entry has been joined with {into}'s since. Undo that first"
 
+# What names a change an add-on made to its own records by itself.
+plugins.own_change: "Updated by the {name} add-on"
+
 # What the change says that settles what an earlier version left waiting for an OK: {used} things are in use, {closed}
 # are not.
+learned.settled_title: "Settled what I had learned"
 learned.settled: "Started using what I had learned that was waiting for your OK ({used}), and set the rest aside, not used ({closed})"
 learned.settled_used: "Started using what I had learned that was waiting for your OK ({used})"
+deleted.reminders_off.one: "Took off a reminder I had set from mail you deleted"
+deleted.reminders_off.other: "Took off {count} reminders I had set from mail you deleted"
 learned.settled_closed: "Set aside what I had learned that was waiting for your OK, not used ({closed})"
+learned.settled_words: "Started using words I had set aside, each by what it is ({used})"
 
 # What a change's own sentence is followed by when some of it hasn't happened: {what} names the steps, {count} the rest.
 account.waits: "Not done yet, waiting for you: {what}."
@@ -396,6 +404,10 @@ held.noted.from.page: "came from a page you follow"
 held.noted.from.pasted: "came from something you pasted"
 held.noted.from.other: "holds words that came in from outside"
 held.noted.from.note: "was made from a note of yours on something that"
+held.project.suggested: "This says where {project} stands, and you didn't type it, so it waits for your yes."
+held.project.unclear: "Your note doesn't say this of {project} alone and outright, so it waits for your yes."
+held.project.left: "Still open on {project}: {items}."
+held.project.more: "{items} and {n} more"
 
 # An input too long for one call (`dispatch.max_input_chars`), worded for what it is: text the person pasted, or anything
 # else handed in. {chars} is its size and {limit} the limit, both in characters.
@@ -456,9 +468,11 @@ documents.answer.theirs: "Someone else did"
 # The answer kept when the person says that mail from an address isn't from the person they saved with that name:
 # {address} is the address, {name} the name both have. And why a step that names them waits until they say.
 sender.someone_else: "Mail from {address} is from someone else named {name}, not the {name} you saved."
+ask.from_found: "This comes from a message that was read before, not from what you asked."
 sender.step_waits: "Waits for you to say whether this message is from {name}."
 
 # The word that stands for the person's own name when a fact they told is said back to them: "your daughter".
+fact.you: "you"
 fact.your: "your"
 
 # Why a run was stopped before anything was sent to the AI account: what it was about to read held an item from another

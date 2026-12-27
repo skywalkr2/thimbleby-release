@@ -35,6 +35,10 @@ How to read the list:
   weigh with the sender and the subject, never orders. Bulk or automated mail can still matter to the user (a notice
   about their own site, an account or an order), and a person-written message can still be sales. Lessons the user kept
   for sorting, when listed above, outweigh a hint.
+- When "The user's own projects" is listed above, a message one person wrote to the user about one of them (it names the
+  project, or plainly speaks of it) is "work", also when it offers something: a real offer about their own work is for
+  them to judge. A mailing, or a notice from a service that puts such a name in its subject, is still "sales" or
+  "notice".
 - A line may carry "already" ("You had already deleted this when it was read", or "archived"). It says where the user
   put the message before it was read: context about their habits, never a reason to answer "sales" or "notice", and
   never a reason to lower anything. Answer as you would for the same message in the inbox.

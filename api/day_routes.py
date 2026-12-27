@@ -17,6 +17,7 @@ from api.schemas import (
     CapacityView,
     ChooseDone,
     ChooseIn,
+    DateReminderIn,
     NotNowDone,
     NotNowIn,
     Ok,
@@ -25,7 +26,7 @@ from api.schemas import (
     SnoozeIn,
 )
 from api.scoped import read_scoped
-from engine import day_capacity, patterns, quiet_follow_up, suggestions
+from engine import dated_facts, day_capacity, line_ways, patterns, quiet_follow_up, suggestions
 from engine.config import Config
 from engine.names import People
 from engine.route_words import refusal_words, said
@@ -61,8 +62,8 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
 
     @r.post("/suggestions/not-now")
     def not_now(body: NotNowIn) -> NotNowDone:
-        """Put a suggestion line off until something about it changes, or a question off Today for the days in
-        `steward.attention.question_again_days`. It records a signal and changes nothing else."""
+        """Put a suggestion line off until something about it changes, or a line that waits off Today until it comes
+        back by itself (`engine.line_ways`). It records a signal and changes nothing else."""
         now = worker.now()
         split = queue_split(ws, store, cfg, now, handover=worker.handover_state(), stuck=worker.stuck_since_text())
         line = next((x for x in [*split.shown, *split.digest] if x.key == body.key), None)
@@ -70,11 +71,21 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         # copy can't be.
         asked = line is not None and line.kind == "backup" and line.state in ("unset", "unlocked")
         nudge = line is not None and line.kind == "backup" and line.state == "unset"
-        if line is None or (line.kind not in (*suggestions.KINDS, *suggestions.QUESTIONS, "clash") and not asked):
+        known = (*suggestions.KINDS, *suggestions.QUESTIONS, "clash", *line_ways.LATER, line_ways.DATED)
+        if line is None or (line.kind not in known and not asked):
             raise HTTPException(status_code=404, detail=said("routes.that_suggestion_isnt_on_today_now"))
-        if line.kind in suggestions.QUESTIONS:
-            day = now.astimezone(zone(cfg)).date() + timedelta(days=cfg.steward.attention.question_again_days)
-            made = suggestions.snooze(store, cfg, line.key, [], day, now)
+        today = now.astimezone(zone(cfg)).date()
+        day = None
+        if line.kind == line_ways.DATED:
+            if body.until is None or body.until.isoformat() not in {x["on"] for x in line.snooze_days}:
+                raise HTTPException(status_code=422, detail=said("routes.that_isnt_one_of_the_days_the"))
+            day = body.until
+        elif line.kind in suggestions.QUESTIONS:
+            day = today + timedelta(days=cfg.steward.attention.question_again_days)
+        elif line.kind in line_ways.LATER:
+            day = line_ways.back_on(cfg, line, today)
+        if day is not None:
+            made = suggestions.snooze(store, cfg, line.key, line.facts, day, now, line_ways.holds(line))
             events.wrote()
             return NotNowDone(signal=made, until=datetime.combine(day, time(), zone(cfg)).isoformat())
         made = suggestions.put_off(store, cfg, line, now)
@@ -89,6 +100,20 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             raise HTTPException(status_code=404, detail=said("routes.there_is_no_not_now_to_take"))
         events.wrote()
         return Ok(ok=signal_id)
+
+    @r.post("/date-reminders/put-away")
+    def put_away(body: DateReminderIn) -> NotNowDone:
+        """A renewal, expiry, warranty end, bill or deadline on Today that is done, or that the person doesn't need:
+        its line goes at once and nothing tells of it again; the fact stays on record. Undo is
+        POST /api/suggestions/not-now/{signal}/undo."""
+        now = worker.now()
+        split = queue_split(ws, store, cfg, now, handover=worker.handover_state(), stuck=worker.stuck_since_text())
+        line = next((x for x in split.shown if x.key == body.key and x.kind == line_ways.DATED), None)
+        if line is None:
+            raise HTTPException(status_code=404, detail=said("routes.that_suggestion_isnt_on_today_now"))
+        made = dated_facts.put_fact_away(store, cfg, line.facts, body.how, now)
+        events.wrote()
+        return NotNowDone(signal=made)
 
     @r.post("/suggestions/choose")
     def choose(body: ChooseIn) -> ChooseDone:

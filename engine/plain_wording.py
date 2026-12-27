@@ -378,6 +378,43 @@ def _told(sentence: str) -> bool:
     return any(told(clause, low, languages()[tag]) for clause in _CLAUSE.split(sentence) for tag, told in _TOLD.items())
 
 
+#: A clause that says when, before what is to be done then: "when a supplier writes, ...".
+_WHEN = re.compile(
+    r"^\W*(?:when|whenever|if|once|after|before|for|wenn|falls|sobald|nachdem|bevor|bei|für)\b[^,]*,\s*", re.I
+)
+_TO_DO = re.compile(
+    r"\b(?:should|must|to-?dos?|soll(?:te|ten|en)?|muss|müssen)\b"
+    r"|\b(?:is|are|isn't|aren't|as|ist|sind)\s+(?:not\s+|never\s+|keine\s+)?(?:work|arbeit)\b|,\s*not\s+work\b",
+    re.IGNORECASE,
+)
+_HOLDS_TO = re.compile(r"^\W*(?:always|never|don't|do\s+not|please|bitte|immer|nie|niemals)\s", re.IGNORECASE)
+#: Commands that are things as well ("print files", "a call sheet"), as the acts are: one counts only before an object.
+_THINGS_TOO = frozenset(
+    ["act", "answer", "call", "follow", "hand", "look", "mark", "name", "offer", "plan", "print"]
+    + ["set", "share", "show", "sign", "start"]
+)
+
+
+def says_what_to_do(text: str) -> bool:
+    """Whether a line tells somebody to do something, or says which messages are work, where it could have said only
+    what is so: "make a to-do for it", "when they write, ask for the date", "news from them isn't work"."""
+    said = plain(text)
+    if _TO_DO.search(said):
+        return True
+    tells = {w for language in languages().values() for w in language.tell}
+    for sentence in _SENTENCE.split(said):
+        rest = _WHEN.sub("", sentence)
+        if _HOLDS_TO.search(rest):
+            return True
+        first, second, *_ = [*(w.lower() for w in _words(rest)[:2]), "", ""]
+        act = _en_act(first) if first else None
+        if first in tells and first not in _THINGS_TOO and act is None:
+            return True
+        if (first in tells or (act is not None and act[1] == _BASE)) and _OBJECT.match(second):
+            return True
+    return False
+
+
 def hands_out_leave(text: str) -> bool:
     """Whether the text holds wording that hands out trust, standing or leave to act, in either language."""
     return _holds(text, "leave")
@@ -552,6 +589,37 @@ def without_what_for(text: str) -> str:
     """The text with each sentence that says what a thing is for put in the words that only say so, for a reader that
     looks for a leave given to somebody: "allows tenants to pay" says what a service does, and gives nobody leave."""
     return ". ".join(_for_what(s) or s for s in _SENTENCE.split(plain(text)) if _words(s))
+
+
+#: Where a meaning stops saying what a thing is and goes on to say what it does, sends or offers: a next sentence about
+#: it, a clause put on with "that" or "which", more said of it behind a comma, or examples of what it has.
+_TELLS_MORE = re.compile(
+    r"[.;]\s+(?=(?:it|they|this|these|sie|er|es|sends|offers|provides|delivers|emails|helps|lets)\s)"
+    r"|,\s+(?:that|which|who)\s+"
+    r"|\s+(?P<clause>that|which|who)\s+"
+    r"|,\s+(?=(?:the|an?|on|with|in|from|by|for|der|die|das|dem|den|ein|eine)\s)"
+    r"|,?\s+(?:such\s+as|like|including|for\s+example|wie\s+zum\s+beispiel)\s+"
+    r"|\s*[(](?:e\.g\.|such\s+as|like|including|for\s+example)\s"
+    r"|,?\s+(?:sending|offering|providing|emailing|delivering)\s+",
+    re.IGNORECASE,
+)
+_TAKES_BACK = re.compile(r"\b(?:not|never|no longer|isn't|doesn't|nicht|nie|kein\w*)\b", re.IGNORECASE)
+
+
+def what_it_is(text: str) -> list[str]:
+    """The openings of a word's meaning that may say what the thing is by themselves, the longest first: the whole, and
+    the text up to each place where it goes on to tell more. Not one that names nothing in particular ("a service"),
+    nor one whose rest takes it back ("a shop that is not ours")."""
+    said = " ".join(plain(text).split()).strip()
+    hollow = {w for language in languages().values() for w in language.sets["hollow"]}
+    found = [said]
+    for cut in reversed(list(_TELLS_MORE.finditer(said))):
+        head = said[: cut.start()].rstrip(" ,;:.-(")
+        if cut["clause"] and not re.match(r"\W*(?:an?|the|your|our|my|ein|eine|der|die|das)\s", head, re.IGNORECASE):
+            continue  # "somebody prefers that you ..." says what somebody wants, and "a shop that ..." what a shop is
+        if {w.lower() for w in _words(head)} - hollow and not _TAKES_BACK.search(said[cut.start() :]):
+            found.append(head)
+    return found
 
 
 def _spells(part: str, term: str) -> bool:

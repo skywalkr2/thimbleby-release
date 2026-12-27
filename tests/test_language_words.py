@@ -15,7 +15,7 @@ import yaml
 
 from engine import language_words as lw
 from engine.config import load_config
-from engine.config.schema import LanguageFile, ReportedSpeech, SecretWords
+from engine.config.schema import LanguageFile, ReportedSpeech, SecretWords, ToYou
 from engine.intake import repeats_someone
 from engine.language_words import language_words, shipped
 from engine.worker import is_live
@@ -33,6 +33,8 @@ ADDED = {
     "take_away_phrases",
     "one_day_patterns",
     "recurring_day_patterns",
+    "mail_treatment_patterns",
+    "sender_name_leads",
     "unnamed_item_phrases",
     "away_words",
     "own_document_phrases",
@@ -68,6 +70,7 @@ ADDED = {
     "unsure_words",
     "not_yet_words",
     "part_words",
+    "canceled_words",
     "project_over_words",
     "quote_skip_words",
     "name_title_words",
@@ -76,6 +79,7 @@ ADDED = {
     "project_stop_words",
     "project_restart_words",
     *(f"secrets.{name}" for name in SecretWords.model_fields),
+    *(f"to_you.{name}" for name in ToYou.model_fields),
 }
 
 
@@ -103,7 +107,12 @@ def list_settings() -> set[str]:
             if re.match(r"(list|dict)\[", str(info.annotation))
         }
 
-    return lists(LanguageFile, "") | lists(ReportedSpeech, "reported_speech.") | lists(SecretWords, "secrets.")
+    return (
+        lists(LanguageFile, "")
+        | lists(ReportedSpeech, "reported_speech.")
+        | lists(SecretWords, "secrets.")
+        | lists(ToYou, "to_you.")
+    )
 
 
 def test_every_list_setting_has_a_shipped_list_and_the_shipped_file_has_nothing_else():

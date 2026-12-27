@@ -313,7 +313,7 @@ test("one of two people a promise was made to is changed in their place: who goe
 });
 
 test("what the person goes to while a slow page is still closing a detail keeps the cursor: the search box, a row's menu (S-2058)", async ({ page }) => {
-  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.setViewportSize({ width: 960, height: 900 });
   const stoppedOn = { id: "REQ-1", version: 1, state: "failed", created_at: "2026-10-30T09:00:00Z", dismissed: false, first_go: false, stage_task: false, refused: false };
   const none = { changeset: null, note: null, source: null, source_title: null, waiting: null };
   await page.route("**/api/changes", (route) => route.fulfill({ json: [{ ...stoppedOn, ...none, title: { kind: "note", topic: "Printer dates" } }] }));

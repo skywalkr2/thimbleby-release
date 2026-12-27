@@ -14,6 +14,7 @@ from engine.evaluate import load_cases
 from engine.language_words import shipped
 from engine.names import Resolved
 from engine.titles import first_line, title_for
+from engine.today_queue import KINDS
 from engine.workspace import init_workspace
 from tests.batch_lines import listed
 from tests.conftest import DEMO_B, fixture_records
@@ -152,9 +153,10 @@ def test_the_queue_ranks_decisions_first_then_reviews(api):
     review = hand_in(client, base, worker, "production-checkin", topic="production check-in notes")
     hand_in(client, base, worker, "decision-for-pm")
     lines = client.get(f"{base}/today/queue").json()
-    # Lines with no time need the person today and keep the group order among themselves, setup gaps last.
+    # Lines with no time need the person today and keep the group order among themselves, setup gaps last. A reply owed
+    # is labeled as something to send and ordered with what is to be looked over, ahead of it.
     untimed = [line for line in lines if not (line.get("due") or line.get("needed_by") or line.get("at"))]
-    groups = [line["group"] for line in untimed]
+    groups = [KINDS[line["kind"]].among or line["group"] for line in untimed]
     assert groups == sorted(groups, key=["decide", "risk", "review", "send", "setup"].index)
     decision = next(line for line in lines if line["kind"] == "decision")
     assert decision["group"] == "decide" and decision["question"] and decision["text"]

@@ -32,12 +32,42 @@ export interface ConnectionCard {
 /** Whether a source is a mailbox or a calendar (so it belongs to an account), as opposed to a folder or a feed. */
 const isAccountSource = (s: Source): boolean => Boolean(s.account) || (s.reads ?? []).length > 0;
 
-/** The order of an account's parts: mail, mail the person sent, calendars, anything else; each group in the order listed. */
-export function partRank(s: Source): number {
+export type PartKind = "inbox" | "sent" | "deleted" | "calendar";
+
+/** What kind of part of an account a connection is: its inbox, the mail the person sent, the mail they deleted, or a calendar;
+ * none for a place that is no account (a folder or a feed), which is named by its own label. */
+export function partKind(s: Source): PartKind | null {
   const reads = s.reads ?? [];
-  if (reads.includes("mail")) return s.author ? 1 : 0;
-  if (reads.includes("calendar")) return 2;
-  return 3;
+  if (reads.includes("mail")) return s.role === "deleted" ? "deleted" : s.role === "sent" || s.author ? "sent" : "inbox";
+  if (reads.includes("calendar")) return "calendar";
+  return null;
+}
+
+/** What each part of one account is called, by its id: what it is in words. Parts of the same kind go by their own labels, and
+ * those whose labels are the same too are numbered, so no account shows two rows with one name. */
+export function partNames(parts: Source[], word: (kind: PartKind) => string): Map<string, string> {
+  const kindWord = (s: Source) => {
+    const kind = partKind(s);
+    return kind ? word(kind) : s.label;
+  };
+  const count = (names: string[], name: string) => names.filter((n) => n === name).length;
+  const kinds = parts.map(kindWord);
+  const named = parts.map((s, i) => (count(kinds, kinds[i]) > 1 ? s.label : kinds[i]));
+  const seen = new Map<string, number>();
+  return new Map(
+    parts.map((s, i) => {
+      if (count(named, named[i]) < 2) return [s.id, named[i]];
+      const n = (seen.get(named[i]) ?? 0) + 1;
+      seen.set(named[i], n);
+      return [s.id, `${named[i]} ${n}`];
+    }),
+  );
+}
+
+/** The order of an account's parts: mail, mail the person sent, mail they deleted, calendars, anything else; each group in the order listed. */
+export function partRank(s: Source): number {
+  const kind = partKind(s);
+  return kind ? ["inbox", "sent", "deleted", "calendar"].indexOf(kind) : 4;
 }
 
 const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase() && !!a && !!b;

@@ -1542,6 +1542,9 @@ Someone the workspace works with or tracks. Added by `person.add`; role, org, wh
 | `alias_sides` | list[NameSide] | `[]` | For a name every side has its own of ("Mr Smith", "Aunt May"): the sides the person said it means this one on. Kept with the answer to "Who is this?", and gone when the name is. |
 | `alias_sides[].name` | str | required | The name, as it is among their names. |
 | `alias_sides[].side` | str | required | The side, as the id of its top-level project. |
+| `unlisted` | bool | `False` | Kept only so that what they owe has someone to be on: an address the person wrote to with no name known for it, or a business. People leaves them out; naming them there puts them among the people. |
+| `added_after` | int \| None | `None` | How many messages the person had sent them when the assistant added them by itself. Empty for everyone the person added, named or said yes to. |
+| `seen_at` | date \| None | `None` | The day the person first opened or changed an entry the assistant added; until then it is new. |
 | `role` | str \| None | `None` | Their job or part in the work, in plain words. |
 | `team` | str \| None | `None` | The id of the team they belong to. |
 | `org` | str \| None | `None` | The id of the organization they work for; its name lives on that record. |
@@ -1672,7 +1675,9 @@ Something a person will do. Added by `action.add`, closed by `action.close`, dro
 | `status` | Literal['held', 'open', 'done', 'dropped'] | `'open'` | held: waiting for an owner to be picked. open: to be done. done: finished. dropped: closed because it is no longer needed; never done, never credited, never chased. |
 | `dropped_reason` | str \| None | `None` | Why it was dropped, in plain words; set when it is dropped. |
 | `notes` | str \| None | `None` | Extra detail about the action. |
-| `reply` | str \| None | `None` | The reply the assistant drafted for a question someone asked the person, ready to copy. Empty when no recorded fact holds the answer; the action's text then says what is missing. |
+| `reply` | str \| None | `None` | The reply the assistant drafted for a question someone asked the person, ready to copy. Empty when no recorded fact holds the answer; `reply_needs` then says what is missing. |
+| `reply_from` | list[Annotated[str, RefTo(kind='fact', blocks_delete=False)]] | `[]` | The ids of the facts the drafted reply's answer comes from, shown beside the draft to the person alone. |
+| `reply_needs` | str \| None | `None` | For a reply owed whose answer isn't known: what the person has to add, in a few words ('the date the proofs ship'). |
 | `secret_left_out` | bool | `False` | A password, a code or an account number was left out of the drafted reply, or of a to-do that is someone else's, because nobody asked for it to be given: said beside the draft, never in it. |
 | `reply_reviewed` | bool | `False` | False until the person approves the drafted reply or writes their own; a reply that is not reviewed is shown as a draft. |
 | `reply_owed` | bool | `False` | The action is a reply the person owes: someone's message asked them something and nothing has answered it yet (design 6.35). It is a line on Today with the drafted reply under it, and it ends when the person sends a reply, says it was answered another way, or says none is needed. |
@@ -1691,6 +1696,7 @@ Something a person will do. Added by `action.add`, closed by `action.close`, dro
 | `on_hold.entry` | str \| None | `None` | The id of the calendar entry that put it on hold because the entry was called off: the hold ends when the entry has a new date, or the person decides about the to-do when the entry is dropped. |
 | `on_hold.until` | datetime \| None | `None` | When the hold ends on its own: the start of the day it was given, in the person's time zone. From then the to-do is due, chased and shown again by its own dates; nothing else moves. |
 | `on_hold.source` | str \| None | `None` | The input the hold's words were read from, when they weren't the person's own: they are shown to the assistant as outside content. |
+| `asked_by_mail` | bool | `False` | The person asked for it in a message they sent (its source): its owner was asked that day. |
 | `told` | dict[Annotated[str, RefTo(kind='person', blocks_delete=False)], date] | `{}` | Who has been told about it: a person id mapped to the day they were told. |
 | `followed_up` | dict[Annotated[str, RefTo(kind='person', blocks_delete=False)], list[date]] | `{}` | Who has been chased about it: a person id mapped to the days they were chased, oldest first. A chase is not a notice (`told`) and never closes the action. |
 | `event` | str \| None | `None` | The id of the calendar entry it belongs to (the instance it sits on, for a series). |
@@ -1709,11 +1715,12 @@ Something a person will do. Added by `action.add`, closed by `action.close`, dro
 | `draft_offer.request` | str \| None | `None` | The drafting run's request, once the person said yes. |
 | `draft_offer.act` | str \| None | `None` | The pending message the drafting run made, once it did. |
 | `filed_by` | FiledBy \| None | see below | Why the assistant filed it under its project, when it chose the project itself (design 6.32): the signal, the word or domain that matched and the project. Set once by the applier; none for an item the person or the input placed. |
-| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given'] | required | The signal that decided. |
+| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given', 'message'] | required | The signal that decided. |
 | `filed_by.word` | str \| None | `None` | The word, domain or source that matched; none when people decided. |
 | `filed_by.person` | str \| None | `None` | For people: the id of the person whose side decided, the sender when it was the sender's. |
 | `filed_by.project` | str | required | The id of the project it was filed under. |
 | `filed_by.unsure` | bool | `False` | True only on an item an earlier version filed on a guess, which is still asked about (design 6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about. |
+| `filed_by.suggested` | str \| None | `None` | The project on another side that the message seems to be about, when its writer isn't somebody whose mail is filed there without asking. |
 | `promised_to` | list[Annotated[str, RefTo(kind='person', blocks_delete=True)]] | `[]` | For a promise, the ids of the people it was promised to; empty for a plain to-do (design 6.33). |
 | `basis` | Literal['inferred', 'said'] \| None | `None` | For a promise: said outright, or inferred by the assistant; never a confidence score. |
 | `said_by` | str \| None | `None` | The id of the person who said it, when the input names them. |
@@ -1755,11 +1762,12 @@ A question for a person; a decision is a question to the person. Added by `quest
 | `kind` | Literal['question', 'decision', 'action-notice', 'routing', 'impact'] | `'question'` | question: an ordinary question. decision: a choice for whoever decides, the person when nobody is named. action-notice: tells someone about an action. routing: asks the person who or what something is. impact: asks another area's contact how a change affects them. |
 | `projects` | list[str] | `[]` | The ids of the projects it is about. |
 | `filed_by` | FiledBy \| None | see below | Why the assistant filed it under its project, when it chose the project itself (design 6.32): the signal, the word or domain that matched and the project. Set once by the applier; none for an item the person or the input placed. |
-| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given'] | required | The signal that decided. |
+| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given', 'message'] | required | The signal that decided. |
 | `filed_by.word` | str \| None | `None` | The word, domain or source that matched; none when people decided. |
 | `filed_by.person` | str \| None | `None` | For people: the id of the person whose side decided, the sender when it was the sender's. |
 | `filed_by.project` | str | required | The id of the project it was filed under. |
 | `filed_by.unsure` | bool | `False` | True only on an item an earlier version filed on a guess, which is still asked about (design 6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about. |
+| `filed_by.suggested` | str \| None | `None` | The project on another side that the message seems to be about, when its writer isn't somebody whose mail is filed there without asking. |
 | `event` | str \| None | `None` | The id of the calendar entry it belongs to (the instance it sits on, for a series). |
 | `series` | str \| None | `None` | The id of the series it belongs to; it sits on the series' next instance. |
 | `secret_left_out` | bool | `False` | A password, a code or an account number was left out of its words, because nobody asked for it to be given to the person being asked: said beside the message to them, never in it. |
@@ -1824,6 +1832,7 @@ One input the workspace received, such as pasted text; the text is kept by its h
 | `watched.automatic` | str \| None | `None` | For mail: the kind of automatic mail its headers say it is (auto_reply, generated or bounce), none when they don't say. |
 | `watched.by_us` | bool | `False` | The author is one of the names the app publishes under. |
 | `watched.by_you` | bool | `False` | The change is the person's own work, from their source or their names. |
+| `watched.also_in` | list[str] | `[]` | For mail: the other watched sources that hold a copy of the same message, which was read once. |
 | `watched.credited_to` | str \| None | `None` | The person or team the source names as the author of all it holds, as an id. |
 | `excerpts` | Literal['allowed', 'never'] | `'allowed'` | never: the person allows using this source but never quoting it beyond a word or two; checks that compare drafts with sources apply a stricter limit to it. Set by the person only. |
 | `audience` | Audience \| None | see below | Who may see what it says, when its sender limited it (design 6.35): a question or reply drawn from it goes only to these people. None means no limit. The assistant may only narrow it (`source.limit`); the person widens it (`source.widen`). |
@@ -1998,11 +2007,12 @@ Something recorded as true, with the words that show it. Added by `fact` and by 
 | `evidence.source` | str | required | The id of the source the words come from, or "note" for the person's own note. |
 | `evidence.quote` | str | required | The exact words, as they appear in that source. |
 | `filed_by` | FiledBy \| None | see below | Why the assistant filed it under its project, when it chose the project itself (design 6.32): the signal, the word or domain that matched and the project. Set once by the applier; none for an item the person or the input placed. |
-| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given'] | required | The signal that decided. |
+| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given', 'message'] | required | The signal that decided. |
 | `filed_by.word` | str \| None | `None` | The word, domain or source that matched; none when people decided. |
 | `filed_by.person` | str \| None | `None` | For people: the id of the person whose side decided, the sender when it was the sender's. |
 | `filed_by.project` | str | required | The id of the project it was filed under. |
 | `filed_by.unsure` | bool | `False` | True only on an item an earlier version filed on a guess, which is still asked about (design 6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about. |
+| `filed_by.suggested` | str \| None | `None` | The project on another side that the message seems to be about, when its writer isn't somebody whose mail is filed there without asking. |
 | `trust` | Literal['trusted', 'untrusted'] | `'trusted'` | untrusted when it came from outside content. |
 | `key` | bool | `False` | True for the facts that matter most, which are always shown first. |
 | `as_of` | date \| None | `None` | The day the fact was true as of: the day the input it came from was received, unless a later input says otherwise. |
@@ -2166,11 +2176,12 @@ Something kept from an input that is not a fact, action or question. Added by `n
 | `question` | str \| None | `None` | The id of the question it adds to, if any: what an input says about a question. |
 | `source` | str \| None | `None` | The id of the source it came from, if any. |
 | `filed_by` | FiledBy \| None | see below | Why the assistant filed it under its project, when it chose the project itself (design 6.32): the signal, the word or domain that matched and the project. Set once by the applier; none for an item the person or the input placed. |
-| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given'] | required | The signal that decided. |
+| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given', 'message'] | required | The signal that decided. |
 | `filed_by.word` | str \| None | `None` | The word, domain or source that matched; none when people decided. |
 | `filed_by.person` | str \| None | `None` | For people: the id of the person whose side decided, the sender when it was the sender's. |
 | `filed_by.project` | str | required | The id of the project it was filed under. |
 | `filed_by.unsure` | bool | `False` | True only on an item an earlier version filed on a guess, which is still asked about (design 6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about. |
+| `filed_by.suggested` | str \| None | `None` | The project on another side that the message seems to be about, when its writer isn't somebody whose mail is filed there without asking. |
 | `trust` | Literal['trusted', 'untrusted'] | `'trusted'` | untrusted when it came from outside content. |
 
 ### `lesson` (LES-n)
@@ -2216,6 +2227,10 @@ What went wrong, why, and the guard that prevents a repeat. Added by `lesson.add
 | `applies_to.except` | list[Annotated[str, RefTo(kind='project', blocks_delete=True)]] | `[]` | With scope workspace, the projects it does not apply to. Dumped by alias, so the key is `except`. |
 | `guard` | str \| None | `None` | The check or behavior that prevents a repeat, in plain words. |
 | `signal` | str \| None | `None` | The correction it came from. |
+| `mail` | MailReach \| None | see below | Learned from one correction of a message: it is for mail from that sender and for that conversation only. Written by the app, never by the assistant's answer; empty for a lesson for any mail. |
+| `mail.sender` | str \| None | `None` | The sender's address, lower case; none when it isn't known. |
+| `mail.messages` | list[str] | `[]` | The ids of the message and of those it answers, which are its conversation. |
+| `instead_of` | str \| None | `None` | The wording the person said was wrong, when these are their own words for what is right instead. |
 
 ### `glossary_entry` (GLOSS-n)
 
@@ -2376,6 +2391,7 @@ One call to an AI provider. The engine writes it after each call, for usage and 
 | `input_tokens` | int \| None | `None` | Tokens sent, when the provider reports them. |
 | `output_tokens` | int \| None | `None` | Tokens received, when the provider reports them. |
 | `cached_input_tokens` | int \| None | `None` | Tokens sent that were read from the provider's cache. |
+| `cache_write_tokens` | int \| None | `None` | Tokens sent that were written to the provider's cache; none when it doesn't say. |
 | `cost_usd` | float \| None | `None` | What the call cost in US dollars; none when it can't be told. |
 | `equivalent_usd` | float \| None | `None` | On a flat-plan account (a subscription, or a model on this computer) a call costs nothing more, so its cost_usd stays empty; this is what the same call would have cost on a pay-per-use key, as an estimate. It is shown, labelled as an estimate, and never counted toward a spending limit. |
 | `cost_basis` | Literal['estimated', 'maybe_charged'] \| None | `None` | How the cost is known when it isn't the service's own figure or worked out from the tokens it reported. estimated: an answer came back with no figure, so the cost is the estimate. maybe_charged: the call may have reached the service and no answer came back (it timed out, the connection was lost, or the computer slept), so its estimate is counted until the service's own figures say otherwise. |
@@ -2422,7 +2438,7 @@ A correction by the person, the measure of how well the assistant does. The engi
 
 | Field | Type | Default | What it is |
 |---|---|---|---|
-| `kind` | Literal['sent_back', 'undone', 'dropped', 'reworded', 'pulled_back', 'draft_edited', 'held_declined', 'routed', 'set_aside', 'put_on_hold', 'taken_off_hold', 'kept', 'discarded', 'retired', 'narrowed', 'just_this_time', 'change_requested', 'answered_assistant', 'edited', 'not_now', 'no_reply_needed', 'missed', 'suggestion_dismissed', 'suggestion_chosen', 'review_time', 'answer_helpful', 'answer_not_helpful', 'confirmed', 'dismissed'] | required | What the person did: sent_back, undone, dropped or reworded something the assistant made; pulled_back an automatic change; draft_edited a draft before approving it; held_declined a held op; routed, said who a name or an owner is; set_aside, moved a mail item to the Set aside folder by hand; put_on_hold or taken_off_hold, changed whether an action waits for something; kept, discarded or retired a piece of what the assistant learned (a lesson, glossary entry, routing entry, style note or standing rule); narrowed, limited what a rule applies to; just_this_time, said a proposed piece of learning was right for this case but is not a pattern; change_requested, asked for something the assistant made to be changed, in a note on its row; answered_assistant, wrote an answer to a question the assistant asked them; edited, changed fields the assistant had set (the note says which, from what to what); not_now, put off the rules review line for its week (not a correction of anything the assistant made); no_reply_needed, said a reply the assistant thought was owed is not; missed, said in a sentence what the assistant missed (the note is their words); suggestion_dismissed, said "Not now" to a suggestion line on Today (the note says which line and what it was when put off, so it stays off until something about it changes; it is not a correction); suggestion_chosen, picked one of the choices a suggestion line offered (the note says which line, the choice and what the line was; it is not a correction); review_time, the seconds spent looking over the assistant's work on one screen (the note says which screen and how long; it is a measure, not a correction); answer_helpful or answer_not_helpful, said one answer from Ask helped or didn't (the ref is the answer; the note is "taken back" once the person undid it; a measure that teaches nothing by itself); confirmed, said "All looks good" to a batch of the assistant's work (no longer recorded: nothing done waits for an approval; kept for what an earlier version recorded); dismissed, let go of a batch in which something was refused (the ref is the request; the note is "taken back" once the person undid it; the person saw it and let it go, so it is neither a confirmation nor a correction). |
+| `kind` | Literal['sent_back', 'undone', 'dropped', 'reworded', 'pulled_back', 'draft_edited', 'held_declined', 'routed', 'set_aside', 'put_on_hold', 'taken_off_hold', 'kept', 'discarded', 'retired', 'narrowed', 'just_this_time', 'change_requested', 'answered_assistant', 'edited', 'not_now', 'no_reply_needed', 'missed', 'suggestion_dismissed', 'suggestion_chosen', 'review_time', 'answer_helpful', 'answer_not_helpful', 'confirmed', 'dismissed', 'not_needed'] | required | What the person did: sent_back, undone, dropped or reworded something the assistant made; pulled_back an automatic change; draft_edited a draft before approving it; held_declined a held op; routed, said who a name or an owner is; set_aside, moved a mail item to the Set aside folder by hand; put_on_hold or taken_off_hold, changed whether an action waits for something; kept, discarded or retired a piece of what the assistant learned (a lesson, glossary entry, routing entry, style note or standing rule); narrowed, limited what a rule applies to; just_this_time, said a proposed piece of learning was right for this case but is not a pattern; change_requested, asked for something the assistant made to be changed, in a note on its row; answered_assistant, wrote an answer to a question the assistant asked them; edited, changed fields the assistant had set (the note says which, from what to what); not_now, put off the rules review line for its week (not a correction of anything the assistant made); no_reply_needed, said a reply the assistant thought was owed is not; missed, said in a sentence what the assistant missed (the note is their words); suggestion_dismissed, said "Not now" to a suggestion line on Today (the note says which line and what it was when put off, so it stays off until something about it changes; it is not a correction); suggestion_chosen, picked one of the choices a suggestion line offered (the note says which line, the choice and what the line was; it is not a correction); review_time, the seconds spent looking over the assistant's work on one screen (the note says which screen and how long; it is a measure, not a correction); answer_helpful or answer_not_helpful, said one answer from Ask helped or didn't (the ref is the answer; the note is "taken back" once the person undid it; a measure that teaches nothing by itself); confirmed, said "All looks good" to a batch of the assistant's work (no longer recorded: nothing done waits for an approval; kept for what an earlier version recorded); dismissed, let go of a batch in which something was refused (the ref is the request; the note is "taken back" once the person undid it; the person saw it and let it go, so it is neither a confirmation nor a correction); not_needed, said a reminder of a dated fact is nothing they need (the refs are the facts; the note, in the app's own words, names the kind of day, who told of it and the fact, or is "taken back" once the person undid it). It teaches about that sender and that kind of day only, and is not counted as a mistake. |
 | `refs` | list[str] | `[]` | The ids of the records the correction is about. |
 | `run` | str \| None | `None` | The id of the AI run whose work was corrected, when there was one. |
 | `changeset` | str \| None | `None` | The id of the changeset the correction is about, when there is one. |
@@ -2613,7 +2629,7 @@ Someone the assistant offers to add to the people on file (design 6.22, "Learnin
 | `to_them` | int | `0` | How many messages the person sent them when it was offered. |
 | `status` | Literal['offered', 'kept', 'dismissed'] | `'offered'` | offered while it waits for the person; kept once they were added; dismissed. |
 | `offered_at` | datetime | required | When the assistant offered it. |
-| `person` | str \| None | `None` | The person it became, once kept. |
+| `person` | str \| None | `None` | The person it became, once kept; it stays when they are removed, so they aren't offered again. |
 | `may_be` | str \| None | `None` | The id of the person on file it may be, when the name is theirs or close to it: nobody is added, and the person is asked whether they are one person. |
 
 ### `audit_entry` (AUD-n)
@@ -2639,6 +2655,10 @@ The assistant's answer to a question the person asked, with the words it rests o
 | `cites` | list[Cite] | `[]` | The words the answer rests on. |
 | `cites[].quote` | str | required | The exact words. |
 | `cites[].source` | str \| None | `None` | Where they are: the help material, or a saved source's id. |
+| `cites[].record` | CitedRecord \| None | see below | The record of the workspace whose words they are. |
+| `cites[].record.kind` | str | required |  |
+| `cites[].record.id` | str | required |  |
+| `cites[].place` | Literal['guide', 'settings'] \| None | `None` | The user guide or the settings, when the words stand there and in no record. |
 | `asks` | str \| None | `None` | The question the answer puts to the person, when it needs their reply before it can answer; shown apart from the answer and kept word for word in the next message's packet. |
 
 ### `setting_proposal` (SETPROP-n)
@@ -2724,6 +2744,7 @@ What a watched item looked like when last read: its text is kept in the sources 
 | `message.in_sent` | bool \| None | `None` |  |
 | `message.reply_to` | list[str] | `[]` |  |
 | `message.automatic` | str \| None | `None` |  |
+| `headers_only` | bool \| None | `None` | A message read by its header lines alone, so what it says is not known from here. Empty on one saved before this was noted. |
 | `closed_by` | str \| None | `None` | The triage rule that closed its latest change, so Today leaves it out (a newsletter, say). |
 | `set_aside` | dict[str, str] \| None | `None` | For a mail item set aside as not work: {section (personal, sales or notices), rule, reason}, and {confirmed_at} once the person confirmed it (it is then deleted from the app after a short while), or {aged_out_at} when the app deleted its content because it had been listed for its days. Today leaves it out and counts it until it is confirmed; the Set aside folder lists it. |
 | `with_offer` | dict[str, str] \| None | `None` | For a mail item that waits with an area of life the assistant offered (`offer`, its id): the section, rule and reason the sorting had set it aside for, kept so it goes back as it was if the offer stops standing. It is in no list but the offer's until the person answers. |
@@ -3335,12 +3356,16 @@ A new action: something a person will do. Owners are people (name or id); leave 
 | `due_at_event` | bool | `False` | The date is the calendar entry's in `event` ('by Thursday's meeting', 'after the review'): it is due on the entry's day and moves when the entry moves. |
 | `project` | str \| None | `None` | Project id, if the action belongs to one. |
 | `filed_by` | FiledBy \| None | see below | Why the engine filed this under its project; set by the engine, never by the assistant. |
-| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given'] | required | The signal that decided. |
+| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given', 'message'] | required | The signal that decided. |
 | `filed_by.word` | str \| None | `None` | The word, domain or source that matched; none when people decided. |
 | `filed_by.person` | str \| None | `None` | For people: the id of the person whose side decided, the sender when it was the sender's. |
 | `filed_by.project` | str | required | The id of the project it was filed under. |
 | `filed_by.unsure` | bool | `False` | True only on an item an earlier version filed on a guess, which is still asked about (design 6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about. |
-| `reply` | str \| None | `None` | For an action that is a reply the person owes: the drafted reply, ready to copy, only when a recorded fact holds the answer, naming the fact it comes from. Left out when nothing recorded holds the answer. It stays marked as a draft until the person approves it. |
+| `filed_by.suggested` | str \| None | `None` | The project on another side that the message seems to be about, when its writer isn't somebody whose mail is filed there without asking. |
+| `reply` | str \| None | `None` | For an action that is a reply the person owes: the drafted reply, ready to copy, only when a recorded fact holds the answer. Plain words to the one who asked, as the person would write them, with a greeting by name when it is known; never a mention of facts, records or the app. Left out when nothing recorded holds the answer. It stays marked as a draft until the person approves it. |
+| `reply_from` | list[str] | `[]` | The ids of the facts the answer in `reply` comes from. The person alone sees them, beside the draft. |
+| `reply_needs` | str \| None | `None` | For a reply the person owes whose answer nothing recorded holds: what they will have to add, in a few words that finish "You'll need to add ..." ('the date the proofs ship'). It never goes in `text`. |
+| `asked` | bool | `False` | True only when the user, in a message they sent, asks its reader for this. `owners` is then the one reader who was asked, as the To line gives them, and the action counts as asked on the day the message was sent, so it waits for their answer. Refused for any other input and for words the message only quotes. |
 | `reply_owed` | bool | `False` | True for the one action that is the reply the person owes to a message that asks them something (owned by the person). The rules then read the message: automatic mail, mail the person sent and a message that says no reply is needed are refused. Leave it false for any other action. |
 | `event` | str \| None | `None` | The calendar entry it is for, when the input ties it to one. |
 | `series` | str \| None | `None` | The series of a repeating meeting it is for; it sits on the next instance. |
@@ -3659,11 +3684,12 @@ Record something the input states as true. Creates a fact record; evidence is re
 | `text` | str | required | The fact, as a statement. |
 | `project` | str \| None | `None` | Project id, if the fact is about one. |
 | `filed_by` | FiledBy \| None | see below | Why the engine filed this under its project; set by the engine, never by the assistant. |
-| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given'] | required | The signal that decided. |
+| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given', 'message'] | required | The signal that decided. |
 | `filed_by.word` | str \| None | `None` | The word, domain or source that matched; none when people decided. |
 | `filed_by.person` | str \| None | `None` | For people: the id of the person whose side decided, the sender when it was the sender's. |
 | `filed_by.project` | str | required | The id of the project it was filed under. |
 | `filed_by.unsure` | bool | `False` | True only on an item an earlier version filed on a guess, which is still asked about (design 6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about. |
+| `filed_by.suggested` | str \| None | `None` | The project on another side that the message seems to be about, when its writer isn't somebody whose mail is filed there without asking. |
 | `evidence` | EvidenceIn | required | The exact words from the input that justify this op. |
 | `evidence.quote` | str | required | The exact words from the input that justify this op. |
 | `key` | bool | `False` | True only for a fact that matters most to the project; it is shown first. |
@@ -3777,6 +3803,7 @@ Keep a lesson: what went wrong, why, and the guard that stops it happening again
 | `guard` | str \| None | `None` | The check or behavior that prevents a repeat, in plain words. |
 | `signal` | str \| None | `None` | The id of the correction it came from, if there is one. |
 | `kind_of_work` | str \| None | `None` | The kind of work the corrected item stands for, in a few words, when a later item of that kind may be meant too; leave it out when only the item itself is meant. |
+| `for_every` | str \| None | `None` | Only when learning from a correction of a message, and most often left out: the lesson is then for that sender and that conversation. When it holds whoever sends such a message: "words" when the user's own note says so (quote those words in evidence), or the id of an earlier lesson, from another sender's message, that says the same. |
 | `applies_to` | Scope | see below | What it applies to. |
 | `applies_to.task_kinds` | list[str] | `[]` | Task kinds it applies to; empty means all. |
 | `applies_to.records` | list[str] | `[]` | Record types or type.field targets it applies to; empty means all. |
@@ -3787,6 +3814,11 @@ Keep a lesson: what went wrong, why, and the guard that stops it happening again
 | `applies_to.except` | list[Annotated[str, RefTo(kind='project', blocks_delete=True)]] | `[]` | With scope workspace, the projects it does not apply to. Dumped by alias, so the key is `except`. |
 | `evidence` | EvidenceIn \| None | see below | The exact words from the input it rests on, if any. |
 | `evidence.quote` | str | required | The exact words from the input that justify this op. |
+| `mail` | MailReach \| None | see below |  |
+| `mail.sender` | str \| None | `None` | The sender's address, lower case; none when it isn't known. |
+| `mail.messages` | list[str] | `[]` | The ids of the message and of those it answers, which are its conversation. |
+| `placed` | list[str] | `[]` |  |
+| `instead_of` | str \| None | `None` |  |
 
 ### `lesson.update`
 
@@ -3870,11 +3902,12 @@ Keep something the input says that the person will want to read again and that i
 | `text` | str | required | What to keep, in the words of the thing itself. |
 | `project` | str \| None | `None` | Project id, if the note is about one. |
 | `filed_by` | FiledBy \| None | see below | Why the engine filed this under its project; set by the engine, never by the assistant. |
-| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given'] | required | The signal that decided. |
+| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given', 'message'] | required | The signal that decided. |
 | `filed_by.word` | str \| None | `None` | The word, domain or source that matched; none when people decided. |
 | `filed_by.person` | str \| None | `None` | For people: the id of the person whose side decided, the sender when it was the sender's. |
 | `filed_by.project` | str | required | The id of the project it was filed under. |
 | `filed_by.unsure` | bool | `False` | True only on an item an earlier version filed on a guess, which is still asked about (design 6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about. |
+| `filed_by.suggested` | str \| None | `None` | The project on another side that the message seems to be about, when its writer isn't somebody whose mail is filed there without asking. |
 | `question` | str \| None | `None` | The id of the open question it adds to, when the input says more about one. |
 
 ### `person.add`
@@ -3994,7 +4027,7 @@ The assistant's offer of people to add, read from the contact tally: each is an 
 | `group` | str \| None | `None` | Ops that must be undone together share a group name. |
 | `people` | list[PersonOfferIn] | `[]` | The people offered; none when none stands. |
 | `people[].address` | str | required | Their address, exactly as the list shows it. |
-| `people[].name` | str | required | The name to add them under: as the list shows it, or made plain from it when the list gives none. |
+| `people[].name` | str | required | The name to add them under, as the list shows it: a person's own, never a business's. |
 | `people[].why` | str | required | In a sentence, why this is someone the person deals with, from the counts and the name. |
 | `people[].relation` | str \| None | `None` | How they relate to the user in a few plain words ('your accountant'), only when the counts and the name make it plain; leave it out otherwise. Never a guess about private life. |
 
@@ -4077,11 +4110,12 @@ A question for a person, written for its reader. A decision is a question to who
 | `links[].url` | str | required | The address to open; a question to someone else needs one the recipient can open. |
 | `project` | str \| None | `None` | Project id, if the question is about one. |
 | `filed_by` | FiledBy \| None | see below | Why the engine filed this under its project; set by the engine, never by the assistant. |
-| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given'] | required | The signal that decided. |
+| `filed_by.by` | Literal['people', 'source', 'domain', 'alias', 'name', 'word', 'sender', 'thread', 'given', 'message'] | required | The signal that decided. |
 | `filed_by.word` | str \| None | `None` | The word, domain or source that matched; none when people decided. |
 | `filed_by.person` | str \| None | `None` | For people: the id of the person whose side decided, the sender when it was the sender's. |
 | `filed_by.project` | str | required | The id of the project it was filed under. |
 | `filed_by.unsure` | bool | `False` | True only on an item an earlier version filed on a guess, which is still asked about (design 6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about. |
+| `filed_by.suggested` | str \| None | `None` | The project on another side that the message seems to be about, when its writer isn't somebody whose mail is filed there without asking. |
 | `event` | str \| None | `None` | The calendar entry it is for, when the input ties it to one. |
 | `series` | str \| None | `None` | The series of a repeating meeting it is for; it sits on the next instance. |
 | `asks_about` | Literal['date', 'decision', 'design', 'mistake', 'other'] | `'other'` | What the question asks about: date (chasing when something will be done, or a promise), decision, design (how they do their own work, or its detail), mistake (an apparent contradiction with a recorded decision or fact: link both sides), or other. |
@@ -4225,7 +4259,7 @@ Add a dated line to a project's update log. The line is dated the day it is appl
 
 ### `record.set`
 
-Change one field of an existing record. Allowed fields: project status, phase, target, priority, summary, parent (the id of the project it belongs to), language (a tag such as en-US) and owner (a person's id); action text, due, notes, effort_minutes (about how long it takes, in whole minutes; set at once when the words quoted say it plainly and nobody set one, else asked) and remind_at (when to remind the person of a to-do or a dated fact, an ISO 8601 date-time with its offset; set at once when the quoted words hold the day); the entry (event) or series an action, question or fact belongs to (an id, or null); question title, text and needed_by (when it is needed: YYYY-MM-DD, or YYYY-MM-DDTHH:MM only when the words give a time; a vague time is left unset); person role, org, why_they_matter, side (personal, business or both) and relation (how they relate to the person, such as "my sister"). The new value must be valid for the field. Evidence is required for due, status, owners, target, owner, effort_minutes, remind_at and needed_by, and, when the input is someone else's (a mail, a page), for text, notes, role and why_they_matter too.
+Change one field of an existing record. Allowed fields: project status, phase, target, priority, summary, parent (the id of the project it belongs to), language (a tag such as en-US) and owner (a person's id); action text, due, notes, effort_minutes (about how long it takes, in whole minutes; set at once when the words quoted say it plainly and nobody set one, else asked) and remind_at (when to remind the person of a to-do or a dated fact, an ISO 8601 date-time with its offset; set at once when the quoted words hold the day); the entry (event) or series an action, question or fact belongs to (an id, or null); question title, text and needed_by (when it is needed: YYYY-MM-DD, or YYYY-MM-DDTHH:MM only when the words give a time; a vague time is left unset); person role, org, why_they_matter, side (personal, business or both) and relation (how they relate to the person, such as "my sister"). The new value must be valid for the field. Evidence is required for due, status, owners, target, owner, effort_minutes, remind_at and needed_by, for a project's summary and phase, and, when the input is someone else's (a mail, a page), for text, notes, role and why_they_matter too.
 
 | Field | Type | Default | What it is |
 |---|---|---|---|

@@ -35,6 +35,7 @@ function learned(
     given: 0,
     activated: "agreement",
     messages: 4,
+    handling: false,
     ...over,
   };
 }

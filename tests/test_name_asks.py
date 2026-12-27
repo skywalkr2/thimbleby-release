@@ -268,14 +268,31 @@ def test_a_message_that_cant_take_the_answer_keeps_its_question_whole(desk):
     assert desk.asked() == [ask] and desk.step(ask) == before
 
 
-@pytest.mark.parametrize("said", ["person", "business"])
+def test_leaving_a_name_as_it_is_keeps_the_words_adds_nobody_and_never_asks_it_again(desk):
+    note = desk.mail("Bring Wren Harrow the lamps", "Wren Harrow", BUSINESS_ID)
+    ask = desk.mail("When do the lamps come?", "Wren Harrow", BUSINESS_ID, op="question.add")
+    before = {kind: len(desk.store.read().list(kind)) for kind in ("person", "organization")}
+    desk.answer(note, left=True)
+    made = next(r["id"] for r in desk.step(note)["records"] if r["kind"] == "action")
+    todo = desk.store.read().get("action", made).data
+    assert todo["text"] == "Bring Wren Harrow the lamps" and todo["owners"] == []
+    assert desk.step(ask)["status"] == "undone", "a question has nobody to go to, so it is set aside"
+    assert {kind: len(desk.store.read().list(kind)) for kind in before} == before
+    assert desk.asked() == [] and desk.lines() == []
+    assert desk.learning() == [], "leaving a name says nothing about who it is"
+    # Another message that names them is another item: it is asked about.
+    later = desk.mail("Bring Wren Harrow the chairs", "Wren Harrow", BUSINESS_ID)
+    assert desk.asked() == [later]
+
+
+@pytest.mark.parametrize("said", ["person", "business", "left"])
 def test_one_undo_takes_back_everything_an_answer_did(desk, said):
     who = desk.person("Maud Orrin")
     changes = [desk.mail(f"Bring the lamps {n}", "Wren Harrow", s) for n, s in enumerate((BUSINESS_ID, PERSONAL_ID))]
-    if said == "person":  # a step that waits until the name is known, beside to-dos made with it open
+    if said != "business":  # a step that waits until the name is known, beside to-dos made with it open
         changes.append(desk.mail("When do the lamps come?", "Wren Harrow", BUSINESS_ID, op="question.add"))
     before = desk.everything()
-    question = desk.answer(changes[0], **({"person": who} if said == "person" else {"business": True}))
+    question = desk.answer(changes[0], **({"person": who} if said == "person" else {said: True}))
     assert desk.asked() == [] and desk.everything() != before
     (signal,) = desk.signals()
     assert signal.data["changeset"] == changes[0] and question in signal.data["refs"]

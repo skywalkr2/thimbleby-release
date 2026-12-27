@@ -28,9 +28,9 @@ def _version(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in str(text).split(".") if part.isdigit())
 
 
-def price_for(kind: str | None, model_id: str) -> dict[str, float] | None:
-    """The shipped price of a model of this kind of service, as {input, output, cached_input} per million tokens, or
-    None when the app ships none for it."""
+def price_for(kind: str | None, model_id: str) -> dict[str, float | None] | None:
+    """The shipped price of a model of this kind of service, as {input, output, cached_input, cache_write} per million
+    tokens, or None when the app ships none for it. `cache_write` is None where the service's page gives none."""
     service = _table().get(kind or "")
     found = version_of(model_id)
     if not isinstance(service, dict) or found is None:
@@ -43,6 +43,7 @@ def price_for(kind: str | None, model_id: str) -> dict[str, float] | None:
                 "input": float(entry["input"]),
                 "output": float(entry["output"]),
                 "cached_input": float(entry.get("cached_input", entry["input"])),
+                "cache_write": float(entry["cache_write"]) if entry.get("cache_write") is not None else None,
             }
     return None
 
@@ -60,6 +61,7 @@ def with_prices(kind: str | None, listing: dict[str, Any]) -> dict[str, Any]:
                 input_per_million=known["input"],
                 output_per_million=known["output"],
                 cached_input_per_million=known["cached_input"],
+                cache_write_per_million=known["cache_write"],
             )
             if known is not None
             else info

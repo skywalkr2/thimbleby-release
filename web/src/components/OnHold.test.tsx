@@ -238,3 +238,16 @@ test("words typed while a pause is still being saved are kept when the form is o
   await user.click(screen.getByRole("button", { name: "Pause" }));
   expect(screen.getByRole("textbox", { name: "What is it waiting for?" })).toHaveValue("the printer again");
 });
+
+test("a long reason for a pause is written whole, with a space each side of the name that is a link (S-2827)", async () => {
+  fakeApi({ "GET people": () => people });
+  const what = "word from Quinn Sample in writing that the hall is ours for the whole of the second weekend, with the keys and the code";
+  renderApp(<HoldPill what={what} />);
+  const link = await screen.findByRole("link", { name: "Quinn Sample" });
+  const pill = link.closest("[data-pill]")!;
+  expect(pill).toHaveTextContent(`Paused: ${what}`);
+  expect(link.previousSibling?.textContent).toMatch(/ $/);
+  expect(link.nextSibling?.textContent).toMatch(/^ /);
+  // The mark is a run of words that wraps where they do, never a flex line, which drops the spaces beside the link.
+  expect(pill.className).toMatch(/wraps/);
+});

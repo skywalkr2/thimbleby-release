@@ -11,7 +11,7 @@ import { entryFoldKey } from "../lib/entry-fold";
 import { useWords } from "../lib/wording";
 import { offWords, type DayEntries } from "./ScheduleGrid";
 import { groupKey, type GroupRef } from "./ScheduleGroupCard";
-import { calendarsOf, EntryButton, entryKey, type Calendars, type Entry } from "./ScheduleEntry";
+import { calendarsOf, EntryButton, entryKey, heldWords, type Calendars, type Entry } from "./ScheduleEntry";
 import styles from "./Schedule.module.css";
 
 /** What makes two days' all-day entries the same one. */
@@ -201,7 +201,11 @@ export function MonthGrid(props: {
                   </span>
                 )}
                 <span className="sr">
-                  {tn("schedule.month.day", all.length, { date: label })}
+                  {(() => {
+                    const held = heldWords([d], tn);
+                    if (held.length === 0 && all.length > 0) held.push(tn("schedule.meetings", all.length));
+                    return held.length > 0 ? t("schedule.month.day.held", { date: label, what: held.join(", ") }) : t("schedule.month.day.none", { date: label });
+                  })()}
                   {isOff ? `. ${offWords(offReason, t)}` : ""}
                 </span>
                 {all.length > 0 && (
@@ -244,7 +248,7 @@ export function MonthGrid(props: {
               <ul className={styles.titles}>
                 {listed.map((e, i) => (
                   <li key={`${entryKey(e, d.date)}:${i}`}>
-                    <EntryButton entry={e} date={d.date} calendars={props.calendars} time bare count={counted.get(e)} heldIn={heldIn.get(e)} join={joins(e, at)} selected={props.selected === entryKey(e, d.date)} onOpen={props.onOpen} t={t} />
+                    <EntryButton entry={e} date={d.date} calendars={props.calendars} time bare tight count={counted.get(e)} heldIn={heldIn.get(e)} join={joins(e, at)} selected={props.selected === entryKey(e, d.date)} onOpen={props.onOpen} t={t} />
                   </li>
                 ))}
                 {(more > 0 || (expanded && all.length > (rowPx === null ? props.limit : (fit?.cut ?? props.limit)))) && (
