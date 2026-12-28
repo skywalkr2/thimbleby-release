@@ -1134,10 +1134,13 @@ def cmd_import(args: argparse.Namespace) -> int:
     store = Store(ws.db_path)
     try:
         source = args.data_dir or ws.data_dir
-        if (source / ".cockpit" / "export").is_dir():
+        if (source / ".cockpit").is_dir():
             from engine.sync import load_folder
 
-            count = load_folder(store, source, ws.config())
+            try:
+                count = load_folder(store, source, ws.config())
+            except (ValueError, OSError) as err:  # said in one line, as every refusal is
+                raise StoreError(str(err)) from None
         else:
             count = import_data(store, source)
         left_out = values_left_out(store)

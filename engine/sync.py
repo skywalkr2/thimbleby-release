@@ -709,10 +709,12 @@ def _prune(folder: Path, start: Path) -> None:
 
 
 def read_manifest(folder: Path) -> dict[str, str]:
+    """The folder's own list of its files with their hashes; empty when it isn't there or can't be read."""
     try:
-        return json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+        listed = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    return listed if isinstance(listed, dict) else {}
 
 
 def read_index(folder: Path) -> dict[str, Entry]:
@@ -825,33 +827,24 @@ def write_folder(
 ARRIVING = "It may still be arriving from the other computer. Nothing was loaded; try again in a minute."
 
 
-def _whole_folder(folder: Path) -> dict[str, str]:
-    """The folder's own list of its files with their hashes, once every file of the machine copy it lists is there and
-    is what the list says. Raises ValueError when one isn't: the folder is still bringing in changes, or was damaged."""
-    listed = read_manifest(folder)
+def _whole_folder(folder: Path, listed: dict[str, str]) -> dict[str, dict[str, Path]]:
+    """The files of the machine copy a load reads, by part and name: those the folder's own list names, once every one
+    of them is there and is what the list says. The list is written last, so a folder without one hasn't come whole.
+    Raises ValueError when something is missing: the folder is still bringing in changes, or was damaged."""
+    parts: dict[str, dict[str, Path]] = {"export": {}, "files": {}, "sources": {}}
+    if not listed:
+        raise ValueError(f"The synced folder's list of its files ({MANIFEST}) is missing or can't be read. {ARRIVING}")
     for rel, digest in listed.items():
-        if not rel.startswith(tuple(f"{MACHINE}/{part}/" for part in ("export", "files", "sources"))):
+        part = next((p for p in parts if rel.startswith(f"{MACHINE}/{p}/")), None)
+        if part is None:
             continue
         path = sync_lock.confined(folder, rel)
         if not path.is_file():
             raise ValueError(f"{rel} is missing from the synced folder. {ARRIVING}")
         if _hash_file(path) != digest:
             raise ValueError(f"{rel} in the synced folder isn't whole. {ARRIVING}")
-    return listed
-
-
-def _refuse_unsaid(data: Path, listed: dict[str, str], parts: dict[str, dict[str, Path]]) -> None:
-    """A folder with no list of its files says nothing about one that didn't come, so its records do: every file and
-    every source they name has to be there."""
-    if listed:
-        return
-    for kind, named_by, part, end in (("file", "sha256", "files", ""), ("source", "content_hash", "sources", ".txt")):
-        path = data / f"{kind}.json"
-        items = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
-        for item in items:
-            name = item.get(named_by)
-            if name and f"{name}{end}" not in parts[part]:
-                raise ValueError(f"{MACHINE}/{part}/{name}{end} is missing from the synced folder. {ARRIVING}")
+        parts[part][rel.removeprefix(f"{MACHINE}/{part}/")] = path
+    return parts
 
 
 def load_folder(store: Any, folder: Path, cfg: Any = None) -> int:
@@ -869,25 +862,20 @@ def load_folder(store: Any, folder: Path, cfg: Any = None) -> int:
         if cfg is None:
             raise ValueError(sync_lock.NO_KEY)
         sealer = sync_lock.sealer_for(folder, cfg)
-    listed = _whole_folder(folder)
+    listed = read_manifest(folder)
+    whole = _whole_folder(folder, listed)
     private = private_dir(store.path.parent)
     private.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="thimbleby-folder-", dir=private) as tmp:
-        parts = {}
-        for part in ("export", "files", "sources"):
-            there = folder / MACHINE / part
-            found = {p.name: p for p in sorted(there.iterdir()) if p.is_file()} if there.is_dir() else {}
-            if part == "export":
-                found = {p.relative_to(there).as_posix(): p for p in sorted(there.rglob("*")) if p.is_file()}
-            parts[part] = sync_lock.open_all(sealer, f"{MACHINE}/{part}/", found, Path(tmp) / part)
+        parts = {
+            part: sync_lock.open_all(sealer, f"{MACHINE}/{part}/", found, Path(tmp) / part)
+            for part, found in whole.items()
+        }
         data = Path(tmp) / "export" if sealer is not None else export
         refuse_unless_empty(store)
-        _refuse_unsaid(data, listed, parts)
-        # A locked file proved itself when it opened; a plain one is what the folder's list says, else what it is named.
+        # A locked file proved itself when it opened; a plain one is what the folder's list says.
         digests = {
-            name: _hash_file(path)
-            if sealer is not None
-            else listed.get(f"{MACHINE}/sources/{name}", name.removesuffix(".txt"))
+            name: _hash_file(path) if sealer is not None else listed[f"{MACHINE}/sources/{name}"]
             for name, path in parts["sources"].items()
         }
         # The files go in once the records are known to be right, and before they are saved, so neither comes alone.

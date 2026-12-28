@@ -74,7 +74,10 @@ class _Words:
         self.paid, self.owed = of("receipt_paid_words"), of("receipt_owed_words")
         self.open_yet = of("dated_doubt_words", "not_yet_words")
         self.earlier, self.later = of("receipt_earlier_words"), of("receipt_next_words")
-        self.due, self.bill = of("dated_deadline_words"), of("receipt_bill_words")
+        self.due = of("dated_deadline_words")
+        # What calls a line a bill's: "due date" alone says only that it has a day.
+        named = [w for w in language_words(cfg.language, "receipt_bill_words") if not (self.due and self.due.search(w))]
+        self.bill = pattern(named)
         self.plain = of("receipt_bill_words", "dated_deadline_words", "receipt_paid_words", "receipt_line_words")
         self.locale = locale_of(cfg)
         bill = "|".join(re.escape(w) for w in language_words(cfg.language, "receipt_bill_words") if w.strip())
@@ -101,7 +104,8 @@ class _Words:
                 left = self.name.sub(" ", left)
             if self.plain:
                 left = self.plain.sub(" ", left)
-            rest = frozenset(w.casefold() for w in re.findall(r"[^\W\d_]{2,}", left))
+            # A number left over may be a second bill's ("17 was paid, 18 is due"), so it counts as a word.
+            rest = frozenset(w.casefold() for w in re.findall(r"[^\W_]{2,}|\d", left))
             amounts_here = frozenset(map(_value, amounts(text)))
             due = bool(self.due and self.due.search(text))
             bill = bool(self.bill and self.bill.search(text))
@@ -162,7 +166,7 @@ class Paid:
 def read(cfg: Any, title: str, text: str) -> Paid | None:
     """What a message says was paid; None when it doesn't say it is a receipt or that something was paid, or says that
     something is still owed. One with a sentence that names a payment beside a second amount or invoice ("$25 of the
-    $100", "invoice 17 was paid, but invoice 18 is due") is None too: which of them is settled isn't sure. A sentence
+    $100", "invoice 17 was paid, but invoice 18 isn't") is None too: which of them is settled isn't sure. A sentence
     that only speaks of paying ("once it is paid", "not paid"), that is about an earlier bill ("your last payment") or
     that names an amount of nothing says neither."""
     words = _Words(cfg)
@@ -180,7 +184,12 @@ def read(cfg: Any, title: str, text: str) -> Paid | None:
         and not (words.earlier and words.earlier.search(x.text))
         and all(number for _, number in x.amounts)
     ]
-    if any(len(x.amounts) > 1 or (x.due and len(x.names) > 1) for x in paid):
+    if any(
+        len(x.amounts) > 1
+        or (len(x.names) > 1 and (x.due or x.rest))
+        or (x.due and any(w.isdigit() for w in x.rest))  # "invoice 17 was paid. 18 is due"
+        for x in paid
+    ):
         return None
     return Paid(words, lines, paid) if paid else None
 

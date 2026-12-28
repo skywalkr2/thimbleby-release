@@ -9,12 +9,13 @@ import shutil
 import pytest
 
 from engine import files, sync
+from engine.cli import main
 from engine.intake import hand_in, source_text
 from engine.storage import Store, StoreError, export
 from engine.storage.export import _names, export_data, import_data
 from engine.sync import load_folder
 from engine.texts import read_text, text_path
-from engine.workspace import Workspace
+from engine.workspace import Workspace, init_workspace
 from tests.test_long_text import TEXT, apply, chapter
 from tests.test_long_text import env as env
 from tests.test_pipeline import NOW
@@ -33,6 +34,14 @@ def two_versions(env, tmp_path):
     other = Store(tmp_path / "other" / "thimbleby.db", cfg=cfg)
     yield tmp_path / "data", digests, other
     other.close()
+
+
+def write_list(folder):
+    """The list a synced folder keeps of its own files, written last."""
+    every = {
+        p.relative_to(folder).as_posix(): p for p in folder.rglob("*") if p.is_file() and p.name != "manifest.json"
+    }
+    (folder / sync.MANIFEST).write_text(json.dumps({r: sha(p.read_bytes()) for r, p in every.items()}), "utf-8")
 
 
 def is_empty(store) -> bool:
@@ -78,6 +87,7 @@ def test_a_synced_folder_with_a_text_or_a_file_that_is_not_whole_loads_nothing(t
     path = folder / ".cockpit" / "export" / "texts" / f"{next(iter(digests))}.txt"
     whole = path.read_bytes()
     path.unlink()
+    write_list(folder)
     with pytest.raises(StoreError, match="missing"):
         load_folder(other, folder)
     assert is_empty(other)
@@ -85,10 +95,12 @@ def test_a_synced_folder_with_a_text_or_a_file_that_is_not_whole_loads_nothing(t
     files = folder / ".cockpit" / "files"
     files.mkdir()
     (files / ("a" * 64)).write_bytes(b"something else")
+    write_list(folder)
     with pytest.raises(ValueError, match="doesn't match its name"):
         load_folder(other, folder)
     assert is_empty(other)
     shutil.rmtree(files)
+    write_list(folder)
     assert load_folder(other, folder) > 0
     with pytest.raises(StoreError, match="needs an empty database"):
         load_folder(other, folder)
@@ -150,6 +162,7 @@ def test_a_synced_folder_never_replaces_a_source_that_is_whole(two_versions, tmp
     for body, kept, offered in ((whole, whole, b"damaged"), (mended, b"half", mended)):
         (here / f"{sha(body)}.txt").write_bytes(kept)
         (machine / "sources" / f"{sha(body)}.txt").write_bytes(offered)
+    write_list(tmp_path / "folder")
     if refused:
         with pytest.raises(StoreError, match="enable the record plugins"):
             load_folder(other, tmp_path / "folder")
@@ -167,6 +180,7 @@ def test_a_full_disk_while_the_files_go_in_loads_nothing_and_leaves_no_part_of_o
     shutil.copytree(data, machine / "export")
     (machine / "sources").mkdir()
     (machine / "sources" / f"{sha(body)}.txt").write_bytes(body)
+    write_list(tmp_path / "folder")
 
     def full(source, target):
         target.write_bytes(b"As it")
@@ -207,8 +221,10 @@ def with_files(env, two_versions, tmp_path):
     for rel, item in sync.machine_files(store, ws).items():
         (folder / rel).parent.mkdir(parents=True, exist_ok=True)
         (folder / rel).write_bytes(item if isinstance(item, bytes) else item.path.read_bytes())
+    write_list(folder)
     name = f"{store.read().get('source', source).data['content_hash']}.txt"
     parts = {
+        "the record of the source": folder / sync.MACHINE / "export" / "source.json",
         "attachment": folder / sync.MACHINE / "files" / record.data["sha256"],
         "source": folder / sync.MACHINE / "sources" / name,
     }
@@ -220,21 +236,72 @@ def with_files(env, two_versions, tmp_path):
     return folder, parts, other, loaded
 
 
-@pytest.mark.parametrize("listed", [True, False])
 @pytest.mark.parametrize("fault", ["missing", "cut short"])
-@pytest.mark.parametrize("which", ["attachment", "source"])
-def test_a_folder_still_arriving_loads_nothing_and_loads_once_it_is_whole(with_files, listed, fault, which):
-    """With the folder's own list or without it, a file that didn't come or came in part refuses the load (A25, A26)."""
+@pytest.mark.parametrize("which", ["attachment", "source", "the record of the source"])
+def test_a_folder_still_arriving_loads_nothing_and_loads_once_it_is_whole(with_files, fault, which):
+    """A file the folder's own list names that didn't come, or came in part, refuses the load (A25, A26)."""
     folder, parts, other, loaded = with_files
-    if listed:
-        every = {p.relative_to(folder).as_posix(): sha(p.read_bytes()) for p in folder.rglob("*") if p.is_file()}
-        (folder / sync.MANIFEST).write_text(json.dumps(every), encoding="utf-8")
     whole = parts[which].read_bytes()
     parts[which].unlink() if fault == "missing" else parts[which].write_bytes(whole[:9])
     with pytest.raises(ValueError, match="Nothing was loaded"):
         load_folder(other, folder)
     assert is_empty(other) and not list(other.path.parent.rglob("*.loading"))
     parts[which].write_bytes(whole)
+    assert load_folder(other, folder) > 0 and loaded()
+
+
+@pytest.mark.parametrize("list_is", ["not there", "cut short", "no list"])
+@pytest.mark.parametrize("others", ["all there", "a source and its record not there"])
+def test_a_folder_without_its_own_list_has_not_come_whole(with_files, list_is, others):
+    """The list is written last, so without it nobody can tell what is still to come (A25)."""
+    folder, parts, other, loaded = with_files
+    late = [folder / sync.MANIFEST]
+    late += [parts["source"], parts["the record of the source"]] if others != "all there" else []
+    whole = {path: path.read_bytes() for path in late}
+    for path in late:
+        path.unlink()
+    if list_is != "not there":
+        late[0].write_bytes(whole[late[0]][:40] if list_is == "cut short" else b"[]")
+    with pytest.raises(ValueError, match="try again in a minute"):
+        load_folder(other, folder)
+    assert is_empty(other)
+    for path, body in whole.items():
+        path.write_bytes(body)
+    assert load_folder(other, folder) > 0 and loaded()
+
+
+@pytest.mark.parametrize("late", ["the list", "the records", "a listed file"])
+def test_the_import_command_says_in_one_line_that_a_folder_is_still_arriving(with_files, capsys, late):
+    folder, parts, _, _ = with_files
+    ws = init_workspace(folder.parent / "receiving", git=False)
+    ws.db_path.rename(folder.parent / "first.db")  # a new workspace has its own first records; a load needs none
+    Store(ws.db_path, cfg=ws.config()).close()
+    away = {"the list": folder / sync.MANIFEST, "the records": folder / sync.MACHINE / "export"}
+    away.get(late, parts["source"]).rename(folder.parent / "away")
+    assert main(["import", "-w", str(ws.root), str(folder)]) == 1
+    said = capsys.readouterr()
+    assert said.err.startswith("thimbleby: ") and said.err.count("\n") == 1 and "Loaded" not in said.out
+    store = Store(ws.db_path, cfg=ws.config())
+    kinds = store.read().kinds()
+    store.close()
+    assert not kinds
+
+
+@pytest.mark.parametrize("which", ["attachment", "source"])
+def test_a_file_that_goes_away_after_the_check_loads_nothing(with_files, monkeypatch, which):
+    folder, parts, other, loaded = with_files
+    opened, away = sync.sync_lock.open_all, folder.parent / "away"
+
+    def gone(sealer, prefix, found, target):
+        if prefix.endswith("export/"):
+            parts[which].rename(away)
+        return opened(sealer, prefix, found, target)
+
+    with monkeypatch.context() as patch, pytest.raises(OSError):
+        patch.setattr("engine.sync.sync_lock.open_all", gone)
+        load_folder(other, folder)
+    assert is_empty(other)
+    away.rename(parts[which])
     assert load_folder(other, folder) > 0 and loaded()
 
 

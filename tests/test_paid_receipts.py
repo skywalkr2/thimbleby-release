@@ -103,6 +103,13 @@ DUE = "due December 26, 2026."
         f"You paid $25 toward the $100 total. $100 {DUE}",
         f"Payment received: USD 60. EUR 60 {DUE}",
         f"Payment received: $60. €60 {DUE}",
+        f"Invoice 17 was paid, but invoice 18 is open. Invoice 18 is {DUE}",
+        f"Invoice 17 was paid and invoice 18 is still open. Payment is {DUE}",
+        f"Invoice 17 was paid, invoice 18 isn't. Payment is {DUE}",
+        f"Invoice 17 was paid. The other one is open. Payment is {DUE}",
+        f"Invoice 17 was paid. 18 is {DUE}",
+        f"Payment received for your $50 entry fee. The due date for your $50 entry is {DUE[4:]}",
+        f"You paid $100 for the application fee. The $100 application due date is {DUE[4:]}",
     ],
 )
 def test_what_is_not_shown_to_be_the_paid_bill_keeps_its_day(env, text):
@@ -118,6 +125,8 @@ def test_what_is_not_shown_to_be_the_paid_bill_keeps_its_day(env, text):
         f"Your receipt from Example Hosting. You paid $21.20. Your Example Hosting bill of $21.20 was {DUE}",
         f"Payment received for invoice 12. Invoice 12 is {DUE}",
         f"Payment received: $60. 60 USD {DUE}",
+        f"Invoice 17 and invoice 18 were paid. Invoice 18 was {DUE}",
+        f"You paid $21.20. Due date for the bill of $21.20: {DUE[4:]}",
         f"Payment received: $1,200.00 for invoice 12.\nInvoice 12: $1,200 {DUE}",
         f"Invoice 12\nTotal USD 90.00\nPayment {DUE}\nPaid in full.",
     ],
@@ -213,6 +222,15 @@ def test_the_question_about_a_day_says_what_is_due_and_to_whom(env):
 )
 def test_an_amount_is_a_number_with_a_currency(text, found):
     assert receipts.amounts(text) == found
+
+
+def test_a_to_do_for_the_invoice_that_is_still_open_stays(env):
+    ws, cfg, store = env
+    line = f"Invoice 18 is {DUE}"
+    todo = {"op": "action.add", "text": "Pay invoice 18", "owners": [cfg.workspace.user.person]}
+    todo |= {"due": "2026-12-26", "evidence": {"quote": line}}
+    cs_id, _ = hand_in(ws, cfg, store, f"Invoice 17 was paid, but invoice 18 is open. {line}", [todo])
+    assert "action.add" in [o["op"]["op"] for o in outcomes(store, cs_id)]
 
 
 def test_a_to_do_for_what_a_fee_was_paid_for_stays(env):
