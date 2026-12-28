@@ -1917,13 +1917,15 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             if taught is not None:
                 problems.append(Problem(taught[0], "hold", i, taught[1]))
         # A fact that isn't the person's own words never replaces one they trust on its own: it waits, and theirs
-        # stays the one in use.
+        # stays the one in use. Words they pasted may be somebody else's, so those wait too.
         if (
             isinstance(op, FactOp)
             and ctx.actor != "pm"
             and not ctx.confirmed_by_pm
             and facts_module.outside_replaces_trusted(
-                view, op.supersedes, _from_pm(view, ctx) and _op_trust(ctx, op) == "trusted"
+                view,
+                op.supersedes,
+                _from_pm(view, ctx) and not _note_brought(view, ctx) and _op_trust(ctx, op) == "trusted",
             )
         ):
             problems.append(Problem("outside-replaces", "hold", i, FACT_REPLACE_WAITS))
@@ -3325,8 +3327,8 @@ def _says_of_a_person(view: Any, ctx: Context, quote: str, person: str) -> bool:
 
 def _adds_a_way_to_reach(view: Any, ctx: Context, op: PersonContactOp) -> bool:
     """Whether a way to reach someone is added without asking: the words plainly give it for this one person, who has
-    none of that kind yet, and nobody else on file has it. One beside or instead of what is kept is a question; one
-    already kept for them changes nothing, so there is nothing to ask."""
+    none of that kind yet, and nobody else on file has it. One beside or instead of what is kept is a question, and so
+    is one in words the person pasted; one already kept for them changes nothing, so there is nothing to ask."""
     evidence = _evidence(op)
     kind = contact_kind(ctx.cfg, op.kind)
     if kind is not None and (them := view.get("person", op.person)) is not None:
@@ -3340,7 +3342,7 @@ def _adds_a_way_to_reach(view: Any, ctx: Context, op: PersonContactOp) -> bool:
         reach = reach_lists(other.data.get("how_to_reach"))
         if reach.get(kind) if other.id == op.person else any(v.casefold() == value for v in all_values(reach)):
             return False
-    return _says_of_a_person(view, ctx, evidence.quote, op.person)
+    return not _note_brought(view, ctx) and _says_of_a_person(view, ctx, evidence.quote, op.person)
 
 
 def _set_for_the_person(view: Any, ctx: Context, op: RecordSetOp, found: Any) -> bool:
@@ -6935,11 +6937,12 @@ def _own_note_kept_nothing(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 name,
                 level,
                 None,
-                f"This answer changes nothing, and the project {project.id} has no summary yet. If the person's "
+                f"This answer records nothing, and the project {project.id} has no summary yet. If the person's "
                 "note says anything of where it stands, set its first summary (record.set, kind project, field "
                 "summary) from the note and what is on file about it, quoting the note, and add nothing that is on "
-                "file already. If the note says nothing of the kind, answer again as you did: your answer stands "
-                "either way.",
+                "file already. If the note asks for something to be done, keep that as a to-do of the person's "
+                "(action.add, owned by them), or as whatever op does fit. If it says neither, answer again as you "
+                "did: your answer stands either way.",
             )
         ]
     return [
@@ -9582,6 +9585,8 @@ def _standing(tx: Tx, ctx: Context, op: Any = None) -> knowledge.Standing:
         and request is not None
         and request.data["origin"] == "pm"
         and not is_reported(_source_data(tx, request))
+        # Who does or approves a kind of work is power: said in words they pasted, it is not theirs yet.
+        and not (isinstance(op, RoutingAddOp) and _note_brought(tx, ctx))
         and _typed_note_evidence(ctx, op)
         and _words_are_theirs(ctx, op)
     ):

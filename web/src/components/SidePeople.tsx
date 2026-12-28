@@ -9,7 +9,7 @@ import { useSides } from "../lib/sides";
 import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
-import { Row } from "../ui/Row";
+import { Row, RowItem } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 import { Select } from "../ui/Select";
 import { MembershipEditor, useDateLines, useMembershipLines } from "./MembershipEditor";
@@ -96,9 +96,9 @@ export function SidePeople(props: { side: string }) {
         <RowList>
           {people.map((p) =>
             editing === p.id ? (
-              <li key={p.id}>
+              <RowItem key={p.id}>
                 <MembershipEditor side={props.side} person={p} personal={personal} addDate={adding} onDone={() => { setEditing(null); setAdding(false); }} />
-              </li>
+              </RowItem>
             ) : (
               <Row
                 key={p.id}

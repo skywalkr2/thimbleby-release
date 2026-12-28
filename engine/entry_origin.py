@@ -112,6 +112,8 @@ def same_sender(ctx: Any, view: Any, first: str | None, second: str | None) -> b
     from engine.set_aside import is_public_domain
     from engine.workspace import Workspace
 
+    if not isinstance(first, str) or not isinstance(second, str):
+        return False  # nothing there, or an add-on's record that keeps something else under that name
     ws = Workspace(ctx.store.path.parent)
     one, other = (mail_sender(ctx.store, view, ws, source, "").strip().lower() for source in (first, second))
     if not _domain(one) or not _domain(other):

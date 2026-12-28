@@ -22,10 +22,10 @@ SCREEN_REQUEST_OP = "screen.request"
 
 
 def _source_id(kind: str, data: dict[str, Any]) -> str | None:
-    """The input a record was made from: its own `source`; for a piece of knowledge, the one its evidence cites."""
-    if kind in KNOWLEDGE_KINDS:
-        return (data.get("evidence") or {}).get("source") or None
-    return data.get("source") or None
+    """The input a record was made from: its own `source`; for a piece of knowledge, the one its evidence cites. An
+    add-on's record may keep something else under that name (a passage it came from), which is no input."""
+    found = (data.get("evidence") or {}).get("source") if kind in KNOWLEDGE_KINDS else data.get("source")
+    return found if found and isinstance(found, str) else None
 
 
 def source_origin(source: Any) -> dict[str, Any] | None:

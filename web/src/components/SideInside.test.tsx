@@ -109,7 +109,23 @@ test("a side's page lists its projects and links to every project", async () => 
   expect(await screen.findByRole("heading", { name: "Still unknown" })).toBeInTheDocument();
 });
 
-test("a project that is not the top of a side lists nothing inside it", async () => {
+test("a project with projects inside it lists them on its page, each a link, the finished ones last (S-2924)", async () => {
+  const series = project("PRJ-series", "The orchard books", { parent: SIDE.project });
+  const books = [
+    project("PRJ-b1", "Autumn", { parent: series.id, completed: true, status: "Completed" }),
+    project("PRJ-b2", "Winter", { parent: series.id, open_actions: 2, status: "Active" }),
+  ];
+  show(series.id, series.name, [SIDE], {}, { "GET projects": () => [PERSONAL, project(SIDE.project, SIDE.name, { side: true }), BOOK, series, ...books] });
+  const list = await screen.findByRole("region", { name: "Projects inside this one" });
+  const rows = within(list).getAllByRole("listitem");
+  expect(rows.map((row) => within(row).getByRole("link").textContent)).toEqual(["Winter", "Autumn"]);
+  expect(rows[0]).toHaveTextContent("Active · 2 open to-dos");
+  expect(rows[1]).toHaveTextContent("Completed");
+  expect(within(list).queryByText(BOOK.name)).toBeNull();
+  expect(within(list).getByRole("button", { name: "Add a project" })).toBeInTheDocument();
+});
+
+test("a project with nothing inside it shows no list of projects", async () => {
   show(OTHER.id, OTHER.name, [SIDE]);
   await screen.findByRole("heading", { level: 1, name: OTHER.name });
   expect(screen.queryByRole("region", { name: "Areas" })).toBeNull();

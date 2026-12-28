@@ -65,6 +65,14 @@ for (const size of widths) {
       await page.getByRole("option", { name, exact: true }).click();
       const form = page.getByRole("form", { name: `What ${name} is here` });
       await expect(form.getByRole("textbox", { name: "Role 1" })).toBeFocused(LOADED);
+      // The form stands inside its card with room at both edges, so no label, box or focus ring touches the border.
+      const room = await form.evaluate((el) => {
+        const card = el.closest("ul")!.getBoundingClientRect();
+        const parts = [...el.querySelectorAll("h3, label, input, textarea, button")].map((part) => part.getBoundingClientRect());
+        return { left: Math.min(...parts.map((b) => b.left)) - card.left, right: card.right - Math.max(...parts.map((b) => b.right)) };
+      });
+      expect(room.left).toBeGreaterThanOrEqual(12);
+      expect(room.right).toBeGreaterThanOrEqual(12);
       await form.getByRole("textbox", { name: "Role 1" }).fill("peer consultant");
       await form.getByRole("button", { name: "Save" }).click();
       await expect(form).toHaveCount(0, LOADED);

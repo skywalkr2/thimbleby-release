@@ -1006,3 +1006,20 @@ def test_a_mail_that_moves_an_entry_of_the_persons_connected_calendar_asks_and_o
     _, statuses = from_mail(store, cfg, [{**moved, "id": own}])
     assert statuses == ["applied"]
     assert store.read().get("event", own).data["start"].startswith("2026-10-20")
+
+
+def test_an_add_ons_record_that_keeps_something_else_under_source_is_read_like_any_other(env):
+    """An add-on's record may hold a passage, not an input's id, in a field called `source`: whose it is, and where it
+    came from, are still answered."""
+    from types import SimpleNamespace
+
+    from engine.entry_origin import same_sender
+    from engine.origin import from_outside
+
+    ws, cfg, store = env
+    view = store.read()
+    passage = {"kind": "text", "chapter": 3, "quote": "the six o'clock ferry"}
+    record = SimpleNamespace(id="THG-1", kind="example/thing", data={"source": passage}, version=1, deleted=False)
+    assert made_by_person(view, record) is False
+    assert from_outside(view, record) is False
+    assert same_sender(SimpleNamespace(cfg=cfg, store=store), view, passage, source(store)) is False

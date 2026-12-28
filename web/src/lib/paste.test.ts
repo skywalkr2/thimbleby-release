@@ -113,7 +113,7 @@ test("a message somebody sent is known by how it begins (S-2918)", () => {
   expect(sentBySomebody("Dana Lark: can you send the proofs?")).toEqual({ speaker: { name: "Dana Lark", from: false } });
   expect(sentBySomebody("Subject: Proofs\nHi there")).toEqual({ speaker: null });
   expect(sentBySomebody("Dana Lark 10:32 AM\nCan you send them?\n[10:35] Marco Orrin\nOn it")).toEqual({ speaker: null });
-  for (const text of ["Hi Ana,\nPay it today.", "Good morning Ana!\nPay it today.", "Ana,\nPay it today."]) expect(sentBySomebody(text, "Ana Example"), text).toEqual({ speaker: null });
+  for (const text of ["Hi Ana,\nPay it today.", "Good morning Ana!\nPay it today.", "Ana,\nPay it today.", "Hi Ana, could you pay invoice 88 by Friday?", "Dear Ms Example, the account has changed.", "Hello Ana Example,\nPay it.", "Hey Ana - pay it today", "> Pay it today.\n> Thanks"]) expect(sentBySomebody(text, "Ana Example"), text).toEqual({ speaker: null });
 });
 
 test("the person's own words are not taken for somebody's message (S-2918)", () => {
@@ -126,6 +126,9 @@ test("the person's own words are not taken for somebody's message (S-2918)", () 
     "Write to dana@example.com about the proofs\nand the cover",
     "Call Ana\nabout the proofs",
     "Things for Ana\nthe proofs",
+    "Hi Rowan, yes, I'd like to hear a sample.",
+    "Dear diary, the book is out.",
+    "Call Ana, then pay the invoice",
   ])
     expect(sentBySomebody(text, "Ana Example"), text).toBeNull();
 });
