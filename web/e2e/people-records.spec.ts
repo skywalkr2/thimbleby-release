@@ -300,7 +300,7 @@ test.describe("People and record pages", () => {
     await expect(row).toBeVisible(LOADED);
     await row.getByRole("button", { name: /^More actions for/ }).click();
     await expect(page.getByRole("menuitem", { name: "Reassign…" })).toHaveCount(0);
-    await expect(page.getByRole("menuitem", { name: "Change this" })).toHaveCount(0);
+    await expect(page.getByRole("menuitem", { name: /^Correct / })).toHaveCount(0);
     await page.getByRole("menuitem", { name: "Edit" }).click();
     // Edit has every field: the words, the day, who does it and the project.
     await expect(row.getByRole("textbox", { name: "Title" })).toBeFocused(LOADED);

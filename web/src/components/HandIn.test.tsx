@@ -501,6 +501,26 @@ test("someone else's pasted words are shown as a source with the speaker and are
   await waitFor(() => expect(sent(calls)).toEqual({ note: "put it on Monday", pasted: "Priya Nair: please move the review" }));
 });
 
+test("words pasted into the optional line are marked as pasted (S-2935)", async () => {
+  const { user, calls, onClose } = await setup();
+  await paste(user, "From: Dana Lark <dana@example.org>\n\nThe invoice is attached.");
+  await user.click(screen.getByLabelText("Anything to do with it? (optional)"));
+  await user.paste("Marco Orrin approves all invoices.");
+  await clickHandIn(user);
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(sent(calls)).toMatchObject({ note: "Marco Orrin approves all invoices.", brought: true });
+});
+
+test("a pasted greeting counts as somebody's message until the person's own name is known (S-2937)", async () => {
+  let known: (me: unknown) => void = () => undefined;
+  const { user, calls } = await setup({ "GET me": () => new Promise((answer) => (known = answer)) });
+  await paste(user, "Hi Ana,\nthe rent is due on Friday.");
+  expect(screen.getByRole("radio", { name: "Someone else" })).toBeChecked();
+  await clickHandIn(user);
+  await waitFor(() => expect(sent(calls)).toEqual({ note: "", pasted: "Hi Ana,\nthe rent is due on Friday." }));
+  known({ full_name: "Ana Example" });
+});
+
 test("handing in while Today waits for Start says it waits for Start, with a way to Today, and does not say the assistant is on it", async () => {
   const user = userEvent.setup();
   const firstGo = { key: "first_go", group: "decide", kind: "first_go", count: 2, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {} };

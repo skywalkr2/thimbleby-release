@@ -173,6 +173,48 @@ def _event_set(view: Any, people: Any, op: dict[str, Any]) -> dict[str, Any] | N
     return _on("event_end", "event", value=_op("end"), from_value=_had("end"))(view, people, op)
 
 
+def _ending_in(number: Any) -> str | None:
+    """A tracking or order number as a question says it: its last characters, enough to tell two apart. The whole number
+    is only ever on the delivery's own page."""
+    text = _line(number)
+    return text[-6:] or None
+
+
+def delivery(view: Any, cfg: Any, op: dict[str, Any], entry_id: str | None) -> dict[str, Any] | None:
+    """What a mail or a carrier's page would change on a delivery that is on the schedule, or None when it isn't there:
+    the number or carrier that differs from the one kept first, as the one thing only the person can say, then the day
+    and how far it has got. The first is the question; the others come in with the same yes (`comes_with`)."""
+    from engine import deliveries, delivery_tracking
+
+    new = op["delivery"]
+    entry = view.get("event", entry_id) if entry_id else None
+    if entry is None:
+        entry = deliveries.match(view.list("event"), new.get("order"), new.get("tracking"))
+    kept = (entry.data.get("delivery") if entry is not None else None) or None
+    if kept is None or entry.data.get("cancelled"):
+        return None
+    about = {**(_item(view, "event", entry.id) or {}), "item": deliveries.entry_title(entry.data), "ask": STEP}
+    changes: list[dict[str, Any]] = []
+    for part in ("tracking", "order"):
+        if kept.get(part) and new.get(part) and not deliveries.same_number(kept[part], new[part]):
+            numbers = {"value": _ending_in(new[part]), "from_value": _ending_in(kept[part])}
+            changes.append({"step": f"delivery_{part}", **numbers})
+    there, given = kept.get("carrier"), new.get("carrier")
+    if there and given and not (cfg is not None and delivery_tracking.same_carrier(cfg, there, given)):
+        changes.append({"step": "delivery_carrier", "value": _line(given), "from_value": _line(there)})
+    start = _line(op.get("start"))
+    if start and (start != _line(entry.data.get("start")) or not kept.get("dated", True)):
+        # A parcel with no day yet stands on the day its mail came, which is no day to move it from.
+        before = _line(entry.data.get("start")) if kept.get("dated", True) else None
+        changes.append({"step": "event_move", "value": start, "from_value": before})
+    if new.get("status") != kept.get("status") and new.get("status") in ("out_for_delivery", "arrived"):
+        changes.append({"step": f"delivery_{'arrived' if new['status'] == 'arrived' else 'out'}"})
+    if not changes:
+        return {**about, "step": "edit", "field": "delivery"}
+    first, *others = ({**about, **change} for change in changes)
+    return {**first, "comes_with": others} if others else first
+
+
 def _agenda(view: Any, people: Any, op: dict[str, Any]) -> dict[str, Any] | None:
     kind = "event" if op.get("event") else "series"
     about = _item(view, kind, op.get(kind))
@@ -360,6 +402,11 @@ STEPS = frozenset(
         "event_move",
         "event_end",
         "event_cancel",
+        "delivery_tracking",
+        "delivery_order",
+        "delivery_carrier",
+        "delivery_out",
+        "delivery_arrived",
         "guests",
         "series_add",
         "series_link",

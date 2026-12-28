@@ -7,6 +7,7 @@ import { useAllFailures, useFailedSaves, useFailureOf, type FailedSave } from ".
 import { useWords } from "../lib/wording";
 import { Banner } from "./Banner";
 import { Button } from "./Button";
+import { IconButton } from "./IconButton";
 import { StateMark } from "./StateMark";
 import styles from "./NotSaved.module.css";
 
@@ -74,8 +75,9 @@ export function FailedSaveLine(props: { failedId: string; className?: string; /*
   return props.asItem ? <li className={props.className}>{line}</li> : line;
 }
 
-function FailureBanner(props: { failure: FailedSave }) {
+function FailureBanner(props: { id: string; failure: FailedSave }) {
   const { t } = useWords();
+  const { clear } = useFailedSaves();
   const [busy, setBusy] = useState(false);
   const { failure } = props;
   return (
@@ -84,17 +86,21 @@ function FailureBanner(props: { failure: FailedSave }) {
       tone="danger"
       data-not-saved-banner=""
       action={
-        <Button
-          size="sm"
-          icon="refresh"
-          loading={busy}
-          onClick={() => {
-            setBusy(true);
-            void Promise.resolve(failure.retry()).finally(() => setBusy(false));
-          }}
-        >
-          {t("action.try_again")}
-        </Button>
+        <>
+          <Button
+            size="sm"
+            icon="refresh"
+            loading={busy}
+            onClick={() => {
+              setBusy(true);
+              void Promise.resolve(failure.retry()).finally(() => setBusy(false));
+            }}
+          >
+            {t("action.try_again")}
+          </Button>
+          {/* A save the person no longer wants is put away, here and on its row; nothing else ends one that is always refused. */}
+          <IconButton size="sm" icon="close" label={failure.what ? t("state.not_saved.dismiss_named", { what: failure.what }) : t("state.not_saved.dismiss")} onPress={() => clear(props.id)} />
+        </>
       }
     >
       {failure.what ? t("state.not_saved.what", { what: failure.what }) : t("state.not_saved.that")} {failure.reason && `${failure.reason} `}
@@ -103,14 +109,14 @@ function FailureBanner(props: { failure: FailedSave }) {
   );
 }
 
-/** The saves that failed, as banners for the page's banner slot: each names the thing and has the one Try again, while the row it
+/** The saves that failed, as banners for the page's banner slot: each names the thing and has the one Try again and a way to put it away, while the row it
  * was made on keeps its not-done state and its own note. */
 export function FailureBanners() {
   const all = useAllFailures();
   return (
     <>
       {Object.entries(all).map(([key, failure]) => (
-        <FailureBanner key={key} failure={failure} />
+        <FailureBanner key={key} id={key} failure={failure} />
       ))}
     </>
   );

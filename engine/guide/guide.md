@@ -171,8 +171,9 @@ connected account may act, which one it is sent from; any change needs your appr
 To-dos and questions are on two tabs, each with its filters. Add a to-do with **Add a to-do** at the top. End it with a day or a
 repeat ("by Friday", "in 3 days", "every Friday") and what was read shows beside the box before you press Enter, with the title it will save when that differs; drop it there when it isn't what you meant. A day it can't read is named. The round mark on a
 to-do marks it done (with Undo); a question's button takes you to where it is answered. The row's menu, the three dots, has
-Add a note, Edit, Pause, Remind me, Change this (asks the assistant to change it with a note you write), Drop, and, for one
+Add a note, Edit, Pause, Remind me, Drop, and, for one
 that came from a page, feed or folder the assistant watches, **Not mine to track** (see Sources the assistant keeps reading).
+Open a to-do by its title: **Correct** with the assistant's name takes a note on what is wrong, and it looks again.
 When a to-do is done or dropped, the questions that were only about it close with it; Undo brings them back.
 A to-do with no date is listed at the foot under "Needs a date", with a date picker beside it; "Show N more coming up" lists
 the rest of the ones with dates. A to-do with no owner shows **Pick an owner** until you choose one.

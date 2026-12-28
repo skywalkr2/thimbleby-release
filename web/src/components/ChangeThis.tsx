@@ -1,4 +1,4 @@
-// Correcting what the assistant made, from the row's menu (design 6.8, 7.18). "Change this" takes a note and hands it to
+// Correcting what the assistant made, from the row's menu or a to-do's own button (design 6.8, 7.18). "Correct <the assistant>" takes a note and hands it to
 // the assistant; a question's own menu changes the question itself (reword it, ask someone else, drop it, mark it as
 // already sent), each at once with Undo. Both record the correction the assistant learns from.
 import { useOneEditor } from "../lib/one-editor";
@@ -8,6 +8,7 @@ import { api } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useFormSave } from "../lib/form-save";
 import { broughtText, type Said } from "../lib/own-words";
+import { sentBySomebody } from "../lib/paste";
 import { useWords } from "../lib/wording";
 import { clearDraft, draftKey, getDraft, setDraft } from "../lib/correction-draft";
 import { useAddOwnRequest } from "./HandIn";
@@ -20,7 +21,7 @@ import { undone } from "../lib/undo-outcome";
 /** The kinds of item a change can be asked for: an action, a question, a decision, a calendar entry or a fact. */
 export type ChangeKind = "action" | "question" | "decision" | "event" | "fact";
 
-/** Correcting one item of a change from What changed (design 7.3): the same route as "Change this", in the words "Correct" and
+/** Correcting one item of a change from What changed (design 7.3): the same route as "Correct <the assistant>", in the words "Correct" and
  * "Send correction". The note box has the record and its evidence beside it (`context`), says that sending asks the assistant
  * to revisit the item, and keeps what is written in `correction-draft`, so drawing the screen again (work arrived, the item
  * moved) never loses it; if the item's words changed under the note, the person is asked whether to keep it. */
@@ -34,7 +35,7 @@ export interface Correct {
   undoOptions?: ReactNode;
 }
 
-/** The "Change this" entry for a row's menu, and the note box it opens. `onClosed` runs when the box goes, so the row
+/** The "Correct <the assistant>" entry for a row's menu, and the note box it opens. `onClosed` runs when the box goes, so the row
  * can take focus back. With `correct`, the entry and the box are What changed's Correct. */
 export function useChangeThis(
   target: { kind: ChangeKind; id: string },
@@ -54,9 +55,13 @@ export function useChangeThis(
     if (kept && !open) setOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const send = (note: Said) =>
+  const me = useQuery({ queryKey: ["me"], queryFn: api.me, enabled: open });
+  // A correction is the person's own however it got into the box, so pasted words are theirs, as in Hand something in: unless they are
+  // plainly a message somebody sent, which goes beside their note as outside content.
+  const theirs = (note: Said) => note.pasted !== "" && !sentBySomebody(note.pasted, me.isPending ? null : me.data?.full_name);
+  const send = (note: Said & { text: string }) =>
     act(
-      () => api.changeThis(target.kind, target.id, note),
+      () => (theirs(note) ? api.changeThis(target.kind, target.id, { typed: note.text, pasted: "" }, true) : api.changeThis(target.kind, target.id, note)),
       (done) => {
         // A note that only puts the question off until a later day asks for no change.
         if (done.held_until) return answered(target.id, done, t("toast.change_asked"));
@@ -109,10 +114,11 @@ export function useChangeThis(
           explain={t("correct.explain")}
           context={correct.context}
           extra={correct.undoOptions}
+          outside={(said) => !theirs(said)}
         />
       </>
     ) : (
-      <NoteBox sends={[{ label: t("change.send"), run: send }]} onClose={close} />
+      <NoteBox sends={[{ label: t("change.send"), run: send }]} onClose={close} outside={(said) => !theirs(said)} />
     )
   ) : null;
   return { entry, form, open };

@@ -803,9 +803,10 @@ export const api = {
   /** Brings a retired or set-aside entry back into use, as the person's own Keep. */
   reuseKnowledge: (entry: string, readVersion: number) =>
     call<S["Applied"]>("POST", `knowledge/${id(entry)}/reuse`, { read_version: readVersion }),
-  /** "Change this" on a row the assistant made; a note, typed or pasted, is required. */
-  changeThis: (kind: string, item: string, note: Said) =>
-    call<S["ChangeRequested"]>("POST", `items/${id(kind)}/${id(item)}/change`, noteBody(note)),
+  /** Correcting something the assistant made; a note, typed or pasted, is required. `brought` says the note holds words the person
+   * pasted and sends as theirs. */
+  changeThis: (kind: string, item: string, note: Said, brought = false) =>
+    call<S["ChangeRequested"]>("POST", `items/${id(kind)}/${id(item)}/change`, brought ? { ...noteBody(note), brought } : noteBody(note)),
   rewordQuestion: (q: string, body: S["QuestionRewordIn"]) => call<S["Applied"]>("POST", `questions/${id(q)}/reword`, body),
   rerouteQuestion: (q: string, to: string) => call<S["Applied"]>("POST", `questions/${id(q)}/reroute`, { to }),
   /** Every open to-do and every open question, each with what its row shows. */

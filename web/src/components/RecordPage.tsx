@@ -145,7 +145,8 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   useEffect(() => {
     if (sidePage) window.location.replace(sidePage);
   }, [sidePage]);
-  // "Change this" sits in a menu beside the record's own actions, for the kinds of record it can be asked for.
+  // Correcting the assistant: a button of its own on a to-do, and in a menu beside the record's own actions for the other kinds of
+  // record it can be asked for.
   const change = useChangeThis({ kind: kind as ChangeKind, id });
   // A question also has its own menu: reword it, ask someone else, drop it, or say it was already sent.
   const questionFields = record.data?.fields;
@@ -173,7 +174,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   const stillOpen = ["open", "held", "sent"].includes(String(questionFields?.status ?? ""));
   const menu = [
     ...(kind === "question" ? questionMenu.entries : []),
-    change.entry,
+    ...(kind === "action" ? [] : [change.entry]),
     ...(kind === "action" || kind === "question" ? (stillOpen ? notMine.entries : []) : []),
   ];
   // A password or a code said in a fact, a note or a to-do is picked out of its words here.
@@ -779,7 +780,12 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
               {invite.buttons}
               {eventActs.menu.length > 0 && <RowMenu label={t("acts.event.menu")} actions={eventActs.menu} />}
               {waitingOnYou && <AnswerOnToday question={id} />}
-              {(CHANGEABLE.has(kind) || rememberEntry.length > 0) && <RowMenu label={heading} actions={[...(CHANGEABLE.has(kind) ? menu : []), ...rememberEntry]} />}
+              {[...(CHANGEABLE.has(kind) ? menu : []), ...rememberEntry].length > 0 && <RowMenu label={heading} actions={[...(CHANGEABLE.has(kind) ? menu : []), ...rememberEntry]} />}
+              {kind === "action" && data && (
+                <Button aria-expanded={change.open} data-correct="" onClick={change.entry.run}>
+                  {change.entry.label}
+                </Button>
+              )}
               {kind === "action" && data && todoEdit.entry && (
                 <Button ref={editButton} onClick={todoEdit.entry.run}>
                   {t("record.edit")}

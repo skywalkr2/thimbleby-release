@@ -197,3 +197,27 @@ def test_a_close_by_the_person_carries_no_input_facts(api):
     close(store, one)
     row = done_row(client, one)
     assert (row["source_kind"], row["source_by"], row["reason"]) == (None, None, None)
+
+
+def test_a_to_do_that_waits_for_an_owner_is_finished_and_undo_lets_it_wait_again(api):
+    client, store, _cfg = api
+    held = make(store, "Confirm the hall booking", owners=[], status="held")
+    asks = {
+        "title": "Who confirms the hall booking?",
+        "to": ME,
+        "kind": "routing",
+        "resolves": {"kind": "owner", "action": held},
+        "status": "open",
+    }
+    with store.transaction() as tx:
+        question = tx.create("question", asks, _PM).id
+    assert client.post(f"/api/actions/{held}/status", json={"status": "done"}).status_code == 200
+    done = store.read().get("action", held).data
+    # Nobody is credited with work that had no owner; the person is the one who said it was done.
+    assert (done["status"], done["done_by"], done["reported_by"]) == ("done", [], ME)
+    assert store.read().get("question", question).data["status"] == "dropped"
+    assert held in [r["id"] for r in client.get("/api/open-items/done").json()["actions"]]
+    assert client.post(f"/api/actions/{held}/status", json={"status": "open"}).status_code == 200
+    back = store.read().get("action", held).data
+    assert (back["status"], back["done_by"], back["reported_by"]) == ("held", [], None)
+    assert store.read().get("question", question).data["status"] == "open"

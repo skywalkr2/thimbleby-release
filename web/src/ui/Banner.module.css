@@ -1,4 +1,4 @@
-/* One banner style for the offline bar and every account banner: a line of icon, words and at most one button; on a narrow window the words wrap and the
+/* One banner style for the offline bar and every account banner: a line of icon, words, at most one button and a way to put it away; on a narrow window the words wrap and the
    button drops under them, never onto two lines of its own. */
 .banner {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0;

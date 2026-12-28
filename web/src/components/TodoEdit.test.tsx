@@ -71,14 +71,14 @@ test("the title reads the same in the list and in the editor, with no date added
   expect(calls.some((c) => c.route === "POST records/edit")).toBe(false);
 });
 
-test("the menu has one Edit, no Edit… and no Change this or Reassign, and Drop is its own red section at the end", async () => {
+test("the menu has one Edit, no Edit… and no Correct or Reassign, and Drop is its own red section at the end", async () => {
   const user = userEvent.setup();
   serve();
   renderApp(<OpenItems />);
   await menuOf(user);
   const items = screen.getAllByRole("menuitem").map((m) => m.querySelector('[slot="label"]')?.textContent ?? m.textContent);
   expect(items).toContain("Edit");
-  for (const gone of ["Edit…", "Change this", "Reassign…"]) expect(items).not.toContain(gone);
+  for (const gone of ["Edit…", "Correct Helper", "Reassign…"]) expect(items).not.toContain(gone);
   expect(items[items.length - 1]).toBe("Drop");
   expect(screen.getByRole("menuitem", { name: /^Drop/ })).toHaveAttribute("data-danger");
   expect(screen.getAllByRole("separator").length).toBeGreaterThanOrEqual(1);

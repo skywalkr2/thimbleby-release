@@ -27,10 +27,19 @@ CHANGEABLE: dict[str, str] = {
 
 
 def request_change(
-    ws: Workspace, store: Store, cfg: Config, kind: str, record_id: str, note: str, pasted: str = ""
+    ws: Workspace,
+    store: Store,
+    cfg: Config,
+    kind: str,
+    record_id: str,
+    note: str,
+    pasted: str = "",
+    *,
+    brought: bool = False,
 ) -> tuple[str | None, str]:
-    """Record the correction and queue the work for the note, and for what was `pasted` beside it. Only the words the
-    person typed are the correction's. Returns the request made and the signal's id."""
+    """Record the correction and queue the work for the note, and for what was `pasted` beside it. Only the note's
+    words are the correction's. `brought`: the note holds words the person pasted and sent as theirs, so a step that
+    reaches further than the work asks first. Returns the request made and the signal's id."""
     from engine.dispatcher import signal
 
     record_kind = CHANGEABLE.get(kind)
@@ -42,7 +51,9 @@ def request_change(
     if view.get(record_kind, record_id) is None:
         raise IntakeError(f"There is no {kind} {record_id}.")
     item = (record_kind, record_id)
-    request = note_as_input(ws, store, cfg, item=item, text=note, pasted=pasted, route="change_requested")
+    request = note_as_input(
+        ws, store, cfg, item=item, text=note, pasted=pasted, route="change_requested", brought=brought
+    )
     first: dict[str, Any] | None = next(iter(view.ledger(kind=record_kind, record_id=record_id)), None)
     made = first["changeset"] if first is not None else None
     signal_id = signal(store, "change_requested", [record_id], note=" ".join(note.split()), changeset=made)

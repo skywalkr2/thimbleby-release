@@ -8,6 +8,7 @@ import { useId, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { draftsNotes, dropToast, notesWords } from "../lib/drop-notes";
 import { useAct } from "../lib/act";
+import { useFailedSaves } from "../lib/toasts";
 import { useWords } from "../lib/wording";
 import type { MenuAction } from "./RowMenu";
 import { Button } from "../ui/Button";
@@ -17,6 +18,7 @@ import { Actions } from "../ui/Actions";
 export function useDropAction(action: { id: string; drop_notes?: S["DropNotesView"] | null }, onClosed?: () => void): { entry: MenuAction; form: ReactNode } {
   const { t, tn } = useWords();
   const act = useAct();
+  const failed = useFailedSaves();
   const id = useId();
   const [asking, setAsking] = useOneEditor(`${action.id}:drop`);
   const [reason, setReason] = useState("");
@@ -40,7 +42,12 @@ export function useDropAction(action: { id: string; drop_notes?: S["DropNotesVie
             ...dropToast(done, t("toast.action_dropped"), (said) => t("toast.action_dropped_note", { notes: said }), { t, tn }),
             undo: () => api.undo(done.changeset),
           }),
-        ).then((done) => done && close());
+        ).then((done) => {
+          if (!done) return;
+          // A save of it that was refused before no longer matters.
+          failed.clear(action.id);
+          close();
+        });
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") close();

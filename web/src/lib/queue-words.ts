@@ -79,6 +79,7 @@ const FULLER: Record<string, Partial<Record<"q" | "k" | "will", "value" | "from_
   set: { will: "from_value" },
   set_long: { will: "from_value" },
   clear: { will: "from_value" },
+  event_add: { q: "value", will: "value" },
   event_move: { k: "from_value", will: "from_value" },
   event_end: { will: "from_value" },
   event_cancel: { q: "value" },
@@ -97,6 +98,8 @@ const FULLER: Record<string, Partial<Record<"q" | "k" | "will", "value" | "from_
 function stepWords(held: S["HeldAsk"], part: "q" | "a" | "k" | "will", t: T): string {
   // Several changes to one project in one question: what a yes does is each of them, said one after the other.
   if (held.step === "standing" && part === "will") return newsLines(held, t).join(" ");
+  // News of a parcel can change its day, its number and its state at once: the question asks the first, and what a yes does is all of them.
+  if (part === "will" && held.comes_with?.length) return [{ ...held, comes_with: [] }, ...held.comes_with].map((each) => stepWords(each, "will", t)).join(" ");
   const long = held.step === "set" && Math.max((held.value ?? "").length, (held.from_value ?? "").length) > SAID_WHOLE;
   const step = long ? "set_long" : (held.step ?? "other");
   const fuller = part === "a" ? undefined : FULLER[step]?.[part];

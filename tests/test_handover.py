@@ -174,6 +174,114 @@ def test_a_folder_still_syncing_is_never_loaded(two):
     assert projects(b, cfg_b) == []
 
 
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize(
+    "listed", ["nothing", "an unreadable list", "only the history and the counters", "all but one kind"]
+)
+def test_a_folder_whose_list_has_not_come_whole_is_never_loaded_or_written_over(two, listed, held):
+    """The list comes last. Until it is whole the folder is no new one, and what is in it is no empty workspace."""
+    import json
+
+    from engine.handover import Refused, open_workspace, release
+
+    a, cfg_a, b, cfg_b, folder = two
+    change(a, cfg_a, "Harbor survey")
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+    release(a, cfg_a)
+    if held:  # this computer has a copy from before, and the other one went on
+        open_workspace(b, cfg_b)
+        release(b, cfg_b)
+        open_workspace(a, cfg_a)
+        change(a, cfg_a, "Later work")
+        write(a, cfg_a)
+        release(a, cfg_a)
+    before = projects(b, cfg_b)
+    path = folder / ".cockpit" / "manifest.json"
+    whole = path.read_text(encoding="utf-8")
+    names = json.loads(whole)
+    if listed == "nothing":
+        path.unlink()
+    elif listed == "an unreadable list":
+        path.write_text("[]", encoding="utf-8")
+    else:
+        last = ("ledger.jsonl", "_sequences.json")
+        gone = (lambda rel: not rel.endswith(last)) if "only" in listed else (lambda rel: rel.endswith("/project.json"))
+        kept = {rel: digest for rel, digest in names.items() if "/export/" not in rel or not gone(rel)}
+        path.write_text(json.dumps(kept), encoding="utf-8")
+    export = {p.name: p.read_bytes() for p in (folder / ".cockpit" / "export").rglob("*") if p.is_file()}
+    for _ in range(2):
+        with pytest.raises(Refused):
+            open_workspace(b, cfg_b)
+    assert projects(b, cfg_b) == before
+    assert {p.name: p.read_bytes() for p in (folder / ".cockpit" / "export").rglob("*") if p.is_file()} == export
+    path.write_text(whole, encoding="utf-8")
+    assert open_workspace(b, cfg_b).action == "loaded"
+    assert projects(b, cfg_b) == projects(a, cfg_a)
+
+
+def test_a_first_copy_this_computer_was_still_writing_is_finished_by_it(two):
+    from engine.handover import open_workspace
+
+    a, cfg_a, _, _, folder = two
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+    (folder / ".cockpit" / "manifest.json").unlink()
+    assert open_workspace(a, cfg_a).action == "first"
+
+
+def test_another_history_that_arrives_after_the_two_were_compared_is_asked_about(two, monkeypatch):
+    """What is loaded has to go on from this computer's own history, whatever a sync brought in between."""
+    import shutil
+
+    from engine import handover
+    from engine.handover import Diverged, open_workspace, release
+
+    a, cfg_a, b, cfg_b, folder = two
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+    release(a, cfg_a)
+    open_workspace(b, cfg_b)
+    release(b, cfg_b)
+    shared = folder.with_name("as it was shared")
+    shutil.copytree(folder, shared)
+    change(a, cfg_a, "Made on A")
+    write(a, cfg_a)
+    release(a, cfg_a)
+    other = folder.with_name("the other branch")
+    shutil.copytree(folder, other)
+    shutil.rmtree(folder)
+    shutil.copytree(shared, folder)
+    change(b, cfg_b, "Made on B")
+    write(b, cfg_b)
+    release(b, cfg_b)
+    real = handover.load_from_folder
+
+    def arrives(ws, cfg, *mine):
+        shutil.rmtree(folder)
+        shutil.copytree(other, folder)
+        return real(ws, cfg, *mine)
+
+    ledger = handover._local_ledger(b)
+    monkeypatch.setattr(handover, "compare", _newer_once(handover.compare))
+    monkeypatch.setattr(handover, "load_from_folder", arrives)
+    with pytest.raises(Diverged, match="both have changes"):
+        open_workspace(b, cfg_b)
+    assert "Made on B" in projects(b, cfg_b) and "Made on A" not in projects(b, cfg_b)
+    assert handover._local_ledger(b) == ledger
+
+
+def _newer_once(compare):
+    """The first look finds the folder a legitimate newer version; every later one is the real comparison."""
+    looks = []
+
+    def look(mine, theirs):
+        looks.append(1)
+        return "folder_newer" if len(looks) == 1 else compare(mine, theirs)
+
+    return look
+
+
 def test_conflict_copies_are_shown_and_never_loaded(two):
     from engine.handover import conflict_copies, open_workspace, release
 

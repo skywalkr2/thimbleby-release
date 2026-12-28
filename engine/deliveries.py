@@ -84,16 +84,18 @@ def match(
     side: str | None = None,
     shop_of: Callable[[Any], str | None] | None = None,
     side_of: Callable[[Any], str | None] | None = None,
+    number_is_theirs: Callable[[Any], bool] | None = None,
 ) -> Any | None:
     """The entry for the delivery with this order number or tracking number, among `entries` (records of the calendar):
     one that has a delivery, with the same tracking number, else the same order number. An order number match counts
     only when at least one side has no tracking number (two different tracking numbers are two parcels, even in one
-    order) and, when both shops are known and the number is short, they are the same shop: two shops' order 1024 are
-    two deliveries, while a long order number is one order whoever mails about it. An entry
-    on another side never matches, whichever number. A live entry is preferred; a called-off one is returned only
-    when no live one matches, so the caller can leave it called off. None when neither number is given or none
-    matches. `shop` and `side` are the new mail's; `shop_of` and `side_of` say an entry's (None when not known, which
-    never tells two apart)."""
+    order, unless the person set the entry's own by hand, `number_is_theirs`: then the mail says another number for that
+    parcel, which they are asked about) and, when both shops are known and the number is short, they are the same shop:
+    two shops' order 1024 are two deliveries, while a long order number is one order whoever mails about it. An entry on
+    another side never matches, whichever number. A live entry is preferred; a called-off one is returned only when no
+    live one matches, so the caller can leave it called off. None when neither number is given or none matches. `shop`
+    and `side` are the new mail's; `shop_of` and `side_of` say an entry's (None when not known, which never tells two
+    apart)."""
     wanted_order, wanted_tracking = _key(order), _key(tracking)
     if wanted_order is None and wanted_tracking is None:
         return None
@@ -121,9 +123,13 @@ def match(
                 kept = _key(entry.data["delivery"].get("tracking"))
                 if (
                     _key(entry.data["delivery"].get("order")) == wanted_order
-                    and (kept is None or wanted_tracking is None)
                     and same_side(entry)
                     and same_shop(entry)
+                    and (
+                        kept is None
+                        or wanted_tracking is None
+                        or (number_is_theirs is not None and number_is_theirs(entry))
+                    )
                 ):
                     return entry
         return None
@@ -147,10 +153,42 @@ def new_entry(op: Any, received: date) -> dict[str, Any]:
     }
 
 
-def merged(entry: Any, op: Any, received: date, older: bool = False) -> dict[str, Any]:
+def _same(field: str, kept: str | None, given: str, same_carrier: Callable[[str, str], bool] | None) -> bool:
+    """Whether a number or a carrier a mail gives is the one kept, however either is written."""
+    if kept is None:
+        return False
+    if field == "carrier" and same_carrier is not None:
+        return same_carrier(kept, given)
+    return same_number(kept, given)
+
+
+def same_number(one: str | None, other: str | None) -> bool:
+    """Whether two numbers are one, however they are spaced or capitalized."""
+    return _key(clean_number(one)) == _key(clean_number(other))
+
+
+#: What a delivery holds that a person can set by hand, each on its own: changing one is not a word about the others.
+#: Its day is the entry's start.
+PARTS = ("order", "tracking", "carrier", "status")
+
+
+def parts_changed(before: Any, after: Any) -> set[str]:
+    """The parts of a delivery that one write changed, `dated` among them."""
+    old, new = before or {}, after or {}
+    return {part for part in (*PARTS, "dated") if old.get(part) != new.get(part)}
+
+
+def merged(
+    entry: Any,
+    op: Any,
+    received: date,
+    older: bool = False,
+    same_carrier: Callable[[str, str], bool] | None = None,
+) -> dict[str, Any]:
     """The fields of `entry` that the mail changes, and none that stay as they are:
 
-    - the order, tracking number and carrier the mail gives replace the ones kept; those it leaves out stay;
+    - the order, tracking number and carrier the mail gives replace the ones kept; those it leaves out stay,
+      and so does one it only writes another way;
     - the status only moves forward, and a mail that is behind the entry's status (an older mail read late) leaves the
       dates alone as well;
     - a mail that was received before the one the entry was last changed from (`older`) only fills what the entry has
@@ -163,7 +201,8 @@ def merged(entry: Any, op: Any, received: date, older: bool = False) -> dict[str
     delivery = kept.model_copy()
     for field in ("order", "tracking", "carrier"):
         given = getattr(new, field)
-        if given is not None and (ahead or getattr(kept, field) is None):
+        there = getattr(kept, field)
+        if given is not None and (there is None or (ahead and not _same(field, there, given, same_carrier))):
             setattr(delivery, field, given)
     if ahead:
         delivery.status = new.status

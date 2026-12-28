@@ -38,7 +38,7 @@ def key_of(outcome: dict[str, Any]) -> str | None:
     if (
         outcome.get("status") != "held"
         or outcome.get("question")
-        or outcome.get("asks")
+        or (outcome.get("asks") and "delivery" not in outcome["asks"])
         or side_needed.is_waiting(outcome)
         or people_to_add.is_hold(outcome)
         or outcome.get("waits_for") is not None

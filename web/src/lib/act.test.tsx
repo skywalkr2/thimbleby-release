@@ -278,3 +278,25 @@ test("a press refused because the thing changed somewhere else says nothing was 
   expect(within(region()).queryByRole("button", { name: "Try again" })).toBeNull();
   expect(document.body).not.toHaveTextContent(/Nothing is lost|kept here/);
 });
+
+test("a failed save's message can be put away, and its row stops saying it too", async () => {
+  const user = userEvent.setup();
+  const run = vi.fn<() => Promise<string>>().mockRejectedValue(new ApiError(409, "That to-do was dropped."));
+  renderApp(
+    <>
+      <BannerSlot />
+      <NamedRow run={run} />
+    </>,
+  );
+  await user.click(screen.getByRole("button", { name: "Do it" }));
+  const banner = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-not-saved-banner]");
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  await user.click(within(banner).getByRole("button", { name: "Put this message away: Pay the deposit" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(document.querySelector("[data-row-failed]")).toBeNull();
+  // Putting it away tries nothing again.
+  expect(run).toHaveBeenCalledTimes(1);
+});

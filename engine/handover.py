@@ -166,13 +166,17 @@ def conflict_copies(folder: Path) -> list[str]:
 
 
 def _manifest(folder: Path) -> dict[str, str]:
-    try:
-        return json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    from engine.sync import read_manifest
+
+    return read_manifest(folder)
 
 
 STILL_COMING = "The synced folder is still bringing in changes from the other computer. Try again in a minute."
+APART = (
+    "This computer and the synced folder both have changes the other lacks, made while they couldn't sync. Nothing was "
+    "loaded. Choose which to keep with `thimbleby sync keep --here` or `thimbleby sync keep --folder`; the other is "
+    "saved as a backup."
+)
 
 
 def _listed(folder: Path, manifest: dict[str, str], prefix: str) -> dict[str, str]:
@@ -195,15 +199,21 @@ def _listed(folder: Path, manifest: dict[str, str], prefix: str) -> dict[str, st
     return names
 
 
-def _verified(folder: Path, prefix: str) -> dict[str, Path]:
-    """{path under prefix: file} for every manifest-listed file there, each matching its recorded hash. Raises Refused
-    when one doesn't: the folder is still bringing in changes."""
-    listed = _listed(folder, _manifest(folder), prefix)
-    files = {name: folder / f"{prefix}{name}" for name in listed}
-    for name, path in files.items():
-        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != listed[name]:
+def _verified(folder: Path, prefix: str, wanted: str) -> bytes | None:
+    """The bytes of the file `wanted` under prefix, None when the folder's list doesn't name it, once every file the
+    list names there is what it says. Each file is read once, so what is given is what was checked. Raises Refused when
+    one isn't: the folder is still bringing in changes."""
+    found = None
+    for name, digest in _listed(folder, _manifest(folder), prefix).items():
+        try:
+            raw = (folder / f"{prefix}{name}").read_bytes()
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            raise Refused(STILL_COMING) from None
+        if hashlib.sha256(raw).hexdigest() != digest:
             raise Refused(STILL_COMING)
-    return files
+        if name == wanted:
+            found = raw
+    return found
 
 
 def _copies(folder: Path, prefix: str, listed: dict[str, str], target: Path) -> dict[str, Path]:
@@ -218,16 +228,20 @@ def _copies(folder: Path, prefix: str, listed: dict[str, str], target: Path) -> 
 
 
 def _folder_ledger(folder: Path, cfg: Any) -> list[str] | None:
-    files = _verified(folder, f"{MACHINE}/export/")
-    if "ledger.jsonl" not in files:
+    raw = _verified(folder, f"{MACHINE}/export/", "ledger.jsonl")
+    if raw is None:
         return None
-    raw = files["ledger.jsonl"].read_bytes()
     try:
         sealer = sync_lock.sealer_for(folder, cfg)
         if sealer is not None:
             raw = sealer.open_bytes(raw, f"{MACHINE}/export/ledger.jsonl")
     except (sync_lock.LockError, sync_lock.BackupDamaged) as err:
         raise Refused(f"The synced folder's history can't be opened: {err}. Nothing was loaded.") from None
+    return _entries(raw)
+
+
+def _entries(raw: bytes) -> list[str]:
+    """The history's lines, each a whole entry. Raises Refused when they can't be read."""
     from engine.storage.store import json_lines
 
     try:
@@ -394,6 +408,17 @@ def compare(local: list[str], folder: list[str]) -> str:
     return "diverged"
 
 
+def _holds_another_copy(ws: Any, folder: Path) -> bool:
+    """Whether another computer keeps this workspace in the folder, though its list isn't there or names no history:
+    files of its copy are there, or its lease says how much it holds. A copy this computer was still writing is its own
+    to write again."""
+    lease = read_lease(folder)
+    if lease is not None and lease.holder == install_id(ws):
+        return False
+    export = folder / MACHINE / "export"
+    return (lease is not None and lease.ledger > 0) or any(path.is_file() for path in export.rglob("*"))
+
+
 def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
     """Check the folder before the workspace opens here: refuse, load the folder's newer state, or go ahead. Takes the
     lease when it goes ahead. Raises Refused (or Diverged) with what to do."""
@@ -420,18 +445,16 @@ def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
         raise Unreadable(str(err)) from None
     mine = _local_ledger(ws)
     if theirs is None:
+        if _holds_another_copy(ws, folder):  # its list comes last: never taken for a new folder, and never written over
+            raise Unreadable(STILL_COMING)
         take(ws, cfg, ledger=len(mine), now=now)
         return Opened("first", conflict_copies=copies)
     verdict = compare(mine, theirs)
     if verdict == "diverged":
-        raise Diverged(
-            "This computer and the synced folder both have changes the other lacks, made while they couldn't sync. "
-            "Nothing was loaded. Choose which to keep with `thimbleby sync keep --here` or `thimbleby sync keep "
-            "--folder`; the other is saved as a backup."
-        )
+        raise Diverged(APART)
     opened = Opened(verdict if verdict != "folder_newer" else "loaded", conflict_copies=copies)
     if verdict == "folder_newer":
-        opened.backup = load_from_folder(ws, cfg)
+        opened.backup = load_from_folder(ws, cfg, mine)
         mine = _local_ledger(ws)  # what came, which may be more than was compared
     take(ws, cfg, ledger=len(mine), now=now)
     return opened
@@ -455,14 +478,15 @@ def backup_local(ws: Any, label: str) -> Path | None:
     return target
 
 
-def load_from_folder(ws: Any, cfg: Any) -> str | None:
+def load_from_folder(ws: Any, cfg: Any, mine: list[str] | None = None) -> str | None:
     """Replace this computer's database, config (this computer's own settings, `PER_COMPUTER`, aside) and plugin data
-    with the folder's.
+    with the folder's. `mine`, this computer's own history, has to go on in the one that is loaded: a sync may have put
+    another version there since the two were compared (Diverged when it did). None when the person chose the folder's.
     The database is backed up first and the new one is built beside it, so a failure leaves everything as it was.
     Returns where the backup went."""
     from engine.config import load_config
-    from engine.storage import Store
-    from engine.storage.export import import_data
+    from engine.storage import Store, StoreError
+    from engine.storage.export import LEDGER_FILE, import_data, names_records
 
     folder = _folder(cfg)
     manifest = _manifest(folder)  # one version of the folder: what is loaded is what this list names
@@ -470,7 +494,7 @@ def load_from_folder(ws: Any, cfg: Any) -> str | None:
         part: _listed(folder, manifest, f"{MACHINE}/{part}/")
         for part in ("export", "config", "plugin-data", "files", "sources")
     }
-    if not listed["export"]:  # no list, or one without records: nothing here is replaced by nothing
+    if not names_records(listed["export"]):  # no list, or one without records: nothing here is replaced by nothing
         raise Refused(STILL_COMING)
     try:
         sealer = sync_lock.sealer_for(folder, cfg)
@@ -501,6 +525,13 @@ def load_from_folder(ws: Any, cfg: Any) -> str | None:
         except (sync_lock.LockError, sync_lock.UnsafeName) as err:
             raise Refused(f"{err}.") from None
         export, config, plugin_data = opened["export"], opened["config"], opened["plugin-data"]
+        if mine is not None:
+            coming = _entries(export[LEDGER_FILE].read_bytes()) if LEDGER_FILE in export else []
+            verdict = compare(mine, coming)
+            if verdict == "diverged":
+                raise Diverged(APART)
+            if verdict != "folder_newer":
+                raise Refused(STILL_COMING)
         blobs, texts = opened["files"], opened["sources"]
         data_dir, config_dir = Path(tmp) / "export", Path(tmp) / "config"
         shutil.copytree(ws.config_dir, config_dir)
@@ -519,9 +550,11 @@ def load_from_folder(ws: Any, cfg: Any) -> str | None:
         store = Store(loading, cfg=load_config(config_dir))
         try:
             import_data(store, data_dir)
-        except BaseException:
+        except BaseException as err:
             store.close()
             loading.unlink(missing_ok=True)
+            if isinstance(err, StoreError):
+                raise Refused(f"The synced folder can't be loaded: {err}.") from err
             raise
         store.close()
         from engine.sync import restore_bytes

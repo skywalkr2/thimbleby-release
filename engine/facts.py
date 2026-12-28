@@ -48,15 +48,24 @@ def replaced_ids(facts: Iterable[Any], hide: Callable[[Mapping[str, Any]], bool]
     return {f.data["supersedes"] for f in facts if f.data.get("supersedes") and not (hide is not None and hide(f.data))}
 
 
-def outside_replaces_trusted(view: Any, fact_id: str | None, own_words: bool) -> bool:
+def outside_replaces_trusted(view: Any, fact_id: str | None, own_words: bool, brought: bool = False) -> bool:
     """Whether a replacement must wait for the person: it does not come from the person's own words, and the fact it
-    names is one they trust. Until they say yes both stand: the trusted fact stays where readers look, and the new
-    one is only a claim on the line that asks them. A replacement of a fact that itself came from outside needs no
-    one's yes."""
+    names is one they trust, or took the place of one with their yes. Until they say yes both stand: the older fact
+    stays where readers look, and the new one is only a claim on the line that asks them. A replacement of a fact that
+    came from outside and replaced none of theirs needs no one's yes, unless it is in words they pasted as their own
+    (`brought`)."""
     if fact_id is None or own_words:
         return False
-    older = view.get("fact", fact_id)
-    return older is not None and older.data.get("trust", "trusted") == "trusted"
+    older, seen = view.get("fact", fact_id), set()
+    if older is not None and brought:
+        return True
+    while older is not None and older.id not in seen:
+        if older.data.get("trust", "trusted") == "trusted":
+            return True
+        seen.add(older.id)
+        earlier = older.data.get("supersedes")
+        older = view.get("fact", earlier) if earlier else None
+    return False
 
 
 def check_replaces(tx: Any, fact_id: str | None) -> None:

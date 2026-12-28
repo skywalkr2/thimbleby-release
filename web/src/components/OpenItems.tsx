@@ -240,7 +240,9 @@ export function OpenItems() {
   // would overlay the list, nothing is chosen until the person chooses a row.
   const [room, setRoom] = useState(false);
   const doneRows = (finished.data?.actions ?? []).filter((a) => onSide(a.side, side.picked, a.views, !!a.project_name));
-  const keys = tab === "actions" ? sections.flatMap((g) => g.rows).filter((a) => !kept.has(a.id)).map((a) => a.id) : tab === "done" ? doneRows.map((a) => a.id) : [];
+  // The rows as they are listed: the groups, then those that need a date at the foot.
+  const listed = [...sections.flatMap((g) => g.rows), ...(only ? [] : actionRows.filter((a) => a.needs_date))];
+  const keys = tab === "actions" ? listed.filter((a) => !kept.has(a.id)).map((a) => a.id) : tab === "done" ? doneRows.map((a) => a.id) : [];
   const choice = useListChoice({ keys, beside, wait: !room, reset: `${tab}|${filters.person}|${filters.state}|${filters.project}|${side.picked}` });
   const chosenText = [...actions, ...(finished.data?.actions ?? [])].find((a) => a.id === choice.chosen)?.text;
   const rowChoice = beside ? choice : undefined;
@@ -345,7 +347,7 @@ export function OpenItems() {
                   {sections.map(({ group, rows }) => (
                     <TodoGroupRows key={group} group={group} rows={rows} limit={sectionCap} onOnly={setOnly} inlineOrigin={narrow} kept={kept} choice={rowChoice} />
                   ))}
-                  {!only && <NeedsADateLine rows={actionRows.filter((a) => a.needs_date)} kept={kept} />}
+                  {!only && <NeedsADateLine rows={actionRows.filter((a) => a.needs_date)} kept={kept} choice={rowChoice} />}
                 </RowList>
               ) : shown === 0 ? null : (
                 <RowList aria-label={t(tab === "asked" ? "open.list.asked" : "open.list.questions")}>

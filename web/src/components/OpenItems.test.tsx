@@ -10,6 +10,7 @@ import { chooseFilters } from "../lib/open-items";
 import { dateAndTime } from "./ReminderLine";
 import { sendKeyTo } from "../lib/keys";
 import { OpenItems } from "./OpenItems";
+import { BannerSlot } from "../ui/BannerSlot";
 import { setSideChoice } from "../lib/sides";
 import { onPasteIt, type PasteIt } from "../lib/paste-it";
 
@@ -931,7 +932,30 @@ test("a state is offered only when the rows are in more than one state, and only
   expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
 });
 
-// ---- the to-do row's own acts: Drop, Change this, a reminder, a hold, what is learned (moved here with the row) ---------------
+// ---- the to-do row's own acts: Drop, Correct, a reminder, a hold, what is learned (moved here with the row) ---------------
+
+test("dropping a to-do whose tick was refused takes its message away on the row and at the top", async () => {
+  const user = userEvent.setup();
+  api({
+    "POST actions/A-1/status": () => new Refuse(409, "Something else changed it."),
+    "POST actions/A-1/drop": () => ({ changeset: "CS-9", drafts: [], acts: [] }),
+  });
+  renderApp(
+    <>
+      <BannerSlot />
+      <OpenItems />
+    </>,
+  );
+  const [first] = await rows();
+  await user.click(within(first).getByRole("button", { name: /^Mark done: Send the proof/ }));
+  await waitFor(() => expect(document.querySelector("[data-not-saved-banner]")).not.toBeNull());
+  await user.click(within((await rows())[0]).getByRole("button", { name: /More actions for Send the proof/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "Drop" }));
+  await user.type(await screen.findByRole("textbox", { name: "Why isn't it needed?" }), "Only a test");
+  await user.click(screen.getByRole("button", { name: "Drop it" }));
+  await waitFor(() => expect(document.querySelector("[data-not-saved-banner]")).toBeNull());
+  expect(document.querySelector("[data-not-saved]")).toBeNull();
+});
 
 test("Drop on a to-do asks why with the cursor in the field, acts at once and Undo takes it back", async () => {
   const user = userEvent.setup();
@@ -986,7 +1010,7 @@ test("Drop on a to-do that reached people reads Drop it and draft a note to them
   await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/undo")).map((c) => c.route)).toEqual(["POST changesets/CS-9/undo"]));
 });
 
-test("a to-do's menu has one Edit with every field, and no second Reassign or Change this beside it", async () => {
+test("a to-do's menu has one Edit with every field, and no second Reassign or Correct beside it", async () => {
   const user = userEvent.setup();
   api();
   renderApp(<OpenItems />);
@@ -994,7 +1018,7 @@ test("a to-do's menu has one Edit with every field, and no second Reassign or Ch
   await user.click(within(first).getByRole("button", { name: /More actions for Send the proof/ }));
   expect(await screen.findByRole("menuitem", { name: "Edit" })).toBeInTheDocument();
   expect(screen.queryByRole("menuitem", { name: "Reassign…" })).toBeNull();
-  expect(screen.queryByRole("menuitem", { name: "Change this" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Correct Helper" })).toBeNull();
 });
 
 test("a to-do's title opens its page", async () => {

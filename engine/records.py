@@ -925,7 +925,7 @@ class Action(Record):
     project: str | None = Field(None, description="The id of the project it belongs to.")
     text: str = Field(min_length=1, description="What is to be done, starting with a verb.")
     owners: list[Owner] = Field(
-        default_factory=list, description="The people who do it; required unless the action is held."
+        default_factory=list, description="The people who do it; required while the action is open."
     )
     due: date | None = Field(None, description="The day it is due.")
     effort_minutes: int | None = Field(
@@ -1104,8 +1104,8 @@ class Action(Record):
 
     @model_validator(mode="after")
     def _owners_unless_held(self) -> Action:
-        if self.status not in ("held", "dropped") and not self.owners:
-            raise ValueError("an action needs at least one owner unless it is held for one or dropped")
+        if self.status == "open" and not self.owners:
+            raise ValueError("an open action needs at least one owner")
         return self
 
 

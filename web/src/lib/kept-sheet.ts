@@ -10,7 +10,8 @@ export interface KeptSheet {
   box: Marked;
   /** The words arrived as a paste taken from the page: they are shown as they are, never edited. */
   fixed: boolean;
-  todo: string;
+  /** The person's own line, with what of it was pasted. */
+  todo: Marked;
   picked: "others" | "mine" | null;
   sensitivity: "" | "internal" | "restricted";
   project: string;
@@ -45,12 +46,12 @@ export function dropSheet(key: string): void {
 /** What of a sheet is still the person's to hand in once `sent`, the same sheet at the press, has gone; null when that was all of it. */
 export function leftOver(now: KeptSheet, sent: KeptSheet): KeptSheet | null {
   const words = wordsLeft(now.box, sent.box);
-  const line = wordsLeft(typedText(now.todo), typedText(sent.todo));
+  const line = wordsLeft(now.todo, sent.todo);
   const files = now.files.filter((file) => !sent.files.includes(file));
   if (words.whole || line.whole) return { ...now, files, left: "changed" };
-  const rest = { ...now, box: words.box, fixed: now.fixed && words.box.text !== "", todo: line.box.text, explain: null, files };
+  const rest = { ...now, box: words.box, fixed: now.fixed && words.box.text !== "", todo: line.box, explain: null, files };
   // Their own line with nothing beside it any more is what they have to say.
-  if (rest.box.text === "" && rest.todo !== "" && !files.length) return { ...rest, box: line.box, todo: "", picked: null, left: "added" };
+  if (rest.box.text === "" && rest.todo.text !== "" && !files.length) return { ...rest, box: line.box, todo: typedText(""), picked: null, left: "added" };
   if (rest.box.text !== "" || files.length) return { ...rest, left: "added" };
   const chose = now.picked !== sent.picked || now.sensitivity !== sent.sensitivity || now.project !== sent.project;
   return chose ? { ...rest, left: "chose" } : null;

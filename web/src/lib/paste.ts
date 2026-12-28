@@ -73,8 +73,8 @@ const GREETS = /^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)|hallo|l
 
 /** Whether a text is plainly a message somebody else sent, by how it begins, and who it names (`speakerOf`): a mail's header lines, a
  * line that passes a message on, a sender's address, a name and what they said, a chat, a quoted line, or a greeting to the person
- * (`me`, their own name) with or without the text after it on the same line. Null when nothing says so. The text itself is never changed. */
-export function sentBySomebody(text: string, me = ""): { speaker: { name: string; from: boolean } | null } | null {
+ * (`me`, their own name; null while it isn't known yet, when any name may be theirs) with or without the text after it on the same line. Null when nothing says so. The text itself is never changed. */
+export function sentBySomebody(text: string, me: string | null = ""): { speaker: { name: string; from: boolean } | null } | null {
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (!lines.length) return null;
   const speaker = speakerOf(text);
@@ -88,12 +88,13 @@ export function sentBySomebody(text: string, me = ""): { speaker: { name: string
   const said = lines.filter((line, n) => SAID_AT.test(line) && lines[n + 1] !== undefined && !SAID_AT.test(lines[n + 1]));
   if (SAID_AT.test(lines[0]) && said.length > 1) return { speaker: null };
   if (/^>/.test(lines[0])) return { speaker: null };
-  const mine = me.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const mine = (me ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
   const greets = GREETS.exec(lines[0]);
+  if (greets && me === null) return { speaker: null };
   if (greets && [greets[1], greets[2]].some((name) => name && mine.includes(name.toLowerCase()))) return { speaker: null };
   const first = mine[0];
   const greeting = /^((?:\S+\s+){0,3})([\p{L}'’-]+)\s*[,!:]?$/u.exec(lines[0]);
-  return first && lines.length > 1 && greeting?.[2].toLowerCase() === first && /[,!:]$/.test(lines[0]) ? { speaker: null } : null;
+  return (me === null || first) && lines.length > 1 && greeting && (me === null || greeting[2].toLowerCase() === first) && /[,!:]$/.test(lines[0]) ? { speaker: null } : null;
 }
 
 /** Takes a page-wide paste while `active`, when the cursor is in no field; calls `onPaste` with what was pasted. */

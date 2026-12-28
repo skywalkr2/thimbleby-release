@@ -24,7 +24,7 @@ import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toas
 import type { HandInAbout } from "../lib/open-hand-in";
 import type { PasteIt } from "../lib/paste-it";
 import { dropSheet, keepSheet, newestSheet, newKey, sentOf, sheetHanded, sheetNotSent, sheetOpened, sheetSent, type KeptSheet, type Left, type OpenSheet } from "../lib/kept-sheet";
-import { apart, authorOf, broughtText, useOwnWords } from "../lib/own-words";
+import { apart, authorOf, broughtText, typedText, useOwnWords, type Author } from "../lib/own-words";
 import { sentBySomebody, type PastedThing } from "../lib/paste";
 import { useStagedFiles } from "../lib/staged-files";
 import { useToasts } from "../lib/toasts";
@@ -85,12 +85,16 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
   const author = authorOf(box);
   const mixed = author === "mixed" && !fixed;
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, retry: false });
-  const sent = author === "others" ? sentBySomebody(text, me.data?.full_name) : null;
+  // Until the person's own name is here, a greeting to anybody by name counts as one to them.
+  const myName = me.isPending ? null : me.data?.full_name;
+  const sent = author === "others" ? sentBySomebody(text, myName) : null;
   const whose: Whose = picked ?? (mixed || sent ? "others" : "mine");
   // A box that holds both, with nothing said about it: the lines they typed are theirs, the rest is what they brought in.
   const split = mixed && picked === null ? apart(box) : null;
   const brought = split ? split.brought : text;
-  const [todo, setTodo] = useState(kept?.todo ?? "");
+  // Their own line, with what of it was pasted: pasted words there are asked about like any others.
+  const { box: line, change: changeLine, put: putLine } = useOwnWords(kept?.todo ?? typedText(""));
+  const todo = line.text;
   const [sensitivity, setSensitivity] = useState<Sensitivity>(kept?.sensitivity ?? "");
   const [project, setProject] = useState(kept?.project ?? props.preset?.project ?? props.about?.project ?? "");
   // Parts the note pointed at that couldn't be read: told after the hand-in, each with Paste it. `explain` says which part the
@@ -147,7 +151,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
     if (whose === "others") return { note: todo, pasted: text };
     return { note: picked === null || fixed ? both(text, todo) : text, pasted: "" };
   };
-  const contents = (): KeptSheet => ({ key, box, fixed, todo, picked, sensitivity, project, about: about && { project: about.project, name: about.name }, explain, files: staged.map((row) => row.file), left });
+  const contents = (): KeptSheet => ({ key, box, fixed, todo: line, picked, sensitivity, project, about: about && { project: about.project, name: about.name }, explain, files: staged.map((row) => row.file), left });
   /** What becomes of the sheet once it was handed in: what went leaves it, and what the person added since stays, with nothing moved under
    * their hands. With nothing left it closes, or shows what became of each file. */
   const handed: OpenSheet["handed"] = (made, sent, rest) => {
@@ -166,7 +170,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
     if (made.pointed && unread) setReceipt({ ...made.pointed, project: made.pointed.project ?? (sent.project || null) });
     put(rest?.box ?? { text: "", marks: "" });
     setFixed(rest?.fixed ?? false);
-    setTodo(rest?.todo ?? "");
+    putLine(rest?.todo ?? typedText(""));
     setPicked(rest?.picked ?? null);
     setExplain(rest?.explain ?? null);
     setLeft(rest?.left ?? null);
@@ -208,7 +212,8 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
     sheetSent(now);
     const sheet: HandInSheet = { ...words(), key };
     if (picked === "mine") sheet.mine = true;
-    if (whose === "mine" && (author === "others" || author === "mixed")) sheet.brought = true;
+    const pastedIn = (author: Author) => author === "others" || author === "mixed";
+    if ((whose === "mine" && pastedIn(author)) || (lineShown && pastedIn(authorOf(line)))) sheet.brought = true;
     if (sensitivity) sheet.data_level = sensitivity;
     if (project) sheet.project = project;
     let waits: Waits = false;
@@ -264,7 +269,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
   const finished = staged.length === 0 && fileRows.some((row) => row.sent) && !text.trim();
   // Their own line: for someone else's words, for a file, and as long as it holds words they typed there before the box showed whose it is.
   const lineShown = whose === "others" || fixed || (picked === null && (staged.length > 0 || todo.trim() !== ""));
-  const message = whose === "others" ? sentBySomebody(brought, me.data?.full_name) : null;
+  const message = whose === "others" ? sentBySomebody(brought, myName) : null;
   const speaker = message?.speaker ?? null;
   // Nothing is said of who wrote a file until the person says it: a document's own author decides, or they are asked.
   const onlyFiles = picked === null && !text.trim() && staged.length > 0;
@@ -362,7 +367,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
               ref={todoBox}
               type="text"
               value={todo}
-              onChange={(e) => setTodo(e.target.value)}
+              onChange={(e) => changeLine(e.target.value, (e.nativeEvent as InputEvent).inputType)}
               placeholder={t("handin.todo_placeholder")}
             />
           </FormField>

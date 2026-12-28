@@ -418,6 +418,7 @@ def note_as_input(
     route: str,
     pasted: str = "",
     author: str | None = None,
+    brought: bool = False,
     now: datetime | None = None,
 ) -> str | None:
     """Hand in the note typed on a button of `item` (a kind and an id), once the button's own change is saved. A note
@@ -433,7 +434,9 @@ def note_as_input(
     else said (`repeats_someone`) or holds a mail's header lines; its author stays the person who typed it.
 
     `pasted` is what the person brought into the box from somewhere else. It is saved as outside content, as text pasted
-    into the hand-in box is, and the words they typed go beside it as the request's note: one request about the item."""
+    into the hand-in box is, and the words they typed go beside it as the request's note: one request about the item.
+    `brought` says the note itself holds words they pasted and sent as theirs: it is their note for the work, and a step
+    that reaches further waits for their yes."""
     if route not in NOTE_ROUTES:
         raise ValueError(f"unknown route {route}")
     if route in REPORTED_ROUTES and not author:
@@ -457,7 +460,17 @@ def note_as_input(
     if not pasted and not relayed and (pm := People(store, cfg).pm):
         by["author"] = pm
     return _note_in(
-        ws, store, cfg, note, pasted, route, by, now, project=project, about={"kind": item[0], "id": item[1]}
+        ws,
+        store,
+        cfg,
+        note,
+        pasted,
+        route,
+        by,
+        now,
+        project=project,
+        about={"kind": item[0], "id": item[1]},
+        brought=brought and bool(note),
     )
 
 
@@ -473,6 +486,7 @@ def _note_in(
     *,
     project: str | None = None,
     about: dict[str, str] | None = None,
+    brought: bool = False,
 ) -> str:
     """Save a note and queue the notes work on it: with nothing pasted, the typed words are the person's own trusted
     source; else what was pasted is the source, as outside content, and the typed words are the request's note."""
@@ -514,6 +528,7 @@ def _note_in(
                 "task": "notes",
                 "source": source,
                 **({"note": note} if pasted and note else {}),
+                **({"note_brought": True} if brought else {}),
                 **({"about": about} if about else {}),
                 "origin": "pm",
                 "state": "queued",

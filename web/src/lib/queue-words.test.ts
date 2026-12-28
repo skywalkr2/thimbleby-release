@@ -75,6 +75,22 @@ test("news of where a project stands is one question that says each change a yes
   );
 });
 
+test("news of a parcel on the schedule asks what would change, never to add it, and a yes says each change (S-2908)", () => {
+  const about = { ask: "step", item: "Corner shop delivery", record: "EVT-1", record_kind: "event" } as const;
+  const moved = { ...about, step: "event_move", value: "2026-12-28", from_value: "2026-12-29" };
+  expect(heldTitle(moved as never, t)).toMatch(/^Move 'Corner shop delivery' to .*28\?$/);
+  const held = { ...about, step: "delivery_tracking", value: "654321", from_value: "123456", comes_with: [moved, { ...about, step: "delivery_out" }] };
+  expect(heldTitle(held as never, t)).toBe("Change the tracking number of 'Corner shop delivery' to the one ending in 654321?");
+  expect(heldAnswers(held as never, t)).toEqual({ primary: "Change it", other: "Keep mine" });
+  expect(heldEffect(held as never, t, tn)).toMatch(/^'Corner shop delivery' gets the tracking number ending in 654321 in place of the one ending in 123456\. .* moves from .*29 to .*28\. .* is out for delivery\.$/);
+});
+
+test("a parcel with no day yet is asked about without naming one (S-2908)", () => {
+  const held = { ask: "step", step: "event_add", item: "Corner shop delivery", value: null, from_value: null } as const;
+  expect(heldTitle(held as never, t)).toBe("Add 'Corner shop delivery' to your calendar?");
+  expect(heldEffect(held as never, t, tn)).toBe("'Corner shop delivery' is on your calendar in the app, with no day yet.");
+});
+
 test("a held guess at how long a to-do takes is a question with the length in words and answers that name it", () => {
   const held = { ask: "effort", item: "Write the report", value: "90", from_value: null } as const;
   expect(heldTitle(held, t)).toBe("Does 'Write the report' take about 1 hour 30 minutes?");

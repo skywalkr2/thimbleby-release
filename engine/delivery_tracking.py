@@ -68,6 +68,26 @@ def page_for(cfg: Any, carrier: str | None, tracking: str | None, added: Any = (
     return None
 
 
+def same_carrier(cfg: Any, one: str | None, other: str | None, added: Any = ()) -> bool:
+    """Whether two ways of writing a carrier mean one: the same words, or names of one known carrier ("UPS" and
+    "United Parcel Service")."""
+    if not one or not other:
+        return not one and not other
+    if _words(one) == _words(other):
+        return True
+
+    def named(carrier: str) -> str | None:
+        spoken = _words(carrier)
+        for entry in known(cfg, added):
+            wanted = {w.casefold() for w in entry.words if w.strip()}
+            if wanted and wanted <= spoken:
+                return (entry.name.strip() or " ".join(entry.words)).casefold()
+        return None
+
+    found = named(one)
+    return found is not None and found == named(other)
+
+
 def carrier_for_number(cfg: Any, tracking: str | None, added: Any = ()) -> str | None:
     """The carrier a tracking number belongs to, worked out from the number's shape alone (each carrier's `number`
     pattern): its name as a delivery writes it, or None when no carrier's pattern fits or two different carriers' do."""

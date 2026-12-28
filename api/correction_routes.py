@@ -280,7 +280,9 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
             # Words that only put a question off to a later day hold it there: no correction, no run, no second to-do.
             events.wrote()
             return ChangeRequested(ok=id, held_until=held.day, held_before=held.before)
-        request, signal_id = guard(lambda: request_change(ws, store, cfg, kind, id, body.note, body.pasted))
+        request, signal_id = guard(
+            lambda: request_change(ws, store, cfg, kind, id, body.note, body.pasted, brought=body.brought)
+        )
         if request is not None:
             worker.poke()
         events.wrote()

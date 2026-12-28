@@ -2932,7 +2932,8 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         def do() -> int:
             with store.transaction() as tx:
                 cur = _existing(tx, "action", action_id)
-                if cur.data["status"] == "held":
+                # Finishing one that waits for an owner needs no owner; only putting it among the open ones does.
+                if cur.data["status"] == "held" and body.status != "done":
                     raise ValueError(said("routes.todo_needs_owner"))
                 if cur.data["status"] == "dropped":
                     raise ValueError(said("routes.todo_was_dropped"))

@@ -15,11 +15,13 @@ from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.ai.task import AiError
 from engine.applier import undo
+from engine.corrections import request_change
 from engine.dispatcher import process, retry
 from engine.extract import fixtures
 from engine.intake import IntakeError, source_text, waiting_hand_ins
 from engine.project_knows import knows
 from engine.stages import approve_stage_request
+from engine.storage import WriteContext
 from tests.test_capture import NOW, PICTURE, SOUND, workspace
 
 READS = {"image_models": ["default"]}
@@ -496,6 +498,50 @@ def test_pasted_words_handed_in_as_the_persons_do_the_work_and_ask_before_a_far_
         o["status"] for c in store.read().list("changeset") if c.data.get("request") == request for o in c.data["ops"]
     ]
     assert ("held" in statuses) is (reaches and brought), statuses
+
+
+CONFIRMED = "The supplier confirmed the licence, so stop waiting on them."
+
+
+@pytest.mark.parametrize("theirs", [True, False], ids=["sent as theirs", "somebody's message"])
+def test_a_pasted_correction_changes_the_to_do_at_once_teaches_and_asks_before_a_rule(opened, theirs):
+    """A correction pasted into its box is the person's own: the to-do comes off hold, and their words are what the
+    assistant learns from. A rule among them still waits for their yes."""
+    ws, cfg, store = opened
+    held = {"since": "2026-10-01", "waiting_for": "the supplier confirming the licence"}
+    with store.transaction() as tx:
+        todo = tx.create(
+            "action",
+            {"text": "Move the licence over", "owners": [{"person": cfg.workspace.user.person}], "on_hold": held},
+            WriteContext(actor="pm", trust="trusted", op="test"),
+        ).id
+    words = f"{CONFIRMED} {RULE}"
+    ops = [
+        {"op": "action.unhold", "id": todo, "evidence": {"quote": CONFIRMED}},
+        {
+            "op": "record.set",
+            "kind": "action",
+            "id": todo,
+            "field": "text",
+            "value": "Finish the licence paperwork",
+            "evidence": {"quote": CONFIRMED},
+        },
+        {"op": "rule.add", "text": RULE, "evidence": {"quote": RULE}},
+    ]
+    set_responder(lambda task: json.dumps({"summary": "Done.", "ops": ops}))
+    said = (words, "") if theirs else ("", words)
+    request, signal = request_change(ws, store, cfg, "action", todo, *said, brought=theirs)
+    assert (store.read().get("signal", signal).data["note"] == words) is theirs
+    run(opened, request)
+    statuses = [
+        o["status"] for c in store.read().list("changeset") if c.data.get("request") == request for o in c.data["ops"]
+    ]
+    if theirs:
+        assert statuses == ["applied", "applied", "held"]
+        now = store.read().get("action", todo).data
+        assert not now.get("on_hold") and now["text"] == "Finish the licence paperwork"
+    else:
+        assert statuses[-1] == "held", statuses
 
 
 #: What the words say (of the person `{who}`), and the step they become.

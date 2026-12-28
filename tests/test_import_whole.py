@@ -319,6 +319,17 @@ def test_a_list_that_names_no_records_or_leaves_a_file_out_never_loads_it(with_f
     with pytest.raises(ValueError, match="names no records"):
         load_folder(other, folder)
     assert is_empty(other)
+    # The history and the counters alone would load as an empty workspace, and one kind left out as a part of one.
+    last = ("ledger.jsonl", "_sequences.json")
+    for kept, why in (
+        (lambda rel: rel.endswith(last), "names no records"),
+        (lambda rel: not rel.endswith("/person.json"), "missing from the file"),
+    ):
+        some = {rel: digest for rel, digest in json.loads(whole).items() if "/export/" not in rel or kept(rel)}
+        listed.write_text(json.dumps(some), encoding="utf-8")
+        with pytest.raises((ValueError, StoreError), match=why):
+            load_folder(other, folder)
+        assert is_empty(other)
     listed.write_text(whole, encoding="utf-8")
     export = folder / sync.MACHINE / "export"
     stray = next(p for kind in sorted(other.plugins.records) if not (p := export / f"{kind}.json").exists())

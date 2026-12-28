@@ -41,10 +41,10 @@ def test_reopening_a_dropped_todo_is_refused_in_the_wording_sheets_words(api):
     assert dropped not in reply.json()["detail"] and "action" not in reply.json()["detail"].lower()
 
 
-def test_finishing_a_todo_that_waits_for_an_owner_is_refused_in_the_wording_sheets_words(api):
+def test_reopening_a_todo_that_waits_for_an_owner_is_refused_in_the_wording_sheets_words(api):
     client, store, cfg = api
     held = a_todo(store, cfg, status="held", owners=[])
-    reply = client.post(f"/api/actions/{held}/status", json={"status": "done"})
+    reply = client.post(f"/api/actions/{held}/status", json={"status": "open"})
     assert reply.status_code == 409 and reply.json()["detail"] == said("routes.todo_needs_owner")
     assert "action" not in reply.json()["detail"].lower()
 

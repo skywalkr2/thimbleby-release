@@ -84,6 +84,14 @@ def _export_data(store: Store, data_dir: Path, with_secrets: bool) -> list[Path]
     return written
 
 
+def names_records(names: Iterable[str]) -> bool:
+    """Whether the files of an export hold any records. The history, the counters and the long texts alone are no
+    workspace: loaded, they would be an empty one."""
+    return any(
+        name.endswith(".json") and name != SEQUENCES_FILE and name.partition("/")[0] != TEXTS_DIR for name in names
+    )
+
+
 def import_data(
     store: Store, data_dir: Path, *, leave_out_unloaded: bool = False, beside: Callable[[], None] | None = None
 ) -> int:
@@ -111,6 +119,8 @@ def import_data(
     texts = _checked_texts(data_dir / TEXTS_DIR)
     named: set[str] = set()
     versions: set[str] = set()
+    loaded: set[tuple[str, str]] = set()
+    missing: dict[tuple[str, str], None] = {}
     #: The texts the records say they hold, and those their versions do, by record and field.
     held: dict[tuple[str, str, str], str] = {}
     listed: set[tuple[str, str, str, str]] = set()
@@ -125,6 +135,7 @@ def import_data(
             long_text = long_text_fields(known[kind])
             for item in items:
                 stored = _record_in(kind, item, path.name)
+                loaded.add((kind, stored.id))
                 if kind == "text_version":
                     d = stored.data
                     versions.add(stored.id)
@@ -144,7 +155,16 @@ def import_data(
                         f"text_version.json: version {entry['record_id']} is in the history and missing from the "
                         "file, so nothing was loaded"
                     )
+                if entry.get("kind") in known and (entry["kind"], entry["record_id"]) not in loaded:
+                    missing[(entry["kind"], entry["record_id"])] = None
                 tx.restore_ledger(entry)
+        if missing:  # a record is never taken out of an export: a deleted one is there, marked so
+            kind, record_id = next(iter(missing))
+            raise StoreError(
+                f"{kind}.json: {record_id} is in the history and missing from the file"
+                + (f", with {len(missing) - 1} more" if len(missing) > 1 else "")
+                + ", so nothing was loaded"
+            )
         seq_path = data_dir / SEQUENCES_FILE
         if seq_path.exists():
             for kind, next_value in json.loads(seq_path.read_text(encoding="utf-8")).items():

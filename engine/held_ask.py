@@ -281,6 +281,10 @@ def _shaped(
     """The question of a hold this module shapes itself, or None for any other step or a record that isn't there."""
     name = op.get("op", "")
     quote = (op.get("evidence") or {}).get("quote")
+    if name == "event.add" and op.get("delivery"):
+        # News of a parcel that is on the schedule already: what it would change there, never "add it".
+        shaped = held_steps.delivery(view, cfg, op, (organization or {}).get("delivery"))
+        return {**shaped, "quote": quote} if shaped is not None else None
     if organization and organization.get("candidates"):
         return {
             "ask": ORGANIZATION,

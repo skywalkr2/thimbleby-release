@@ -379,12 +379,14 @@ def last_close(view: Any) -> dict[str, dict[str, Any]]:
 
 def reopen_in(tx: Any, cfg: Any, action: Any) -> None:
     """The person reopens a done to-do, inside a transaction the caller holds: the credit goes, and the next occurrence
-    its ending made is taken back. One the assistant closed on its own is a correction it learns from."""
+    its ending made is taken back. One that has no owner waits for one again, with the question that asks for it, and
+    one the assistant closed on its own is a correction it learns from."""
     from engine.dispatcher import signal_in
 
     start = tx.ledger_position()
     closed = latest_close(tx.ledger(kind="action", record_id=action.id))
-    change = {"status": "open", "done_by": [], "reported_by": None}
+    status = "open" if action.data.get("owners") else "held"
+    change = {"status": status, "done_by": [], "reported_by": None}
     tx.update("action", action.id, change, _REOPEN, read_version=action.version)
     gone = repeats.take_back_next(tx, action, _REOPEN)
     ended_questions.bring_back(tx, action.id, _REOPEN, next_taken_back=gone)

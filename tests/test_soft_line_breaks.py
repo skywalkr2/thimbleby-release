@@ -84,13 +84,9 @@ def test_a_start_whose_folder_history_line_cant_be_read_opens_held_on_this_compu
     # A history whose bytes the folder's checks accept but one of whose lines isn't a whole entry (a writer's fault).
     real = handover._verified
 
-    def broken(where, prefix):
-        files = real(where, prefix)
-        if "ledger.jsonl" in files:
-            damaged = tmp_path / "damaged.jsonl"
-            damaged.write_bytes(b'{"kind": "project", "record_id": \n')
-            files = {**files, "ledger.jsonl": damaged}
-        return files
+    def broken(where, prefix, wanted):
+        assert real(where, prefix, wanted)
+        return b'{"kind": "project", "record_id": \n'
 
     with monkeypatch.context() as m:
         m.setattr(handover, "_verified", broken)

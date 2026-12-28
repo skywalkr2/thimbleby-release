@@ -33,7 +33,7 @@ const menuOf = async (user: ReturnType<typeof userEvent.setup>, name: RegExp | s
   return screen.getAllByRole("menuitem").map((m) => m.querySelector('[slot="label"]')?.textContent ?? m.textContent);
 };
 
-// A to-do's row has one Edit and no Change this; the page of the to-do keeps Change this in its menu, beside the box for asking.
+// A to-do's row has one Edit and no Correct; the page of the to-do has Correct as a button of its own, beside the box for asking.
 const todoPage = (extra: Routes = {}): Routes => ({
   "GET record?kind=action&id=ACT-9": () => ({ kind: "action", id: "ACT-9", version: 3, fields: { id: "ACT-9", text: "Approve the proof", status: "open" }, long_text: [] }),
   "GET kinds/action": () => ({ kind: "action", fields: [] }),
@@ -48,12 +48,12 @@ const todoPage = (extra: Routes = {}): Routes => ({
   ...extra,
 });
 
-test("Change this on an action takes a note, posts it, and says the assistant will look at it", async () => {
+test("Correct on an opened to-do is a button that takes a note, posts it, and says the assistant will look at it", async () => {
   const user = userEvent.setup();
   const calls = fakeApi(todoPage({ "POST items/action/ACT-9/change": () => ({ ok: "ACT-9", request: "REQ-5", signal: "SIG-1" }) }));
   renderApp(<RecordPage kind="action" id="ACT-9" onBack={() => {}} />);
-  expect(await menuOf(user, "Approve the proof")).toContain("Change this");
-  await user.click(screen.getByRole("menuitem", { name: "Change this" }));
+  // The button is in sight beside Edit details and Mark done, with nothing to open first.
+  await user.click(await screen.findByRole("button", { name: "Correct Helper" }));
   const box = await screen.findByRole("textbox", { name: "Your note" });
   await waitFor(() => expect(box).toHaveFocus());
   const send = screen.getByRole("button", { name: "Ask for the change" });
@@ -64,6 +64,29 @@ test("Change this on an action takes a note, posts it, and says the assistant wi
   expect(await screen.findByText("Helper will look at it.")).toBeInTheDocument();
   expect(screen.queryByRole("textbox", { name: "Your note" })).toBeNull();
 });
+
+const OWN = "They said yes, so stop waiting on them. What is left is mine to do by the 5th.";
+const MAIL = "From: Robin Sample <robin@example.com>\nSubject: The proof\n\nPlease move it to Friday.";
+/** Pastes `words` into the to-do's correction box, sends them, and checks what goes. */
+async function pastes(words: string, body: { note: string; pasted?: string; brought?: boolean }) {
+  const user = userEvent.setup();
+  const calls = fakeApi(todoPage({
+    "GET me": () => ({ id: "P-1", name: "Quinn Sample", full_name: "Quinn Sample" }),
+    "POST items/action/ACT-9/change": () => ({ ok: "ACT-9", request: "REQ-5", signal: "SIG-1" }),
+  }));
+  renderApp(<RecordPage kind="action" id="ACT-9" onBack={() => {}} />);
+  await user.click(await screen.findByRole("button", { name: "Correct Helper" }));
+  await user.click(await screen.findByRole("textbox", { name: "Your note" }));
+  await user.paste(words);
+  // The box says a paste is read as information only when it goes as that.
+  await waitFor(() => expect(document.querySelectorAll("[data-pasted-hint]")).toHaveLength(body.pasted ? 1 : 0));
+  await user.click(screen.getByRole("button", { name: "Ask for the change" }));
+  await waitFor(() => expect(posted(calls, "POST items/action/ACT-9/change")).toEqual(body));
+}
+
+test("a pasted correction is sent as the person's own words", () => pastes(OWN, { note: OWN, brought: true }));
+
+test("a pasted message somebody sent goes beside the correction as outside content", () => pastes(MAIL, { note: "", pasted: MAIL }));
 
 // The server answers a put-off with the day it holds the question to; the screen says that day, never "Answered.", with Undo.
 const PUT_OFF = { request: null, held_until: "2099-01-09", held_before: { on: "2099-01-06", since: "2099-01-02", words: "Follow up on Tuesday" } };
@@ -91,7 +114,7 @@ test("a note that only puts a question off says until when, with Undo, never tha
   });
   renderApp(<DecisionRow question={question("Q-1")} reveal={0} />);
   await menuOf(user, "Which cover?");
-  await user.click(screen.getByRole("menuitem", { name: "Change this" }));
+  await user.click(screen.getByRole("menuitem", { name: "Correct Helper" }));
   await user.type(await screen.findByRole("textbox", { name: "Your note" }), "Follow up on Friday");
   await user.click(screen.getByRole("button", { name: "Ask for the change" }));
   expect(await screen.findByText(/^Kept for later, until .*9/)).toBeInTheDocument();
@@ -104,8 +127,7 @@ test("a note that couldn't be sent stays in its box", async () => {
   const user = userEvent.setup();
   fakeApi(todoPage());
   renderApp(<RecordPage kind="action" id="ACT-9" onBack={() => {}} />);
-  await menuOf(user, "Approve the proof");
-  await user.click(screen.getByRole("menuitem", { name: "Change this" }));
+  await user.click(await screen.findByRole("button", { name: "Correct Helper" }));
   await user.type(await screen.findByRole("textbox", { name: "Your note" }), "Move it");
   await user.click(screen.getByRole("button", { name: "Ask for the change" }));
   expect(await screen.findByText(/That didn.t work/)).toBeInTheDocument();
@@ -119,8 +141,8 @@ test("a decision's menu changes the question or asks for a change, and a decisio
     "POST items/decision/Q-5/change": () => ({ ok: "Q-5", request: null, signal: "SIG-2" }),
   });
   renderApp(<DecisionRow question={question("Q-5", { kind: "decision" })} reveal={0} />);
-  expect(await menuOf(user, "Which cover?")).toEqual(["Reword", "Ask someone else", "Drop", "Change this"]);
-  await user.click(screen.getByRole("menuitem", { name: "Change this" }));
+  expect(await menuOf(user, "Which cover?")).toEqual(["Reword", "Ask someone else", "Drop", "Correct Helper"]);
+  await user.click(screen.getByRole("menuitem", { name: "Correct Helper" }));
   await user.type(await screen.findByRole("textbox", { name: "Your note" }), "Ask me on Friday");
   await user.click(screen.getByRole("button", { name: "Ask for the change" }));
   await waitFor(() => expect(posted(calls, "POST items/decision/Q-5/change")).toEqual({ note: "Ask me on Friday" }));
@@ -147,7 +169,7 @@ test("a question that isn't sent yet offers reword, ask someone else, drop, alre
   const user = userEvent.setup();
   fakeApi(openQuestion());
   renderApp(<RecordPage kind="question" id="Q-5" onBack={() => undefined} />);
-  expect(await menuOf(user, "Which cover?")).toEqual(["Reword", "Ask someone else", "Drop", "Mark as already sent", "Change this"]);
+  expect(await menuOf(user, "Which cover?")).toEqual(["Reword", "Ask someone else", "Drop", "Mark as already sent", "Correct Helper"]);
 });
 
 test("Drop in the menu says in a second line that it is kept in history", async () => {
@@ -163,7 +185,7 @@ test("a question already sent has no Mark as already sent", async () => {
   const user = userEvent.setup();
   fakeApi(openQuestion({}, "sent"));
   renderApp(<RecordPage kind="question" id="Q-5" onBack={() => undefined} />);
-  expect(await menuOf(user, "Which cover?")).toEqual(["Reword", "Ask someone else", "Drop", "Change this"]);
+  expect(await menuOf(user, "Which cover?")).toEqual(["Reword", "Ask someone else", "Drop", "Correct Helper"]);
 });
 
 test("Reword changes only what was changed, at once, with Undo", async () => {
@@ -225,20 +247,20 @@ test("Mark as already sent acts at once", async () => {
   expect(await screen.findByText("Marked as already sent.")).toBeInTheDocument();
 });
 
-test("a fact's page has Change this, posted as a fact", async () => {
+test("a fact's page has Correct, posted as a fact", async () => {
   const user = userEvent.setup();
   const calls = fakeApi(
     page("fact", "FACT-1", { text: "The interior is due on the 16th." }, { "POST items/fact/FACT-1/change": () => ({ ok: "FACT-1", request: null, signal: "SIG-3" }) }),
   );
   renderApp(<RecordPage kind="fact" id="FACT-1" onBack={() => undefined} />);
-  expect(await menuOf(user, /More actions for/)).toEqual(["Change this", "Remember a password or code"]);
-  await user.click(screen.getByRole("menuitem", { name: "Change this" }));
+  expect(await menuOf(user, /More actions for/)).toEqual(["Correct Helper", "Remember a password or code"]);
+  await user.click(screen.getByRole("menuitem", { name: "Correct Helper" }));
   await user.type(await screen.findByRole("textbox", { name: "Your note" }), "It is the 18th");
   await user.click(screen.getByRole("button", { name: "Ask for the change" }));
   await waitFor(() => expect(posted(calls, "POST items/fact/FACT-1/change")).toEqual({ note: "It is the 18th" }));
 });
 
-test("while Drop or Change this is open on a question it is the only form there, and Cancel brings the answer form back", async () => {
+test("while Drop or Correct is open on a question it is the only form there, and Cancel brings the answer form back", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET people": () => [] });
   renderApp(<DecisionRow question={question("Q-5")} reveal={0} />);
@@ -251,7 +273,7 @@ test("while Drop or Change this is open on a question it is the only form there,
   expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
   // Opening another form closes the first: never two at once.
   await user.click(screen.getByRole("button", { name: "More actions for Which cover?" }));
-  await user.click(screen.getByRole("menuitem", { name: "Change this" }));
+  await user.click(screen.getByRole("menuitem", { name: "Correct Helper" }));
   expect(await screen.findByRole("textbox", { name: "Your note" })).toBeInTheDocument();
   expect(screen.queryByRole("textbox", { name: "Why isn't it needed?" })).toBeNull();
   expect(answer()).toBeNull();

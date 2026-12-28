@@ -7,6 +7,7 @@ import { RestartProvider } from "../lib/restart";
 import { person, project } from "../lib/records-fixtures";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { OpenItems } from "./OpenItems";
+import { PANE_QUERY } from "../lib/widths";
 import { Today } from "./Today";
 
 // "Needs a date" (design 7.5): the open to-dos with no date that the person owns or has told someone about are a group at the top
@@ -219,4 +220,30 @@ test("one new to-do is said in the singular", async () => {
   const row = await screen.findByRole("group", { name: "Give 1 new to-do a date" });
   expect(within(row).getByRole("button", { name: "Give it a date" })).toBeInTheDocument();
   expect(row).not.toHaveTextContent(/them|they/);
+});
+
+test("beside the list, a to-do that needs a date is shown in the panel when its row or its date box is chosen", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PANE_QUERY, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-split") ? 1400 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-detail-pane") ? 420 : 0;
+  });
+  try {
+    api([dated, undated, told]);
+    renderApp(<OpenItems />);
+    const group = await screen.findByRole("region", { name: /Needs a date/ });
+    const chosen = () => Array.from(document.querySelectorAll<HTMLElement>("[data-choice][aria-current=true]")).map((row) => row.dataset.choice);
+    await waitFor(() => expect(chosen()).toEqual(["A-3"]));
+    // Reaching for the date box shows that to-do.
+    act(() => within(group).getByLabelText("Date for Tidy the style sheet").focus());
+    await waitFor(() => expect(chosen()).toEqual(["A-1"]));
+    // So does a click on the row itself.
+    fireEvent.click(document.querySelector<HTMLElement>('[data-choice="A-2"]')!);
+    await waitFor(() => expect(chosen()).toEqual(["A-2"]));
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });

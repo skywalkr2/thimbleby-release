@@ -11544,6 +11544,12 @@
       },
       "ChangeIn": {
         "properties": {
+          "brought": {
+            "default": false,
+            "description": "The note, or part of it, was pasted: it goes in as theirs, and a far-reaching step asks.",
+            "title": "Brought",
+            "type": "boolean"
+          },
           "note": {
             "default": "",
             "description": "What to change about it, in the person's own words; the assistant reads it. A change with no words here and nothing pasted is refused.",

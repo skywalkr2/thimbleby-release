@@ -5,6 +5,7 @@ import { useState } from "react";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
 import { day } from "../lib/dates";
+import type { ListChoice } from "../lib/list-choice";
 import type { OpenAction } from "../lib/open-items";
 import type { KeptRows } from "../lib/ticked-rows";
 import { shortTitle } from "../lib/title-dates";
@@ -25,9 +26,10 @@ const FULL_DAY = /^(19|2\d)\d\d-\d\d-\d\d$/;
 /** How many rows the card shows before "Show N more". */
 export const NEEDS_DATE_SHOWN = 5;
 
+/** `onOpen` runs as the cursor reaches the field, so the panel beside the list shows the to-do being dated. */
 /** A date field that saves the moment a whole day is picked or read from typed words ("Friday"): there is no button to press.
  * The field's name is `label`, never a visible label. */
-function DayAndSet(props: { id: string; label: string; onSet: (day: string) => void }) {
+function DayAndSet(props: { id: string; label: string; onSet: (day: string) => void; onOpen?: () => void }) {
   const { t } = useWords();
   // Words the box cannot read itself ("next Tuesday") are read by the same reader the add box uses.
   const readWords = (text: string) =>
@@ -36,7 +38,7 @@ function DayAndSet(props: { id: string; label: string; onSet: (day: string) => v
       .then((view) => (view.status === "ok" && view.day ? view.day : null))
       .catch(() => null);
   return (
-    <div className={styles.pick}>
+    <div className={styles.pick} onFocus={props.onOpen}>
       <DateField
         id={props.id}
         aria-label={props.label}
@@ -53,7 +55,7 @@ function DayAndSet(props: { id: string; label: string; onSet: (day: string) => v
 
 /** `hint` names the wording of the note under the group (its `.one` and `.other` forms), for a screen where the dated to-do goes
  * somewhere other than the list below. */
-export function NeedsADate(props: { rows: OpenAction[]; kept: KeptRows | null; first?: boolean; hint?: string; headless?: boolean }) {
+export function NeedsADate(props: { rows: OpenAction[]; kept: KeptRows | null; first?: boolean; hint?: string; headless?: boolean; choice?: ListChoice }) {
   const { t, tn } = useWords();
   const act = useAct();
   const [expanded, setExpanded] = useState(false);
@@ -119,7 +121,8 @@ export function NeedsADate(props: { rows: OpenAction[]; kept: KeptRows | null; f
             inlineOrigin
             kept={props.kept}
             data-needs-row=""
-            primary={<DayAndSet id={`needs-date-${a.id}`} label={t("open.needs_date.pick", { text: shortTitle(a.text) })} onSet={(d) => setDay(a, d)} />}
+            choice={props.choice}
+            primary={<DayAndSet id={`needs-date-${a.id}`} label={t("open.needs_date.pick", { text: shortTitle(a.text) })} onSet={(d) => setDay(a, d)} onOpen={props.choice ? () => props.choice?.choose(a.id) : undefined} />}
           />
         ))}
       </RowList>
@@ -161,7 +164,7 @@ export function NeedsADateLink(props: { rows: OpenAction[]; note: string }) {
 
 /** The to-dos that need a date, listed at the foot of the list under one line that counts them ("2 to-dos need a date"), each with
  * its date picker beside it, never behind a button. Nothing at all with none. */
-export function NeedsADateLine(props: { rows: OpenAction[]; kept: KeptRows }) {
+export function NeedsADateLine(props: { rows: OpenAction[]; kept: KeptRows; choice?: ListChoice }) {
   const { tn } = useWords();
   if (props.rows.length === 0) return null;
   const open = props.rows.filter((a) => !props.kept.has(a.id)).length;
@@ -173,7 +176,7 @@ export function NeedsADateLine(props: { rows: OpenAction[]; kept: KeptRows }) {
           <span>{tn("open.needs_date.line", open)}</span>
         </div>
       )}
-      <NeedsADate rows={props.rows} kept={props.kept} headless />
+      <NeedsADate rows={props.rows} kept={props.kept} headless choice={props.choice} />
     </li>
   );
 }

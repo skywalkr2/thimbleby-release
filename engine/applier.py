@@ -36,6 +36,7 @@ from engine import (
     deleted_reminders,
     deliveries,
     delivery_origin,
+    delivery_tracking,
     document_author,
     draft_checks,
     draft_offer,
@@ -1286,6 +1287,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             and i not in news_waits
             and not _persons_own(view, ctx, op)
             and not _own_note_op(view, ctx, op)
+            and not _resumes_what_it_corrects(view, ctx, op)
             and not _words_say(view, ctx, op)
         ):
             # An ending or a move is asked about when only a match suggests it (design 6.33).
@@ -1926,6 +1928,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 view,
                 op.supersedes,
                 _from_pm(view, ctx) and not _note_brought(view, ctx) and _op_trust(ctx, op) == "trusted",
+                brought=_note_brought(view, ctx),
             )
         ):
             problems.append(Problem("outside-replaces", "hold", i, FACT_REPLACE_WAITS))
@@ -2633,11 +2636,38 @@ def _answered_by_who_was_asked(view: Any, ctx: Context, question: Any) -> bool:
     return asked in ctx.people.match_entries([str(watched["author"])])
 
 
+def _delivery_kept(view: Any, ctx: Context, op: EventAddOp) -> Any | None:
+    """The entry on the calendar that a mail or a carrier's page is about (`deliveries.match`), or None for a delivery
+    that isn't there yet."""
+    assert op.delivery is not None
+    ws, source = Workspace(ctx.store.path.parent), ctx.inputs.source
+    project = op.project or _input_project(view, ctx.inputs.request, source)
+    return deliveries.match(
+        view.list("event"),
+        op.delivery.order,
+        op.delivery.tracking,
+        shop=delivery_origin.shop_of_source(view, ctx.cfg, ws, source),
+        side=delivery_origin.side_of_data(view, ctx.cfg, {"project": project, "source": source}, source),
+        shop_of=lambda e: delivery_origin.shop_of_source(view, ctx.cfg, ws, e.data.get("source")),
+        side_of=lambda e: delivery_origin.side_of_data(view, ctx.cfg, e.data, e.data.get("source")),
+        number_is_theirs=lambda e: _last_set_by_person(view, "event", e.id, "delivery.tracking"),
+    )
+
+
 def _last_set_by_person(view: Any, kind: str, record_id: str, field: str) -> bool:
     """Whether the last write to one field of a record was the person's own, on a screen or through Undo. The record's
     own creation is not a field set by hand: a saved input the person handed in is written as theirs, but what it says
-    is the sender's."""
-    rows = view.ledger(kind=kind, record_id=record_id, fields=[field])
+    is the sender's. A part of a delivery (`delivery.tracking`) is judged by the last write that changed that part,
+    and undoing what the assistant wrote there is their word on it."""
+    name, _, part = field.partition(".")
+    rows = view.ledger(kind=kind, record_id=record_id, fields=[name])
+    if part:
+        theirs = False
+        for row in rows:
+            if row.get("version", 1) > 1 and part in deliveries.parts_changed(row["before"], row["after"]):
+                # Undo of their own change leaves the part as it was before they touched it: nobody set it by hand.
+                theirs = not theirs if row.get("op") == "undo" else _persons_write(view, row)
+        return theirs
     return bool(rows) and _persons_write(view, rows[-1]) and rows[-1].get("version", 1) > 1
 
 
@@ -2662,6 +2692,12 @@ def _date_the_person_set(view: Any, found: Any, field: str) -> bool:
     being asked, however plainly a message gives another."""
     if field not in _DATE_FIELDS or found.data.get(field) in (None, False, ""):
         return False
+    if (
+        found.kind == "event"
+        and found.data.get("delivery")
+        and _last_set_by_person(view, "event", found.id, "delivery.dated")
+    ):
+        return True  # they gave a parcel with no day its day, the one it was standing on
     rows = view.ledger(kind=found.kind, record_id=found.id, fields=[field])
     if rows and rows[-1].get("version", 1) > 1:
         return rows[-1].get("actor") == "pm" or _persons_write(view, rows[-1])
@@ -4892,6 +4928,10 @@ def apply_changeset(
                     if isinstance(op, RuleAddOp) and any(p.check == typed_rule.CHECK for p in mine):
                         outcome.asks = typed_rule.asks(op.text, _typed_words(tx, ctx)[0])
                     outcome.reason = "; ".join(p.message for p in mine if p.severity in ("hold", "return"))
+                    if isinstance(op, EventAddOp) and op.delivery is not None:
+                        about = _delivery_kept(tx, ctx, op)
+                        if about is not None and not about.data.get("cancelled"):
+                            outcome.asks = {"delivery": about.id}  # the one on the schedule: never asked as a new one
                     who = _needs_person_choice(op, ctx) if isinstance(op, ActDraftOp) else None
                     if who is not None and who.startswith("who-is"):
                         # Who a draft goes to is asked first; the draft still waits for the yes once it is known.
@@ -5398,7 +5438,12 @@ def _edited_since_read(tx: Tx, op: OpModel, seen: dict[tuple[str, str], int]) ->
             return GONE
         if current.version != seen[key]:
             rows = tx.ledger(kind=key[0], record_id=key[1])
-            found[key] = {row["field"] for row in rows if row["version"] > seen[key] and row.get("field")}
+            found[key] = {
+                name
+                for row in rows
+                if row["version"] > seen[key] and row.get("field")
+                for name in _field_names(key[0], row["field"], row["before"], row["after"])
+            }
     return found
 
 
@@ -7743,8 +7788,16 @@ def _changed_in_dry_run(pending: list[tuple], start: int) -> dict[tuple[str, str
     for kind, record_id, _version, name, before, after, *_ in pending[start:]:
         if (kind, record_id) in made or before == after:
             continue
-        out.setdefault((kind, record_id), set()).add(name)
+        out.setdefault((kind, record_id), set()).update(_field_names(kind, name, before, after))
     return out
+
+
+def _field_names(kind: str, name: str, before: Any, after: Any) -> set[str]:
+    """The names one write is judged by. A delivery holds its number, its carrier and its state in one field, and each
+    is set on its own (`delivery.tracking`): a number the person added is no word about the day or the state."""
+    if (kind, name) == ("event", "delivery") and before and after:
+        return {f"delivery.{part}" for part in deliveries.parts_changed(before, after)}
+    return {name}
 
 
 def _rule_problems(tx: Tx, ctx: Context, i: int, op: OpModel, refs: list[dict[str, Any]]) -> list[Problem]:
@@ -8210,16 +8263,7 @@ def _apply_op(
                 or op.title
             )
             received = _received_day(ctx, tx, None)
-            ws = Workspace(ctx.store.path.parent)
-            kept = deliveries.match(
-                tx.list("event"),
-                op.delivery.order,
-                op.delivery.tracking,
-                shop=delivery_origin.shop_of_source(tx, ctx.cfg, ws, source),
-                side=delivery_origin.side_of_data(tx, ctx.cfg, data, source),
-                shop_of=lambda e: delivery_origin.shop_of_source(tx, ctx.cfg, ws, e.data.get("source")),
-                side_of=lambda e: delivery_origin.side_of_data(tx, ctx.cfg, e.data, e.data.get("source")),
-            )
+            kept = _delivery_kept(tx, ctx, op)
             mine = delivery_origin.received_at(tx, source)
             theirs = delivery_origin.received_at(tx, kept.data.get("source")) if kept is not None else None
             older = bool(mine and theirs and mine < theirs)
@@ -8231,7 +8275,15 @@ def _apply_op(
                 kept = None  # It went ahead after all: a new entry, beside the called-off one.
             if kept is not None:
                 # A later mail about the same order or parcel: the entry already there changes, never a second one.
-                changes = deliveries.merged(kept, op, received, older=older)
+                changes = deliveries.merged(
+                    kept,
+                    op,
+                    received,
+                    older=older,
+                    same_carrier=lambda one, other: delivery_tracking.same_carrier(
+                        ctx.cfg, one, other, ctx.store.plugins.delivery_carriers()
+                    ),
+                )
                 if changes.keys() & {"start", "end", "delivery"} and not older:
                     # The entry's source stays its latest mail: an older one that only filled a gap never takes it.
                     changes |= {"evidence": ev, "source": source}
@@ -9434,6 +9486,20 @@ def _noted_record(view: Any, ctx: Context) -> tuple[str, str] | None:
     request = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
     about = (request.data.get("about") or {}) if request is not None else {}
     return (about["kind"], about["id"]) if about.get("kind") and about.get("id") else None
+
+
+def _resumes_what_it_corrects(view: Any, ctx: Context, op: Any) -> bool:
+    """Whether an op takes off hold the very to-do the person's own correction is about. Their correction often says who
+    told them ("the supplier confirmed it, so stop waiting"), which makes it reported content; that the to-do no longer
+    waits is still what they ask for, and it is one Undo away."""
+    if not isinstance(op, ActionUnholdOp) or _noted_record(view, ctx) != ("action", op.id):
+        return False
+    source = _source_data(view, view.get("request", ctx.inputs.request)) or {}
+    return (
+        _note_typed_by_person(view, ctx)
+        and source.get("kind") == f"{NOTE_KIND}change_requested"
+        and source.get("trust") == "trusted"
+    )
 
 
 def _typed_words(view: Any, ctx: Context) -> tuple[str, bool]:

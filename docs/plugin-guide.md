@@ -1666,7 +1666,7 @@ Something a person will do. Added by `action.add`, closed by `action.close`, dro
 |---|---|---|---|
 | `project` | str \| None | `None` | The id of the project it belongs to. |
 | `text` | str | required | What is to be done, starting with a verb. |
-| `owners` | list[Owner] | `[]` | The people who do it; required unless the action is held. |
+| `owners` | list[Owner] | `[]` | The people who do it; required while the action is open. |
 | `owners[].person` | str | required | The id of the person who owns the action. |
 | `owners[].team` | str \| None | `None` | The id of the team the person acts for here, if any. |
 | `due` | date \| None | `None` | The day it is due. |

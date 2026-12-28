@@ -714,7 +714,8 @@ def read_manifest(folder: Path) -> dict[str, str]:
         listed = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return listed if isinstance(listed, dict) else {}
+    whole = isinstance(listed, dict) and all(isinstance(digest, str) for digest in listed.values())
+    return listed if whole else {}
 
 
 def read_index(folder: Path) -> dict[str, Entry]:
@@ -846,6 +847,8 @@ def _whole_folder(folder: Path, listed: dict[str, str], kept: Path) -> dict[str,
     list names, once every one of them came and is what the list says. The list is written last, so a folder without one
     hasn't come whole. Raises ValueError when something is missing: the folder is still bringing in changes, or was
     damaged."""
+    from engine.storage.export import names_records
+
     parts: dict[str, dict[str, Path]] = {"export": {}, "files": {}, "sources": {}}
     if not listed:
         raise ValueError(f"The synced folder's list of its files ({MANIFEST}) is missing or can't be read. {ARRIVING}")
@@ -859,7 +862,7 @@ def _whole_folder(folder: Path, listed: dict[str, str], kept: Path) -> dict[str,
             why = "in the synced folder isn't whole" if path.is_file() else "is missing from the synced folder"
             raise ValueError(f"{rel} {why}. {ARRIVING}")
         parts[part][name] = target
-    if not parts["export"]:
+    if not names_records(parts["export"]):
         raise ValueError(f"The synced folder's list of its files ({MANIFEST}) names no records. {ARRIVING}")
     return parts
 

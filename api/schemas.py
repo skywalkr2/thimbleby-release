@@ -577,6 +577,9 @@ class ChangeIn(BaseModel):
         description="What to change about it, in the person's own words; the assistant reads it. A change with no "
         "words here and nothing pasted is refused.",
     )
+    brought: bool = Field(
+        False, description="The note, or part of it, was pasted: it goes in as theirs, and a far-reaching step asks."
+    )
     pasted: str = Field(
         "",
         description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "

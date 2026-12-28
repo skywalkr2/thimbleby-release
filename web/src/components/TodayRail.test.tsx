@@ -700,9 +700,9 @@ test("Check now says when a source couldn't be read or was already being read", 
   ).toBeInTheDocument();
 });
 
-// ---- Change this, and what was learned -------------------------------------------------------------------------------
+// ---- Correct, and what was learned -------------------------------------------------------------------------------
 
-test("an entry in the app's own calendar has Change this; an event read from a calendar does not", async () => {
+test("an entry in the app's own calendar has Correct; an event read from a calendar does not", async () => {
   const user = userEvent.setup({ advanceTimers: () => {} });
   const { calls } = open({
     "GET today/agenda": () => [
@@ -715,7 +715,7 @@ test("an entry in the app's own calendar has Change this; an event read from a c
   await within(col).findByText("Delivery window");
   expect(within(col).queryByRole("button", { name: "More actions for Standup" })).toBeNull();
   await user.click(within(col).getByRole("button", { name: "More actions for Delivery window" }));
-  await user.click(screen.getByRole("menuitem", { name: "Change this" }));
+  await user.click(screen.getByRole("menuitem", { name: "Correct Helper" }));
   await user.type(await screen.findByRole("textbox", { name: "Your note" }), "It is a day later");
   await user.click(screen.getByRole("button", { name: "Ask for the change" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST items/event/EVT-1/change")?.body).toEqual({ note: "It is a day later" }));

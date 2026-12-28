@@ -114,6 +114,35 @@ def test_the_persons_own_replacement_and_a_replacement_of_an_outside_fact_apply_
     assert statuses == ["applied"]
 
 
+def pasted_as_mine(store, cfg, ops) -> list[str]:
+    """The person's own note, made of words they pasted, with the steps the assistant took from it."""
+    said = {"note": CLAIM, "note_brought": True, "created_at": NOW}
+    asked = make(store, "request", task="notes", origin="pm", state="running", **said)
+    cs = CHANGESET.validate_python({"ops": ops}, context={"op_models": store.plugins.ops})
+    inputs = Inputs(asked, None, "", CLAIM, "trusted")
+    cs_id = apply_changeset(cs, [], Context(store, cfg, People(store, cfg), tuple(store.plugins.ops), inputs), run=None)
+    return [o["status"] for o in store.read().get("changeset", cs_id).data["ops"]]
+
+
+def test_a_fact_the_person_said_yes_to_is_never_replaced_without_asking(app):  # noqa: F811
+    """What took the place of a fact of theirs, with their yes, is as much theirs, whoever's words it is in (S-2936)."""
+    _, store, cfg, _ = app
+    older = own_fact(store)
+    cs_id, _ = from_outside(store, cfg, [replacing(older)])
+    release(store, cfg, cs_id, 0)
+    (agreed,) = [fact_id for fact_id in facts(store) if fact_id != older]
+    assert from_outside(store, cfg, [replacing(agreed)])[1] == ["held"]
+    assert pasted_as_mine(store, cfg, [replacing(agreed)]) == ["held"]
+    assert set(facts(store)) == {older, agreed}
+
+
+def test_pasted_words_never_replace_a_fact_without_asking_even_one_from_outside(app):  # noqa: F811
+    _, store, cfg, _ = app
+    outside = make(store, "fact", text=OWN, project=PROJECT, trust="untrusted", as_of="2026-10-01")
+    assert pasted_as_mine(store, cfg, [replacing(outside)]) == ["held"]
+    assert set(facts(store)) == {outside}
+
+
 def test_scheduled_work_and_an_input_read_as_trusted_wait_too(app):  # noqa: F811
     _, store, cfg, _ = app
     older = own_fact(store)

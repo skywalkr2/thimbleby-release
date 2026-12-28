@@ -30,6 +30,8 @@ export function NoteBox(props: {
   explain?: string;
   context?: ReactNode;
   extra?: ReactNode;
+  /** Whether a paste in it goes as outside content, where it can be the person's own words instead; it always does without this. */
+  outside?: (said: Said) => boolean;
 }) {
   const { t } = useWords();
   const id = useId();
@@ -62,6 +64,7 @@ export function NoteBox(props: {
         ref={area}
         className="short"
         words={{ ...own, change }}
+        outside={props.outside}
         aria-describedby={`${id}-hint`}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
