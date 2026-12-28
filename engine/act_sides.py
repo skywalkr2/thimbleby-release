@@ -21,7 +21,7 @@ from typing import Any
 
 from engine import provenance, sides
 from engine.sides import words_sheet
-from engine.storage import StoreError
+from engine.storage import ConflictError, StoreError
 
 #: The part of the fingerprint that holds the sides.
 PART = "sides"
@@ -137,6 +137,9 @@ def allow_question(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
     found = tx.get("question", op.id)
     if found is None:
         raise StoreError(f"there is no question {op.id}")
+    # The tick covers the question the person was shown: one that changed since is refused, so nothing is allowed on it.
+    if op.read_version is not None and op.read_version != found.version:
+        raise ConflictError("question", found.id, ["sides_allowed"])
     data = found.data
     added, unknown = list(data.get("added_sides") or []), bool(data.get("sides_unknown"))
     if not op.sides and not op.unknown:

@@ -169,6 +169,10 @@ test("a message whose questions use another side's information is withheld until
   expect(underBox()).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Allow information from Salt Orchard in this message" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST followups/PER-2/allow-sides")).toHaveLength(1));
+  // The yes names the message it stands under and exactly the questions shown there.
+  const open = blocked.questions.filter((q) => q.status === "open").map((q) => ({ id: q.id, version: q.version ?? 0 }));
+  expect(open.length).toBeGreaterThan(0);
+  expect(calls.find((c) => c.route === "POST followups/PER-2/allow-sides")?.body).toMatchObject({ allow: true, message: "first", questions: open });
   // Allowing it does not copy it: the recipient-and-address check is still the person's to tick (S-0956).
   await waitFor(async () => {
     expect(underBox()).toBeEnabled();
@@ -1256,6 +1260,7 @@ test("a nudge whose question changed since it was allowed is withheld until the 
   expect(within(card).getByRole("button", { name: "I've sent it" })).toBeDisabled();
   await user.click(within(card).getByRole("button", { name: "Allow information from Salt Orchard in this message" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST followups/PER-4/allow-sides")).toHaveLength(1));
+  expect(calls.find((c) => c.route === "POST followups/PER-4/allow-sides")?.body).toMatchObject({ allow: true, message: "follow_up", questions: [{ id: "Q-7" }] });
   await waitFor(() => expect(screen.getByRole("button", { name: "I've sent it" })).toBeEnabled());
 });
 

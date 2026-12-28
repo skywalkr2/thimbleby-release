@@ -34,6 +34,8 @@ def env(tmp_path):
     cfg = ws.config(env={"COCKPIT__WORKSPACE__USER__TIMEZONE": "UTC"}, flags={"storage.backups.automatic": False})
     app = create_app(ws, cfg, TOKEN, ui_dist=tmp_path / "no-ui", start_worker=False)
     with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
+        # Moving a whole series moves the meetings still to come (S-2612), so the real day would change the answers.
+        app.state.store.clock = lambda: NOW.isoformat(timespec="seconds")
         yield Env(client, app.state.store, cfg, app)
 
 

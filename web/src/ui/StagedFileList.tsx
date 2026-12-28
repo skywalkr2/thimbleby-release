@@ -14,6 +14,8 @@ export function StagedFileList<Status extends string>(props: {
   /** What became of a file that was sent (any status but staged and refused). */
   result: (row: StagedRow<Status>) => string;
   onRemove: (id: number) => void;
+  /** Whether a file is on its way and so can't be taken back out. */
+  going?: (row: StagedRow<Status>) => boolean;
 }) {
   const { t } = useWords();
   if (props.rows.length === 0) return null;
@@ -31,7 +33,7 @@ export function StagedFileList<Status extends string>(props: {
                 : props.result(row)}
           </span>
           {row.reason && row.status !== "refused" && <span>{row.reason}</span>}
-          {row.status === "staged" && (
+          {row.status === "staged" && !props.going?.(row) && (
             <Button type="button" variant="quiet" onClick={() => props.onRemove(row.id)}>
               {t("handin.file.remove", { name: row.name })}
             </Button>

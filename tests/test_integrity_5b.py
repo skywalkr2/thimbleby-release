@@ -655,7 +655,9 @@ def test_the_follow_ups_route_withholds_the_changed_chase_and_the_same_tick_allo
     assert [x["id"] for x in found["nudge"]["uses_sides"]] == [f.ids["job"]]
     refused = client.post(f"{api}/followups/{person}/followed-up", json={"question_ids": [asked], "action_ids": []})
     assert refused.status_code == 409
-    assert client.post(f"{api}/followups/{person}/allow-sides", json={"allow": True}).status_code == 200
+    shown = [{"id": q["id"], "version": q["version"]} for q in found["questions"]]
+    tick = {"allow": True, "message": "follow_up", "questions": shown}
+    assert client.post(f"{api}/followups/{person}/allow-sides", json=tick).status_code == 200
     again = next(x for x in client.get(f"{api}/followups").json() if x["person"] == person)
     assert again["nudge"]["withheld"] is None and again["nudge"]["text"]
     done = client.post(f"{api}/followups/{person}/followed-up", json=chase_of(again))

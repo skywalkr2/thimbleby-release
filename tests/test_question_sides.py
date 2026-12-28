@@ -94,7 +94,10 @@ class Screen:
         )
 
     def allow(self, allow: bool = True):
-        return self.client.post(f"{self.api}/followups/{self.person}/allow-sides", json={"allow": allow})
+        """The tick on the first message, as the screen sends it: with the questions the message shows."""
+        shown = [{"id": q["id"], "version": q["version"]} for q in self.section()["questions"] if q["status"] == "open"]
+        body = {"allow": allow, "message": "first", "questions": shown}
+        return self.client.post(f"{self.api}/followups/{self.person}/allow-sides", json=body)
 
     def store(self) -> Store:
         return Store(self.four.ws.db_path, cfg=self.four.cfg)

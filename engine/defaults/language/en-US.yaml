@@ -624,6 +624,18 @@ dated_expiry_words: [expire, expires, expiring, expiry, expiration]
 # Words that make a sentence's date doubtful, so the sentence is not read as a fact.
 dated_doubt_words: [not, ignore, superseded, incorrect, previous, formerly, may, might, could, if, proposed,
   estimated, tentative, subject to, unless, would]
+# Words with which a message says it is a receipt, or that something was paid.
+receipt_paid_words: [your receipt from, your receipt for, here is your receipt, here's your receipt, this is your receipt, receipt from, receipt for your, receipt number, receipt no, payment receipt, sales receipt, order receipt, donation receipt, e-receipt, payment received, payment confirmation, payment successful, payment was successful, payment processed, payment has been processed, payment complete, received your payment, thank you for your payment, thanks for your payment, thank you for paying, paid in full, has been paid, have been paid, was paid, were paid, is paid, you paid, paid on, paid with, already paid]
+# Words with which a message says that something is still owed, so it is a bill to pay whatever else it says.
+receipt_owed_words: [unpaid, part payment, partial payment, partially paid, still due, still owe, still owed, remaining balance, remaining due, balance due, outstanding, past due, overdue, payment failed, payment declined, was declined, please pay, pay now, deposit, down payment, installment, instalment, installments, instalments]
+# Words that make a line with a day the line of a bill.
+receipt_bill_words: [invoice, bill, payment, amount, balance, total, subtotal, date due, due date]
+# Words that make such a line about a later payment, not the one that is paid.
+receipt_next_words: [next, upcoming, following, future, second, third, another, other, new, now due]
+# Words that make a sentence about an earlier payment, which says nothing about the bill it comes with.
+receipt_earlier_words: [last, previous, prior, earlier, former]
+# Plain words that may stand in the line of a bill beside its amount, its number and its day.
+receipt_line_words: [a, an, the, this, your, our, is, was, are, of, for, 'on', by, in, to, at, and, with, from, be, will, has, have, been, it, date, issue, issued, day, usd, eur, gbp, cad, aud, nzd]
 
 # Settings search: words a person may type that no setting uses, each with the words that find the same things. A typed
 # word finds everything whose label, description or page name holds one of its words, besides what holds the typed word

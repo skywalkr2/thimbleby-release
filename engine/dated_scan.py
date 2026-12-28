@@ -4,7 +4,8 @@ When the assistant's own reading of an input misses a deadline, a renewal or an 
 text finds it from plain words: a sentence with exactly one full calendar date (its year included) and words from the
 language lists for one kind of day (`dated_deadline_words`, `dated_renewal_words`, `dated_expiry_words`), and none of
 the doubt words (`dated_doubt_words`). Nothing is worked out from words that are not a full date, a day already past
-is left alone, and what the answer already records for that day is not offered again.
+is left alone, a bill the message says is paid has no day to ask about (`engine/receipts.py`), and what the answer
+already records for that day is not offered again.
 
 What is found is a dated `fact` whose evidence is the sentence. Its words are not the person's own, so the op carries
 the group `GROUP` and waits for the person's yes; the applier holds it. No AI runs and nothing is written here."""
@@ -42,7 +43,8 @@ _CLAUSE = re.compile(r"[^;\n]+")
 _SENTENCE = re.compile(r".+?(?:[!?](?=\s|$)|\.(?=\s+[A-Z])|$)")
 
 
-def _pattern(words: list[str]) -> re.Pattern[str] | None:
+def pattern(words: list[str]) -> re.Pattern[str] | None:
+    """Any of the words, whole and in either case; None for an empty list."""
     found = [w.strip() for w in words if w.strip()]
     if not found:
         return None
@@ -70,8 +72,8 @@ def read(cfg: Any, text: str, today: date) -> list[tuple[str, date, str]]:
     if locale is None or not text.strip():
         return []
     language = cfg.language
-    kinds = [(kind, _pattern(language_words(language, name))) for kind, name in LISTS]
-    doubt = _pattern(language_words(language, "dated_doubt_words"))
+    kinds = [(kind, pattern(language_words(language, name))) for kind, name in LISTS]
+    doubt = pattern(language_words(language, "dated_doubt_words"))
     found: list[tuple[str, date, str]] = []
     tuning = cfg.checks.tuning.raw_fact
     for sentence in sentences(text):

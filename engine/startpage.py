@@ -41,12 +41,13 @@ def causes(error: BaseException) -> list[BaseException]:
 
 
 def classify(error: BaseException) -> str:
-    """Which message a failure to start gets: disk_full, elsewhere, in_use, not_answering, ports, config, held or
-    other."""
+    """Which message a failure to start gets: disk_full, elsewhere, in_use, not_answering, ports, config,
+    half_restored, held or other."""
     from engine.config.loader import ConfigError
     from engine.handover import Refused
     from engine.launcher import NotAnswering, PortsTaken
     from engine.storage.lease import LeaseHeld
+    from engine.workspace import HalfRestored
 
     chain = causes(error)
     for item in chain:
@@ -60,6 +61,8 @@ def classify(error: BaseException) -> str:
             return "ports"
         if isinstance(item, ConfigError) and item.unknown:
             return "config"
+        if isinstance(item, HalfRestored):
+            return "half_restored"
     for item in chain:
         number = getattr(item, "errno", None) if isinstance(item, OSError) else None
         if number in _FULL:

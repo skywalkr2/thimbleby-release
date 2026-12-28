@@ -331,7 +331,7 @@ export const allProjects = [
       ...(s.base === "/" ? [{ name: `${s.name}-tables`, testMatch: /tables\.spec\.ts/, use, dependencies: [s.name] }] : []),
     ];
   }),
-  { name: "layout", testMatch: /(?:^|[\\/])(layout|sh1-shell|handled|hold-actions|held-person-details|guards|internals|changed-rows|changed-widths|changed-outcomes|today-work|shared-rules|today-todos-46|counts-status|qf1-forms-and-todos|guess-and-ai-defaults|hand-over-one-door|states-phone|states-reads-once|w1-today-lines|learned-review|learned-on-its-own|read-back|u5-changed|read-now-busy|picture-faults|u6-[a-z]+)\.spec\.ts$/, use: { baseURL: `http://127.0.0.1:${layout.port}/` } },
+  { name: "layout", testMatch: /(?:^|[\\/])(layout|sh1-shell|handled|hold-actions|held-person-details|guards|internals|changed-rows|changed-widths|changed-outcomes|today-work|shared-rules|today-todos-46|counts-status|qf1-forms-and-todos|guess-and-ai-defaults|hand-over-one-door|states-phone|states-reads-once|w1-today-lines|learned-review|learned-on-its-own|read-back|u5-changed|read-now-busy|picture-faults|handin-kept|u6-[a-z]+)\.spec\.ts$/, use: { baseURL: `http://127.0.0.1:${layout.port}/` } },
   { name: "model-check", testMatch: /model-check\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${modelCheck.port}/` } },
   { name: "access", testMatch: /(work-access|ai-costs)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${access.port}/` } },
   { name: "one-click", testMatch: /today-one-click\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${oneClick.port}/` } },

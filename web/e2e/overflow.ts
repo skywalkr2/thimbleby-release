@@ -2,6 +2,10 @@
 // screen's width (`layout.spec.ts`, `handled.spec.ts`).
 import type { Page } from "@playwright/test";
 
+/** The page has laid itself out for its new size: it hears of one just before it draws the next frame, so a measure read at once is of
+ * the layout for the size before. */
+export const laidOut = (page: Page) => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
 /** How wide the page and its body are against the window, and what sticks out past it without making the page scroll
  * or is wider than the nearest box that clips it (content a parent clips is as bad: it is cut off). Fixed layers and anything inside a box that scrolls itself are the
  * box's own business; so is text a cell ends in an ellipsis with its whole value as the title. */

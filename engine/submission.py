@@ -586,6 +586,8 @@ def read_parts(
                 budget.granted and step.estimate is None,
                 timing,
             )
+            if out.abandoned:
+                return out
             if result is None:
                 tried = store.read().get("request", request_id).data.get("retries", 0) >= cfg.dispatch.retries
                 final = out.cause is None and (tried if out.retry else True)

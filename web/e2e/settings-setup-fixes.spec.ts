@@ -6,6 +6,7 @@
 // workspace made as a person makes it, with the add-ons on, beside the fake services (tests/fake_services.py).
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
+import { laidOut } from "./overflow";
 import { collectProblems, fakeAddress, pressStart, visit, FIRST_SCREEN, pickFolder, type Info, leaveOut, turnOnAndGoOn, continueBackups } from "./journey-helpers";
 
 const FAKE = fakeAddress("JOURNEY_SETTINGS_FAKE_PORT", 8773);
@@ -27,6 +28,7 @@ async function aiQuestionIsItsOwnSection(page: Page, main: ReturnType<Page["loca
     for (const scheme of ["light", "dark"] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: scheme });
+      await laidOut(page);
       const question = main.locator("[data-allow-question]");
       await expect(question).toBeVisible(LOADED);
       const boxes = await page.evaluate(() => {
@@ -367,6 +369,7 @@ test.describe.serial("setup and settings fixes", () => {
     // Side by side the three boxes stand on one line; where the window is too narrow for that they stack, and nothing scrolls sideways.
     for (const width of [1440, 1100, 390]) {
       await page.setViewportSize({ width, height: 900 });
+      await laidOut(page);
       const at = await boxes.locator("input").evaluateAll((els) => els.map((el) => ({ top: Math.round(el.getBoundingClientRect().top), left: Math.round(el.getBoundingClientRect().left) })));
       for (const a of at) for (const b of at) if (a.left > b.left && Math.abs(a.top - b.top) < 60) expect(a.top, `boxes on one line at ${width}px: ${JSON.stringify(at)}`).toBe(b.top);
       if (width === 1440) expect(new Set(at.map((x) => x.top)).size, `three boxes side by side: ${JSON.stringify(at)}`).toBe(1);

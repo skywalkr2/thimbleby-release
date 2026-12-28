@@ -2685,8 +2685,9 @@ class Request(Record):
     held_answer: dict[str, Any] | None = Field(
         None,
         description="The assistant's answer as it came back, kept from the moment it is accepted until its change is "
-        "applied and the request marked done in one step: {changeset, problems, run, searched, fallback}. A stop "
-        "in between applies this answer on the next start instead of running the request again.",
+        "applied and the request marked done in one step: {changeset, problems, run, searched, fallback, reads}, "
+        "`reads` being the versions the assistant had read. A stop in between applies this answer on the next start "
+        "instead of running the request again, and holds what the person changed since back for them.",
     )
     stopped_answer: str | None = Field(
         None,

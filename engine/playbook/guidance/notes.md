@@ -85,6 +85,11 @@ Practice for reading notes, minutes and messages (core playbook):
   file" and "we'll collect it on the due date" mean the person has nothing to do: at most record the amount and the day
   as a fact. A notice that asks the person to pay ("pay now", "payment failed", "update your card") is still a to-do, and
   so is a bill past its due date with nothing saying it was paid.
+- A receipt, or any message that says a bill was paid, means that bill is settled: make no payment to-do, no deadline and
+  no reminder for it, also when the invoice comes with it in the same message or a second file, with its "due" line. An
+  invoice and a receipt for the same number are one paid bill: at most one fact, with who was paid, the amount, the number
+  and the day it was paid, and no "on". The day of a later payment the message names is still a fact of its own. A bill
+  with nothing saying it was paid is still a bill to pay.
 - Older mail, read to learn about the person's life (the request says so), teaches more than it asks for. Describe what
   it shows, in the learning ops the reading already has, each quoting the words it rests on:
   - a service or shop the person uses regularly, and what for (a glossary entry of its name and what the person uses it

@@ -304,10 +304,16 @@ def sort(
     go: bool = False,
     sides: frozenset[str] | None = None,
     source: str | None = None,
+    requests: dict[str, str] | None = None,
 ) -> Sorted:
     """Sort these headers, one run per `watch.sorting_batch` of them, at the data level of their source. Returns the
     messages set aside and a note when any wasn't sorted by the assistant. `go`: the person has just given the first go,
-    which covers the checks that wait for a go (the first go, an unpriced run, the amount to ask above)."""
+    which covers the checks that wait for a go (the first go, an unpriced run, the amount to ask above). `requests`:
+    the request each message was already handed in as, by its key. One the person removed before its own batch is sent
+    is left out of it, and while a batch is with the assistant Remove says so (design 6.12)."""
+    from engine.dispatcher import sending_all
+
+    asked = requests or {}
     out = Sorted()
     if not headers:
         return out
@@ -327,7 +333,11 @@ def sort(
             if waits:
                 out.unsorted.update(h.key for h in batch)
             continue
-        tried = _sort_batch(ws, store, cfg, router, batch, level, go, sides, source)
+        with sending_all(store, [asked[h.key] for h in batch if h.key in asked]) as ours:
+            batch = [h for h in batch if h.key not in asked or asked[h.key] in ours]
+            if not batch:
+                continue
+            tried = _sort_batch(ws, store, cfg, router, batch, level, go, sides, source)
         if tried.answers is None:
             unsorted += len(batch)
             why, stopped, waits = tried.why, tried.stop, tried.on_accounts

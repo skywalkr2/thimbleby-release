@@ -415,10 +415,13 @@ def retry_on_load(store: Store, now: datetime) -> list[str]:
                     continue
             else:
                 continue
+            # The try comes forward; how many runs in a row did nothing is still counted (`wait_after_no_work`).
+            idle = cause.get("idle") if cause.get("kind") == "retry" else None
+            counted = {"kind": "retry", "until": now.isoformat(), "idle": idle} if idle else None
             tx.update(
                 "request",
                 r.id,
-                {"state": "queued", "waiting": "With the assistant, next in line", "cause": None},
+                {"state": "queued", "waiting": "With the assistant, next in line", "cause": counted},
                 ctx,
                 read_version=r.version,
             )

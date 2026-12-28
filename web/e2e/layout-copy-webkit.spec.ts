@@ -24,6 +24,51 @@ test("Today is one column on a phone and in a middle window and two where two co
   }
 });
 
+test("the header's search field, side filter and Hand something in are one height on one middle line, in both spacings and with larger text (S-2869)", async ({ page }) => {
+  test.setTimeout(120_000);
+  // A person with a side beside Personal, answered here so the server both engines share keeps none.
+  await page.route("**/api/setup/business", async (route) => {
+    const asked = await route.fetch();
+    await route.fulfill({ response: asked, json: { ...(await asked.json()), business: true, unassigned: false, sides: [{ project: "PRJ-900", name: "Example Imprint", kind: "business" }] } });
+  });
+  await openScreen(page, "today");
+  await expect(page.locator("header [data-side-select]")).toBeVisible();
+  for (const width of [1680, 1440, 1280, 1100, 1000, 860, 780, 700]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const [density, size] of [["comfortable", ""], ["compact", ""], ["comfortable", "larger"], ["comfortable", "largest"], ["compact", "largest"]]) {
+      const at = `${width}px, ${density}, text ${size || "as shipped"}`;
+      await expect(async () => {
+        const boxes = await page.evaluate(
+          ([density, size]) => {
+            const root = document.documentElement;
+            if (density === "compact") root.setAttribute("data-density", density);
+            else root.removeAttribute("data-density");
+            if (size) root.setAttribute("data-text-size", size);
+            else root.removeAttribute("data-text-size");
+            const select = document.querySelector<HTMLElement>("header [data-side-select]")!;
+            const parts = [document.querySelector("header [data-search-field]")!, select, document.querySelector("header button[title]")!];
+            const edge = select.getBoundingClientRect();
+            const words = [...select.querySelectorAll<HTMLElement>("span")].map((s) => s.getBoundingClientRect());
+            const row = document.querySelector("header")!.getBoundingClientRect();
+            return {
+              boxes: parts.map((p) => p.getBoundingClientRect()).map((r) => ({ height: Math.round(r.height * 10) / 10, middle: Math.round((r.top + r.height / 2) * 10) / 10 })),
+              // Its label and the side picked are inside it, whole.
+              inside: words.every((w) => w.top >= edge.top && w.bottom <= edge.bottom && w.left >= edge.left && w.right <= edge.right),
+              within: parts.every((p) => p.getBoundingClientRect().bottom <= row.bottom),
+            };
+          },
+          [density, size],
+        );
+        expect(boxes.boxes[1], at).toEqual(boxes.boxes[0]);
+        expect(boxes.boxes[2], at).toEqual(boxes.boxes[0]);
+        expect(boxes.boxes[0].height, at).toBeGreaterThanOrEqual(44);
+        if (!size) expect(boxes.boxes[0].height, at).toBe(44);
+        expect(boxes, at).toMatchObject({ inside: true, within: true });
+      }).toPass({ timeout: 5_000 });
+    }
+  }
+});
+
 /** Each row of a record's page with a button after its value: how tall the row is, and how tall its words and button need it to be. */
 const buttonRows = (page: Page) =>
   page.evaluate(() =>

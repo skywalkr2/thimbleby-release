@@ -550,6 +550,11 @@ class Tx:
         #: When set, every ledger entry whose values are given up also loses its evidence quote.
         self.blank_evidence = False
 
+    @property
+    def path(self) -> str:
+        """The database file this transaction is on, the same for every connection to it."""
+        return str(self._c.execute("PRAGMA database_list").fetchone()[2])
+
     @contextmanager
     def part(self) -> Iterator[None]:
         """Writes that hold together or not at all inside a transaction that goes on either way: an error in the block

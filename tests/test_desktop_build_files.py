@@ -217,7 +217,36 @@ def test_the_releases_checks_run_on_the_python_the_installers_embed():
     assert python["with"]["python-version"] == "${{ env.PYTHON_VERSION }}"
 
 
-def test_one_release_workflow_builds_the_package_and_the_three_installers_from_a_tag_or_by_hand():
+def test_the_install_page_names_the_installers_that_are_built_and_their_checksum_files(tmp_path):
+    """S-2885: the number, a row for each and the checksum files' names keep in step with the systems built."""
+    page = (REPO / "docs" / "install.md").read_text(encoding="utf-8")
+    targets = [item["target"] for item in json.loads((BUILD / "targets.json").read_text(encoding="utf-8"))["include"]]
+    count = {1: "one installer,", 2: "two installers,", 3: "three installers,"}[len(targets)]
+    assert f"Each version's {count}" in page
+    assert re.findall(r"^\| `Thimbleby-<version>-(\w+-\w+)[.-]", page, re.M) == targets
+    # The release names each checksum file after the whole folder the build kept its installer in, so the page's names
+    # are made from that folder's name as the workflow gives it, by the lines that rename the files.
+    flow = workflow()
+    kept = next(
+        s["with"]["name"]
+        for s in flow["jobs"]["desktop"]["steps"]
+        if str(s.get("with", {}).get("name", "")).endswith("-unsigned")
+    )
+    folders = [
+        kept.replace("${{ env.APP_VERSION }}", "0.1.0").replace("${{ matrix.target }}", target) for target in targets
+    ]
+    attach = next(s["run"] for s in flow["jobs"]["attach"]["steps"] if "SHA256SUMS" in s.get("run", ""))
+    for folder in folders:
+        (tmp_path / "installers" / folder).mkdir(parents=True)
+        (tmp_path / "installers" / folder / "SHA256SUMS.txt").write_text("a sum", encoding="utf-8")
+    loop = re.search(r"^for dir in .*?^done$", attach, re.M | re.S)
+    subprocess.run(["bash", "-euc", "files=()\n" + loop.group(0)], cwd=tmp_path, check=True)
+    made = {p.name.replace("0.1.0", "<version>") for p in (tmp_path / "installers").glob("SHA256SUMS*")}
+    assert len(made) == len(targets)
+    assert set(re.findall(r"`(SHA256SUMS[^`]*)`", page)) == {"SHA256SUMS.txt", *made}
+
+
+def test_one_release_workflow_builds_the_package_and_the_installers_from_a_tag_or_by_hand():
     flow = workflow()
     # YAML reads `on` as true. The private repository starts it only by hand and the public release repository's copy
     # also on a tag (tests/private/test_export.py checks each); the release step needs a tag.

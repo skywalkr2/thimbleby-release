@@ -17,6 +17,7 @@ test("the log files are a closed topic whose button asks the app to open the fol
   expect(screen.queryByText(new RegExp(FOLDER))).toBeNull();
   await user.click(screen.getByRole("button", { name: "Show the log files" }));
   await waitFor(() => expect(calls.map((c) => c.route)).toEqual(["GET desktop/logs", "POST desktop/logs/open-folder"]));
+  await waitFor(() => expect(screen.getByRole("status")).toBeEmptyDOMElement()); // it opened, so nothing says it didn't (S-2880)
 });
 
 test("on a hosted install nothing is drawn", async () => {

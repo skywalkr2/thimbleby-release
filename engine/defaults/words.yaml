@@ -228,6 +228,8 @@ desktop.problem.ports.text: Other programs on this computer are using ports {fir
 desktop.port_moved: Port {taken} was in use, so Thimbleby is using port {port}.
 desktop.problem.config.title: Your settings are from a different version
 desktop.problem.config.text: "This workspace has settings this version of Thimbleby doesn't know: {keys}. Your records, approvals and history are untouched and nothing was changed. Open the workspace with the version that wrote it, or install a newer Thimbleby, then choose Try again."
+desktop.problem.half_restored.title: Your restore stopped part way
+desktop.problem.half_restored.text: "Some files couldn't be moved, so Thimbleby stays closed and you don't go on with only part of your work. Nothing was deleted: what the restore replaces is kept in {folder}. Close other programs that may be using these files, then try again. That finishes the restore, or puts everything back."
 desktop.problem.other.title: Thimbleby couldn't start
 desktop.problem.other.text: Try again. If it keeps happening, copy the details and send them to the people who look after Thimbleby.
 desktop.details_to: "Send the copied details to {address}."
@@ -253,6 +255,7 @@ desktop.update.failed.title: "Still on {version}"
 desktop.update.failed.text: The update didn't finish, so nothing changed.
 desktop.update.unrestored.title: Your work isn't back yet
 desktop.update.unrestored.text: The update didn't finish, and the copy of your work made before it couldn't be put back. Thimbleby stays closed until it is, and nothing has been deleted. Try again, or quit, free up some room on this computer and open Thimbleby again.
+desktop.update.unrestored.no_copy: The update didn't finish, and the copy of your work made before it is missing or damaged, so it wasn't put back. Thimbleby stays closed until a good copy is there. Nothing has been deleted, and a backup from before the update is kept on this computer. Copy the details, which name the copy's place, and send them to the people who look after Thimbleby, or put the copy back there and try again.
 desktop.update.menu: "Update to {version} and restart"
 desktop.update.reason.not_installed: This copy of Thimbleby isn't the installed app, so it can't update itself. Download the new version instead.
 desktop.update.reason.copy: Your work couldn't be copied first, so the update was stopped before it changed anything.

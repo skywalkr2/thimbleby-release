@@ -61,6 +61,32 @@ export const MAY_STILL_FINISH = "may-still-finish";
 /** The request header that tells the server a read was started by the page itself (a stream event's refetch), not by the person. */
 export const BACKGROUND_READ_HEADER = "X-Thimbleby-Read";
 
+/** One write of `runWrite`: what its requests are known by, so two writes that are out together never answer for each other. */
+export type Writer = object;
+
+const writersOut = new Set<Writer>();
+let writerNow: Writer | null = null;
+
+/** Runs `start` with every request it begins at once marked as this write's own. A request the write makes later, after a wait, carries no
+ * mark; it is this write's when no other is out, and nobody's when several are, so what it was refused for is then said, never kept back. */
+export function asWriter<R>(writer: Writer, start: () => R): R {
+  const before = writerNow;
+  writerNow = writer;
+  try {
+    return start();
+  } finally {
+    writerNow = before;
+  }
+}
+
+/** Says that a write is out, until the function it returns is called. */
+export function writerOut(writer: Writer): () => void {
+  writersOut.add(writer);
+  return () => void writersOut.delete(writer);
+}
+
+const writerOfThis = (): Writer | null => writerNow ?? (writersOut.size === 1 ? [...writersOut][0] : null);
+
 let backgroundScope = 0;
 
 /** Runs `start` with every read it begins at once marked as a background read (the page's own refresh after a stream event). The mark
@@ -80,34 +106,35 @@ async function send<T>(method: Method, path: string, init: RequestInit, long = f
   if (method === "GET" && backgroundScope > 0) init = { ...init, headers: { ...(init.headers as Record<string, string> | undefined), [BACKGROUND_READ_HEADER]: "background" } };
   // Reads are tracked by the query cache (first reads only, see ready.ts); a write holds the page's ready mark until it answers.
   const done = method === "GET" ? () => undefined : trackRequest();
+  const writer = method === "GET" ? null : writerOfThis();
   try {
-    return await sendTracked<T>(method, path, init, long);
+    return await sendTracked<T>(method, path, init, long, writer);
   } finally {
     done();
   }
 }
 
-async function sendTracked<T>(method: Method, path: string, init: RequestInit, long: boolean): Promise<T> {
+async function sendTracked<T>(method: Method, path: string, init: RequestInit, long: boolean, writer: Writer | null): Promise<T> {
   // While Today's first screen is read, the other reads wait for it (read-order.ts); the first screen's own go straight in. The first
   // screen's reads are noted before the sign-in is waited for, so the others see them on their way.
   const firstDone = method === "GET" && isFirstScreenRead(path) ? noteFirstScreenRead() : null;
   try {
     if (!sessionKnown()) await sessionReady();
     if (method === "GET" && !goesFirst(path)) await waitForFirstScreen();
-    return await sendWaited<T>(method, path, init, long);
+    return await sendWaited<T>(method, path, init, long, writer);
   } finally {
     firstDone?.();
   }
 }
 
-async function sendWaited<T>(method: Method, path: string, init: RequestInit, long: boolean): Promise<T> {
+async function sendWaited<T>(method: Method, path: string, init: RequestInit, long: boolean, writer: Writer | null): Promise<T> {
   // A request that never answers ends as a refusal with no words of its own, so the screen says its plain message; a write also says it may
   // still finish.
   const limit = long ? waits.longSeconds : waits.seconds;
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), limit * 1000);
   try {
-    return await exchange<T>(method, path, init, stop.signal);
+    return await exchange<T>(method, path, init, stop.signal, writer);
   } catch (err) {
     if (stop.signal.aborted) throw new ApiError(408, "", method === "GET" ? null : MAY_STILL_FINISH);
     throw err;
@@ -121,14 +148,43 @@ async function sendWaited<T>(method: Method, path: string, init: RequestInit, lo
  * nothing itself reads again only the screens that show what it changed. `kinds` is null when an answer named nothing
  * (an older server). Writes that ran side by side may share kinds; that only reads a little more.
  */
-export const answeredWrites = { seq: 0, entries: [] as { seq: number; kinds: string[] | null; position: number | null; sent?: string | null }[] };
+export const answeredWrites = { seq: 0, entries: [] as { seq: number; kinds: string[] | null; position: number | null; sent?: string | null; writer?: Writer | null }[] };
 
-/** What a write sent: where to and its whole body, the version it rests on included. Null for a file, whose bytes are not compared. */
-const sentAs = (method: string, path: string, body: unknown): string | null => (body === undefined || body === null || typeof body === "string" ? `${method} ${path} ${body ?? ""}` : null);
+/** Two numbers of this page's own, so a print of what was sent says nothing outside it. */
+const SALT = [Math.random(), Math.random()].map((n) => Math.floor(n * 2 ** 32));
 
-/** The record a write is about, the version it rests on and what it changes, read from what was sent. */
-function partsOf(sent: string): { record: string; version: number; fields: string[] } | null {
-  const [, path, text] = /^\S+ (\S+) ([\s\S]*)$/.exec(sent) ?? [];
+/** A print of a text, to tell two apart without keeping either: 53 bits of it (cyrb53) for each number of the salt. */
+function printOf(text: string): string {
+  return SALT.map((salt) => {
+    let a = 0xdeadbeef ^ salt;
+    let b = 0x41c6ce57 ^ salt;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      a = Math.imul(a ^ code, 2654435761);
+      b = Math.imul(b ^ code, 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  }).join(".");
+}
+
+interface Parts {
+  record: string;
+  version: number;
+  fields: string[];
+}
+
+/** What a write sent, as far as it is kept: a print of where it went and its whole body, the version it rests on included, and the record, the
+ * version and the names of the fields it changes. Never a value: what was sent can hold a key the person typed (S-2881). Null for a file,
+ * whose bytes are not compared. */
+const sentAs = (method: string, path: string, body: unknown): string | null =>
+  body === undefined || body === null || typeof body === "string" ? JSON.stringify({ print: printOf(`${method} ${path} ${body ?? ""}`), parts: partsSent(path, body ?? "") }) : null;
+
+const partsOf = (sent: string): Parts | null => (JSON.parse(sent) as { parts: Parts | null }).parts;
+
+/** The record a write is about, the version it rests on and what it changes, read from what is sent. */
+function partsSent(path: string, text: string): Parts | null {
   try {
     const body = JSON.parse(text) as Record<string, unknown>;
     // What someone is on a side is one thing per person and side, so the whole address names it.
@@ -158,16 +214,16 @@ export function savedBefore(sent: string | null, whole = false): boolean {
   });
 }
 
-function noteAnswered(header: string | null, position: string | null, sent: string | null): (typeof answeredWrites.entries)[number] {
+function noteAnswered(header: string | null, position: string | null, sent: string | null, writer: Writer | null): (typeof answeredWrites.entries)[number] {
   answeredWrites.seq += 1;
   const at = position === null ? Number.NaN : Number(position);
-  const entry = { seq: answeredWrites.seq, kinds: header === null ? null : header.split(",").filter(Boolean), position: Number.isFinite(at) ? at : null, sent };
+  const entry = { seq: answeredWrites.seq, kinds: header === null ? null : header.split(",").filter(Boolean), position: Number.isFinite(at) ? at : null, sent, writer };
   answeredWrites.entries.push(entry);
   if (answeredWrites.entries.length > 200) answeredWrites.entries.splice(0, answeredWrites.entries.length - 200);
   return entry;
 }
 
-async function exchange<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, init: RequestInit, signal: AbortSignal): Promise<T> {
+async function exchange<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, init: RequestInit, signal: AbortSignal, writer: Writer | null): Promise<T> {
   const response = await fetch(`api/${path}`, { method, ...init, signal, headers: { ...authHeaders(), ...(init.headers as Record<string, string> | undefined) } });
   if (!response.ok) {
     let detail: string;
@@ -181,8 +237,9 @@ async function exchange<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: stri
     const sent = sentAs(method, path, init.body);
     throw new ApiError(response.status, wordsFor(response.status, detail), needs, response.headers.get("X-Cockpit-Field"), sent, needs === "look-again" && savedBefore(sent));
   }
-  const noted = method === "GET" ? null : noteAnswered(response.headers.get("X-Changed-Kinds"), response.headers.get("X-Changed-Position"), sentAs(method, path, init.body));
-  const data = (await response.json()) as T;
+  const noted = method === "GET" ? null : noteAnswered(response.headers.get("X-Changed-Kinds"), response.headers.get("X-Changed-Position"), sentAs(method, path, init.body), writer);
+  // The server's own "done, nothing to say" has no body; any other answer that can't be read is a failure.
+  const data = (response.status === 204 ? undefined : await response.json()) as T;
   // A refusal inside a normal answer saved nothing, so it never counts as the person's own earlier change.
   if (noted && (data as { refused?: unknown } | null)?.refused) noted.sent = null;
   return method === "GET" ? tagRead(data, response.headers.get("X-Events-Version")) : data;
@@ -305,8 +362,9 @@ export const api = {
   sendAct: (a: string, body: S["ActApproveIn"]) => slow<S["ActResultView"]>("POST", `acts/${id(a)}/send`, body),
   /** The person's tick on the information an act uses from other sides (or taking it back): the act comes back with the
    * fingerprint a yes would now cover. */
-  allowFollowupSides: (person: string, allow = true, scope?: S["SectionScope"] | null) =>
-    call<S["Applied"]>("POST", `followups/${id(person)}/allow-sides`, { allow, ...(scope ? { scope } : {}) }),
+  /** The tick on one of a person's two messages, for exactly the questions it showed: refused when it holds others now, or one changed. */
+  allowFollowupSides: (person: string, message: S["FollowupAllowSides"]["message"], questions: S["HeldItem"][], scope?: S["SectionScope"] | null) =>
+    call<S["Applied"]>("POST", `followups/${id(person)}/allow-sides`, { allow: true, message, questions, ...(scope ? { scope } : {}) }),
   allowActSides: (a: string, allow = true, fingerprint?: string) =>
     call<S["ActView"]>("POST", `acts/${id(a)}/allow-sides`, { allow, ...(fingerprint ? { fingerprint } : {}) }),
   /** The person's own rewording of a draft's content; it clears any yes. */

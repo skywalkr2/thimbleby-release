@@ -65,6 +65,7 @@ from engine import (
     proposals,
     provenance,
     read_back,
+    receipts,
     redactions,
     reminder_entries,
     reply_lines,
@@ -343,6 +344,9 @@ class Context:
     # Whether the people it adds are the person's own answer to who somebody is, which the caller gives next: the app
     # then answers nothing for them (`added_settles`).
     answering: bool = False
+    # What the person's yes rests on, looked at again in the transaction that writes the change: the words that say it
+    # is no longer so, which refuse the whole change, or None.
+    still: Callable[[Tx], str | None] | None = None
     # Whether the change is the person removing a side (`sides.remove_with_work`), the one change that moves or ends a
     # side's anchor; every other change to it is limited to what a side keeps (design 6.32).
     side_removal: bool = False
@@ -609,8 +613,13 @@ def restatements(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
         )
     if ctx.actor != "pm" and not ctx.confirmed_by_pm:
         ops = [kept for op in ops if (kept := sender_link.without_their_id(op, ctx.people)) is not None]
-    if ctx.actor != "pm" and not ctx.confirmed_by_pm and "fact" in ctx.allowed_ops:
-        ops += _found_dates(ctx, view, ops)
+    if ctx.actor != "pm" and not ctx.confirmed_by_pm:
+        paid = _paid(ctx, view)
+        if paid is not None:
+            ops = receipts.without_paid_days(paid, ops)
+        if "fact" in ctx.allowed_ops:
+            found = _found_dates(ctx, view, ops)
+            ops += [op for op in found if paid is None or not paid.settles(op.evidence.quote)]
     ops = [_without_businesses(op, view, ctx) for _, op in ctx.steps(ops)]
     if ctx.actor != "pm" and not ctx.confirmed_by_pm:
         req = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
@@ -4784,6 +4793,8 @@ def apply_changeset(
     try:
         with ctx.store.transaction() as tx:
             tx.edit_signals = ctx.edit_signals
+            if ctx.still is not None and (why := ctx.still(tx)) is not None:
+                whole.append(Problem("record-changed", "refuse", None, why))
             cs_id = tx.new_id("changeset")
             outcomes: list[OpOutcome] = []
             removed: set[tuple[str, str]] = set()  # what earlier steps of this change already removed
@@ -8747,6 +8758,24 @@ def _asker(ctx: Context, name: str | None, to: str) -> str | None:
     return found.person if found.status == "ok" and found.person != to else None
 
 
+def _paid(ctx: Context, view: Any) -> receipts.Paid | None:
+    """What an input that isn't the person's own words says, in its title or its new text, was paid
+    (`engine/receipts.py`)."""
+    if origin_of(ctx).get("task") != "notes" or _persons_own(view, ctx) or not ctx.inputs.raw_input.strip():
+        return None
+    source = view.get("source", ctx.inputs.source) if ctx.inputs.source else None
+    title = str(source.data.get("title") or "") if source is not None else ""
+    return receipts.read(ctx.cfg, title, _new_text(ctx))
+
+
+def _new_text(ctx: Context) -> str:
+    """What an input says itself: without its header lines and the messages quoted below it."""
+    from engine.reply_split import split_message
+
+    head = reply_lines.leading_headers(ctx.inputs.raw_input)
+    return split_message(head[1] if head else ctx.inputs.raw_input).new
+
+
 def _found_dates(ctx: Context, view: Any, ops: list[OpModel]) -> list[OpModel]:
     """The dated facts the rules find in an input the assistant read, for the dates its answer lacks
     (`engine/dated_scan.py`): only for the extraction of an input that isn't the person's own words, never for mail the
@@ -8754,12 +8783,9 @@ def _found_dates(ctx: Context, view: Any, ops: list[OpModel]) -> list[OpModel]:
     person's yes."""
     if origin_of(ctx).get("task") != "notes" or _persons_own(view, ctx) or not ctx.inputs.raw_input.strip():
         return []
-    from engine.reply_split import split_message
-
     if _said_notice(ctx):
         return []
-    head = reply_lines.leading_headers(ctx.inputs.raw_input)
-    text = split_message(head[1] if head else ctx.inputs.raw_input).new
+    text = _new_text(ctx)
     today = local_day(datetime.fromisoformat(ctx.store.clock()), zone(ctx.cfg))
     return list(dated_scan.proposals(ctx.cfg, view, text, ctx.inputs.source, ops, today))
 
@@ -11705,6 +11731,7 @@ def apply_as_person(
     merged_in: str | None = None,
     edit_signals: str = "each",
     answering: bool = False,
+    still: Callable[[Tx], str | None] | None = None,
 ) -> str:
     """Apply ops the person made on screen (an edit, a review's choices) as theirs. Returns the changeset id. `note` is
     words the person wrote with the change, which an op may quote as its evidence. One op the applier refuses leaves
@@ -11713,7 +11740,8 @@ def apply_as_person(
     `side_removal` marks the person removing a side, the one change that may move or end a side's anchor.
     `merging` names the to-do another is merged into, and `merged_in` that other (`Context.merging`).
     `edit_signals` says how many `edited` signals the change writes (`Context.edit_signals`), and `answering` that the
-    change is part of the person's own answer to who somebody is (`Context.answering`)."""
+    change is part of the person's own answer to who somebody is (`Context.answering`). `still` says, as the change is
+    written, why what the person saw is no longer so (`Context.still`)."""
     from engine.names import People
     from engine.ops import CHANGESET
 
@@ -11738,6 +11766,7 @@ def apply_as_person(
         merged_in=merged_in,
         edit_signals=edit_signals,
         answering=answering,
+        still=still,
     )
 
     def link(tx: Tx, cs_id: str) -> None:

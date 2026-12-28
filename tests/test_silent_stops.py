@@ -22,7 +22,7 @@ from engine.intake import hand_in
 from engine.storage import Store, WriteContext
 from engine.today import zone
 from engine.today_queue import queue
-from engine.worker import RESTART_NEEDED, Events, Worker, waits_for_its_time
+from engine.worker import RESTART_NEEDED, Events, Worker, retry_on_load, waits_for_its_time
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B, connection_answer
 
@@ -736,6 +736,32 @@ def test_runs_that_keep_doing_no_work_come_to_the_person_in_plain_words_after_th
     # The person's Try again starts the count afresh.
     retry(store, request)
     assert data(env, request)["state"] == "queued" and data(env, request)["cause"] is None
+
+
+@pytest.mark.parametrize("restarts", ["one", "in each wait"])
+def test_a_restart_keeps_the_count_of_runs_that_did_no_work(env, restarts):
+    """S-2879: a restart brings the next try forward, and the person is still told after the usual number."""
+    _, cfg, store, clock = env
+    provider = Scripted(no_work())
+    set_responder(provider)
+    request = hand(env)
+    worker_of(env).run_pending()
+    for done in range(1, cfg.dispatch.no_work_tries + 1):
+        waiting = data(env, request)
+        assert waiting["state"] == "queued" and waiting["cause"]["idle"] == done
+        if restarts == "in each wait" or done == 1:
+            assert retry_on_load(store, clock()) == [request]
+            assert not waits_for_its_time(data(env, request), clock()), "the try comes forward"
+        else:
+            clock.move(hours=1)
+        worker_of(env).run_pending()
+        assert provider.calls == done + 1
+    stopped = data(env, request)
+    assert stopped["state"] == "needs_you"
+    assert stopped["waiting"].startswith(f"The AI program started {cfg.dispatch.no_work_tries} times and did no work")
+    retry(store, request)
+    worker_of(env).run_pending()
+    assert data(env, request)["cause"]["idle"] == 1, "the person's own Try again starts the count afresh"
 
 
 def test_a_call_the_computer_sleeping_cut_off_did_no_work_and_a_slow_one_did_not(env):

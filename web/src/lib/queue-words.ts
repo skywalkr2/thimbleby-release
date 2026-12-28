@@ -49,6 +49,15 @@ export function factDay(kind: string | null | undefined, value: string | null | 
   return kind && YEARS_AWAY.has(kind) ? dayWithYear(value) : day(value);
 }
 
+/** A day found in a message, as the question or as what yes does: what is due and to whom, or the message it is in. Its own sentence, which can be
+ * a line of an invoice, only when nothing says where it came from. */
+function factDate(held: S["HeldAsk"], part: "q" | "will", t: T): string {
+  const how = held.from_name && held.amount ? ".amount" : held.from_title ? (held.from_name ? ".from" : ".title") : "";
+  const item = part === "q" ? answerTitle(held.item) : shortTitle(held.item);
+  const said = { item, date: factDay(held.day, held.value), kind: factKind(held, t), amount: held.amount ?? "", from: held.from_name ?? "", title: answerTitle(held.from_title ?? "") };
+  return t(`queue.held.${part}.fact_date${how}`, said);
+}
+
 /** What yes does for a detail about a saved person: the value saved, for whom and on which side, in one sentence. */
 function personEffect(held: S["HeldAsk"], t: T): string {
   const values = { value: held.value ?? "", kind: held.detail_kind ?? "", name: held.item, side: held.side_name ?? "" };
@@ -155,7 +164,7 @@ export function heldTitle(held: S["HeldAsk"], t: T): string {
     case "contradiction":
       return t("queue.held.q.contradiction", { item });
     case "fact_date":
-      return t("queue.held.q.fact_date", { item, date: factDay(held.day, held.value), kind: factKind(held, t) });
+      return factDate(held, "q", t);
     case "organization":
       return t("queue.held.q.organization", { item });
     case "contact":
@@ -242,7 +251,7 @@ function whatYesDoes(held: S["HeldAsk"], t: T, tn: Tn): string {
     case "contradiction":
       return t("queue.held.will.contradiction", { item });
     case "fact_date":
-      return t("queue.held.will.fact_date", { item, date: factDay(held.day, held.value), kind: factKind(held, t) });
+      return factDate(held, "will", t);
     case "organization":
       return t("queue.held.will.organization", { item });
     case "contact":

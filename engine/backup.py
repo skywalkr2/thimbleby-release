@@ -1463,27 +1463,28 @@ class Restored:
     note: str = ""
 
 
-def restore_backup(source: Path, target: Path, key: str | None = None) -> Restored:
+def restore_backup(source: Path, target: Path, key: str | None = None, *, database: Path | None = None) -> Restored:
     """Make a new workspace in `target` from one dated backup folder. The backup's database is checked first, the copy
     is made with SQLite's online backup, and the copy must open as a workspace. Locks held by the computer that made
     the backup are dropped, so the restored workspace opens here. An encrypted backup needs `key`, the secret it was
     made with: a missing one raises `KeyNeeded` and a wrong one is refused, before anything is written. Raises
-    `RestoreError` and leaves the target as it was when anything fails; the source is only ever read."""
+    `RestoreError` and leaves the target as it was when anything fails; the source is only ever read. `database` is read
+    in place of an unencrypted source's own."""
     source = Path(source).expanduser().resolve()
     target = Path(target).expanduser().resolve()
-    database = backup_database(source)
+    database = database or backup_database(source)
     if not database.is_file():
         raise RestoreError(f"{source} isn't a backup of a workspace: it has no database.")
     sealer = _sealer(source, key)
     _check_target(source, target)
     if sealer is None:
-        _check_database(database)
+        check_database(database)
     existed = target.is_dir()
     target.mkdir(parents=True, exist_ok=True)
     try:
         if sealer is None:
             listed = _check_listed_files(source)
-            return _restore(source, target, owner_of(source), listed, from_copy=source)
+            return _restore(source, target, owner_of(source), listed, from_copy=source, database=database)
         # The opened copy lives in a temporary folder beside the new workspace and is removed whatever happens.
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=".restore-") as temporary:
             opened = Path(temporary)
@@ -1491,7 +1492,7 @@ def restore_backup(source: Path, target: Path, key: str | None = None) -> Restor
                 found = backup_crypto.open_tree(sealer, source, opened)
             except backup_crypto.BackupDamaged as err:
                 raise RestoreError(f"The backup can't be restored: {err}.") from None
-            _check_database(backup_database(opened))
+            check_database(backup_database(opened))
             done = _restore(opened, target, owner_of(source), found.listed, from_copy=source)
             return replace(done, note=" ".join(x for x in (done.note, _ignored_note(found.ignored)) if x))
     except Exception as err:
@@ -1567,7 +1568,7 @@ def _read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{path.as_uri()}?immutable=1", uri=True)
 
 
-def _check_database(path: Path) -> None:
+def check_database(path: Path) -> None:
     """Refuse a file that isn't a workspace's database or doesn't pass SQLite's own integrity check."""
     try:
         conn = _read_only(path)
@@ -1585,12 +1586,17 @@ def _check_database(path: Path) -> None:
 
 
 def _restore(
-    source: Path, target: Path, owner: str | None = None, listed: bool = True, from_copy: Path | None = None
+    source: Path,
+    target: Path,
+    owner: str | None = None,
+    listed: bool = True,
+    from_copy: Path | None = None,
+    database: Path | None = None,
 ) -> Restored:
     from engine.storage import Store
     from engine.storage.export import GIT_TIMEOUT_SECONDS, commit_export, export_data
 
-    src = _read_only(backup_database(source))
+    src = _read_only(database or backup_database(source))
     dst = sqlite3.connect(target / DB_NAME)
     try:
         with dst:

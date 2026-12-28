@@ -1934,7 +1934,7 @@ A unit of work for the assistant. The engine creates it when something is handed
 | `sort_pending` | bool | `False` | For a watched mail message the assistant's sorting couldn't be run for when it was handed in: it waits for that sorting before any other run, and the sorting clears this when it answers. |
 | `mail_kind` | str \| None | `None` | For a watched mail message the assistant's sorting answered for: the kind it gave (bill, order, delivery or none). Empty when no sorting ran for it. A kind is tracked, never set aside, and files the mail under the Personal project; none means the sorting looked and found no kind, so the word lists don't stand in. |
 | `folded_into` | str \| None | `None` | The newer request this one's change was folded into, so they are read in order, once. |
-| `held_answer` | dict[str, Any] \| None | `None` | The assistant's answer as it came back, kept from the moment it is accepted until its change is applied and the request marked done in one step: {changeset, problems, run, searched, fallback}. A stop in between applies this answer on the next start instead of running the request again. |
+| `held_answer` | dict[str, Any] \| None | `None` | The assistant's answer as it came back, kept from the moment it is accepted until its change is applied and the request marked done in one step: {changeset, problems, run, searched, fallback, reads}, `reads` being the versions the assistant had read. A stop in between applies this answer on the next start instead of running the request again, and holds what the person changed since back for them. |
 | `stopped_answer` | str \| None | `None` | For a request that stopped after its return rounds: the assistant's last answer as it gave it, cut at `dispatch.keep_stopped_answer_chars`. Kept on this computer only, never in the history; cleared when the request finishes, is let go or a later try takes its place. |
 | `stopped_rounds` | list[StoppedRound] | `[]` | One entry per round that was sent back or refused, with the try, the round's number and the reasons in plain words: for a request that stopped, is being tried again, or ended well after return rounds. |
 | `stopped_rounds[].attempt` | int | `1` | Which try of the request this round belongs to, from 1. |
@@ -4144,6 +4144,7 @@ The person's explicit allowance of the information a question uses from sides ot
 | `id` | str | required | The id of the question. |
 | `sides` | list[str] | `[]` | The added sides allowed, by side id: exactly the ones the question has. |
 | `unknown` | bool | `False` | Whether a side that could not be told is allowed as well. |
+| `read_version` | int \| None | `None` | The version the person saw: a change made to the same thing since is never written over. |
 
 ### `question.ask_again`
 

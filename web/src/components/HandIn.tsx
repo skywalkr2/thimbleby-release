@@ -5,7 +5,7 @@
 // it was opened from stays in view. The X, Esc, a click outside and Back close it at once: what was in it is kept (`lib/kept-sheet.ts`)
 // and is there when it is opened again. Cancel lets it go.
 import { useQuery } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, type HandInSheet, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { placeOptions } from "./PlaceOptions";
@@ -22,7 +22,7 @@ import { followHanded, handedKey } from "../lib/handed-news";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
 import type { HandInAbout } from "../lib/open-hand-in";
 import type { PasteIt } from "../lib/paste-it";
-import { dropSheet, keepSheet, newestSheet } from "../lib/kept-sheet";
+import { dropSheet, keepSheet, newestSheet, newKey, sentOf, sheetHanded, sheetNotSent, sheetOpened, sheetSent, type KeptSheet, type Left, type OpenSheet } from "../lib/kept-sheet";
 import { apart, authorOf, broughtText, useOwnWords } from "../lib/own-words";
 import { speakerOf, type PastedThing } from "../lib/paste";
 import { useStagedFiles } from "../lib/staged-files";
@@ -65,9 +65,6 @@ type HandedStatus = "read" | "kept" | "voice" | "picture";
 /** What the server did with a file, in the row's words: it was read, it waits to be turned into text, or it is kept unread. */
 const statusOf = (file: S["HandedPart"]): HandedStatus => (file.state === "unread" ? "kept" : file.state === "read" ? "read" : file.kind === "voice" ? "voice" : "picture");
 
-/** A mark for one sheet, so pressing Hand in again after an answer that never came doesn't hand it in twice. */
-const newKey = (): string => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-
 export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; paste?: PastedThing | null; about?: HandInAbout | null }) {
   const { t } = useWords();
   const act = useAct();
@@ -78,12 +75,14 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
   const about = kept ? kept.about : props.about ?? null;
   const { push, withdraw } = useToasts();
   const pastedWords = props.paste?.text ?? (kept?.fixed ? kept.box.text : "");
-  const { box, change, clear } = useOwnWords(kept ? kept.box : broughtText(pastedWords));
+  // Those words are shown as they came until they are handed in.
+  const [fixed, setFixed] = useState(!!pastedWords);
+  const { box, change, put } = useOwnWords(kept ? kept.box : broughtText(pastedWords));
   const text = box.text;
   // Whose words the box holds: what the person said, else what the box can tell from how they got there.
   const [picked, setPicked] = useState<Whose | null>(kept?.picked ?? null);
   const author = authorOf(box);
-  const mixed = author === "mixed" && !pastedWords;
+  const mixed = author === "mixed" && !fixed;
   const whose: Whose = picked ?? (author === "mine" ? "mine" : "others");
   // A box that holds both, with nothing said about it: the lines they typed are theirs, the rest is what they brought in.
   const split = mixed && picked === null ? apart(box) : null;
@@ -112,9 +111,12 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
   // Who may read it only matters when there is more than one AI account to choose between.
   const accounts = useQuery({ queryKey: ["ai-accounts"], queryFn: api.aiAccounts, retry: false });
   const severalAccounts = (accounts.data?.length ?? 0) > 1;
-  const [busy, setBusy] = useState(false);
   const { rows: fileRows, stage, setRow, remove: removeFile } = useStagedFiles<HandedStatus>();
-  const key = useRef(kept?.key ?? newKey());
+  const [key, setKey] = useState(() => kept?.key ?? newKey());
+  // Opened again while it is on its way, it waits for the same answer.
+  const [busy, setBusy] = useState(() => sentOf(key) !== null);
+  // What stayed here when the rest was handed in.
+  const [left, setLeft] = useState<Left | null>(kept?.left ?? null);
   // What is said of a press that didn't go: why, in the server's words (it names the file), until the files change or it is pressed again.
   const [refused, setRefused] = useState<string | null>(null);
   const todoBox = useRef<HTMLInputElement>(null);
@@ -142,68 +144,93 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
     if (whose === "others") return { note: todo, pasted: text };
     return { note: picked === null ? both(text, todo) : text, pasted: "" };
   };
-  const closed = useRef(false);
-  /** The X, Esc, a click outside and Back: what is in the sheet is kept, and the message says so. */
-  const keepAndClose = () => {
-    const sheet = key.current;
-    if (dirty) {
-      keepSheet({ key: sheet, box, fixed: !!pastedWords, todo, picked, sensitivity, project, about: about && { project: about.project, name: about.name }, explain, files: staged.map((row) => row.file) });
-      push({ message: t("handin.kept"), key: KEPT_TOAST, action: { label: t("drawer.discard"), run: () => dropSheet(sheet) } });
-    } else dropSheet(sheet);
-    closed.current = true;
-    props.onClose();
-  };
-  const letGo = () => {
-    dropSheet(key.current);
-    props.onClose();
-  };
-  const submit = async () => {
-    if (gate.blocked) return;
-    // The button pressed goes off while it is sent, so the cursor goes to the box: Escape still closes the sheet.
-    if (document.activeElement instanceof HTMLButtonElement) (first.current ?? todoBox.current)?.focus();
-    setBusy(true);
-    setRefused(null);
-    const sheet: HandInSheet = { ...words(), key: key.current };
-    if (picked === "mine") sheet.mine = true;
-    if (sensitivity) sheet.data_level = sensitivity;
-    if (project) sheet.project = project;
-    let waits: Waits = false;
-    const handed = await act(
-      async () => {
-        const made = await api.handInSheet(sheet, staged.map((row) => row.file));
-        if (made.request) waits = await waitsForStart();
-        return made;
-      },
-      (made) => (made.request ? { ...toast(waits, t("toast.handed_in"), t("toast.handed_in_waiting")), key: handedKey(made.request) } : { message: t("toast.files_kept") }),
-      // Nothing of it was saved: the words and the files stay as they are, to change and send again.
-      (error) => {
-        const reason = error instanceof ApiError && error.detail ? t("handin.not_sent", { reason: error.detail }) : null;
-        // Closed while it was on its way: the message says it, and what was in the sheet is kept.
-        if (closed.current) push({ message: reason ? `${reason} ${t("handin.kept")}` : t("handin.kept_no_answer"), tone: "warn" });
-        else setRefused(reason ?? t("handin.no_answer"));
-      },
-    );
+  const contents = (): KeptSheet => ({ key, box, fixed, todo, picked, sensitivity, project, about: about && { project: about.project, name: about.name }, explain, files: staged.map((row) => row.file), left });
+  /** What becomes of the sheet once it was handed in: what went leaves it, and what the person added since stays, with nothing moved under
+   * their hands. With nothing left it closes, or shows what became of each file. */
+  const handed: OpenSheet["handed"] = (made, sent, rest) => {
     setBusy(false);
-    if (!handed) return;
-    dropSheet(key.current);
-    key.current = newKey();
-    if (handed.request) own.add(handed.request);
-    if (handed.request && !waits) followHanded(handed.request);
-    handed.files.forEach((file, n) => setRow(staged[n].id, { name: file.name, status: statusOf(file), reason: file.reason ?? undefined, sent: true }));
-    if (closed.current) return;
-    const unread = !!handed.pointed?.unread.length;
-    if (!unread && !staged.length) {
+    setKey(newKey());
+    made.files.forEach((file, n) => {
+      const row = fileRows.find((one) => one.file === sent.files[n] && !one.sent);
+      if (row) setRow(row.id, { name: file.name, status: statusOf(file), reason: file.reason ?? undefined, sent: true });
+    });
+    const unread = !!made.pointed?.unread.length;
+    if (!rest && !unread && !sent.files.length) {
       props.onClose();
       return;
     }
     // What became of each file, and any part the note points at that couldn't be read (with Paste it), stays until the person chooses Done.
-    if (handed.pointed && unread) setReceipt({ ...handed.pointed, project: handed.pointed.project ?? (project || null) });
-    clear();
-    setTodo("");
-    setPicked(null);
-    setExplain(null);
+    if (made.pointed && unread) setReceipt({ ...made.pointed, project: made.pointed.project ?? (sent.project || null) });
+    put(rest?.box ?? { text: "", marks: "" });
+    setFixed(rest?.fixed ?? false);
+    setTodo(rest?.todo ?? "");
+    setPicked(rest?.picked ?? null);
+    setExplain(rest?.explain ?? null);
+    setLeft(rest?.left ?? null);
     // The button pressed is off now, so the cursor goes back to the box: Escape and Tab keep working in the sheet.
-    (first.current ?? todoBox.current)?.focus();
+    if (!rest) (first.current ?? todoBox.current)?.focus();
+  };
+  const open = useRef<OpenSheet>({ now: contents, handed, notSent: () => undefined });
+  useLayoutEffect(() => {
+    open.current = {
+      now: contents,
+      handed,
+      notSent: (why) => {
+        setBusy(false);
+        setRefused(why);
+      },
+    };
+  });
+  useLayoutEffect(() => sheetOpened(key, { now: () => open.current.now(), handed: (...how) => open.current.handed(...how), notSent: (why) => open.current.notSent(why) }), [key]);
+  /** The X, Esc, a click outside and Back: what is in the sheet is kept, and the message says so. */
+  const keepAndClose = () => {
+    if (dirty) {
+      keepSheet(contents());
+      push({ message: t("handin.kept"), key: KEPT_TOAST, action: { label: t("drawer.discard"), run: () => dropSheet(key) } });
+    } else dropSheet(key);
+    props.onClose();
+  };
+  const letGo = () => {
+    dropSheet(key);
+    props.onClose();
+  };
+  const submit = async () => {
+    if (gate.blocked || busy) return;
+    // The button pressed goes off while it is sent, so the cursor goes to the box: Escape still closes the sheet.
+    if (document.activeElement instanceof HTMLButtonElement) (first.current ?? todoBox.current)?.focus();
+    setBusy(true);
+    setRefused(null);
+    setLeft(null);
+    const now = contents();
+    sheetSent(now);
+    const sheet: HandInSheet = { ...words(), key };
+    if (picked === "mine") sheet.mine = true;
+    if (sensitivity) sheet.data_level = sensitivity;
+    if (project) sheet.project = project;
+    let waits: Waits = false;
+    const done = await act(
+      async () => {
+        const made = await api.handInSheet(sheet, now.files);
+        if (made.request) waits = await waitsForStart();
+        return made;
+      },
+      (made) => {
+        const stayed = sheetHanded(key, made);
+        const said = made.request ? { ...toast(waits, t("toast.handed_in"), t("toast.handed_in_waiting")), key: handedKey(made.request) } : { message: t("toast.files_kept") };
+        return stayed ? { ...said, message: `${said.message} ${t(`handin.left_kept.${stayed}`)}` } : said;
+      },
+      // Nothing of it was saved: the words and the files stay as they are, to change and send again.
+      (error) => {
+        const reason = error instanceof ApiError && error.detail ? t("handin.not_sent", { reason: error.detail }) : null;
+        const where = sheetNotSent(key, reason ?? t("handin.no_answer"));
+        // Closed while it was on its way: the message says it, and what was in the sheet is kept.
+        if (where === "kept") push({ message: reason ? `${reason} ${t("handin.kept")}` : t("handin.kept_no_answer"), tone: "warn" });
+        else if (where === "gone" && reason) push({ message: reason, tone: "warn" });
+      },
+    );
+    if (!done?.request) return;
+    own.add(done.request);
+    if (!waits) followHanded(done.request);
   };
 
   const pasteIt = (words: string) => {
@@ -286,6 +313,11 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
             {refused}
           </p>
         )}
+        {left && (
+          <p role="status" className="hint" data-handin-left="">
+            {t(`handin.left.${left}`)}
+          </p>
+        )}
         {explain && <p className="hint" data-paste-explain="">{t("pointed.explain", { words: explain })}</p>}
         {about && project === about.project && <p className="hint" data-handin-about="">{t("handin.about", { project: about.name })}</p>}
         <FormField id="handin-box" label={t("handin.box")}>
@@ -294,7 +326,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
             className="drop big"
             ref={first}
             value={text}
-            readOnly={!!pastedWords}
+            readOnly={fixed}
             onChange={(e) => change(e.target.value, (e.nativeEvent as InputEvent).inputType)}
             onPaste={onPaste}
             onDragOver={(e) => e.preventDefault()}
@@ -302,7 +334,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
             placeholder={t("handin.box_placeholder")}
           />
           <span className="file-pick">
-            <Button type="button" variant="quiet" icon="upload" disabled={busy} onClick={() => fileInput.current?.click()}>
+            <Button type="button" variant="quiet" icon="upload" onClick={() => fileInput.current?.click()}>
               {t("handin.file.choose")}
             </Button>
           </span>
@@ -344,6 +376,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
           rows={fileRows}
           label={t("handin.file.list")}
           waits={t("handin.file.staged")}
+          going={(row) => busy && !!sentOf(key)?.files.includes(row.file)}
           onRemove={(id) => {
             setRefused(null);
             removeFile(id);
@@ -361,7 +394,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
         <details className="more-options" data-handin-options="">
           <summary>{t("handin.options")}</summary>
           <div className={styles.options}>
-        {!pastedWords && !mixed && <FormBlock className="choice">{choice}</FormBlock>}
+        {!fixed && !mixed && <FormBlock className="choice">{choice}</FormBlock>}
           {severalAccounts && (
           <FormField id="handin-sensitivity" label={t("handin.sensitivity")}>
             <Select

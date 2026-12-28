@@ -2,6 +2,7 @@
 `uv`, `thimbleby` and `cockpit` are stand-ins that record what they were asked, so nothing is installed."""
 
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -9,6 +10,15 @@ from pathlib import Path
 import pytest
 
 DEPLOY = Path(__file__).parents[1] / "deploy"
+POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
+#: Both scripts, for what each must do alike; the second runs wherever PowerShell is installed.
+BOTH = pytest.mark.parametrize(
+    "script",
+    [
+        "install.sh",
+        pytest.param("install.ps1", marks=pytest.mark.skipif(POWERSHELL is None, reason="PowerShell isn't here")),
+    ],
+)
 
 
 @pytest.fixture
@@ -30,6 +40,9 @@ def box(tmp_path):
         'if [ "$1 $2" = "tool install" ] && grep -qx "install" "$FAIL" 2>/dev/null; then\n'
         '  case "$*" in *new.whl*) exit 1;; esac\n'
         "fi\n"
+        'if [ "$1 $2" = "tool install" ] && grep -qx "old" "$FAIL" 2>/dev/null; then\n'
+        '  case "$*" in *old.whl) exit 1;; esac\n'
+        "fi\n"
         "exit 0\n",
         encoding="utf-8",
     )
@@ -40,6 +53,7 @@ def box(tmp_path):
             f'echo "{name} $*" >> "$LOG"\n'
             'step="$2"\n'
             'if grep -qx "$step" "$FAIL" 2>/dev/null; then exit 1; fi\n'
+            'if grep -qx "no workspace" "$FAIL" 2>/dev/null && [ "$step" = restore ]; then exit 3; fi\n'
             "exit 0\n",
             encoding="utf-8",
         )
@@ -62,7 +76,7 @@ def box(tmp_path):
     }
     env.pop("COCKPIT_PACKAGES", None)
 
-    def run(*args, installed="thimbleby", fails=(), environment=None):
+    def run(*args, installed="thimbleby", fails=(), environment=None, script="install.sh"):
         """`installed` is the program the computer already has: `thimbleby`, `cockpit` (from before the rename; the
         new program appears when the install runs) or nothing."""
         fail.write_text("\n".join(fails) + "\n", encoding="utf-8")
@@ -74,7 +88,11 @@ def box(tmp_path):
             (bin_dir / name).rename(bin_dir / f"{name}.off")
         try:
             done = subprocess.run(
-                ["sh", str(DEPLOY / "install.sh"), *args],
+                [
+                    *(["sh"] if script == "install.sh" else [POWERSHELL, "-NoProfile", "-File"]),
+                    str(DEPLOY / script),
+                    *args,
+                ],
                 env={**env, **(environment or {})},
                 capture_output=True,
                 text=True,
@@ -88,6 +106,151 @@ def box(tmp_path):
 
     run.env = env
     return run, downloads, store
+
+
+def had(store, *missing):
+    """The version before, kept as an earlier run kept it, without the files named."""
+    store.mkdir(exist_ok=True)
+    (store / "current").write_text("old.whl\n", encoding="utf-8")
+    for name, words in (("old.whl", "old package"), ("old.whl.constraints.txt", "fastapi==0.9.0\n")):
+        if name not in missing:
+            (store / name).write_text(words, encoding="utf-8")
+
+
+def installs(calls) -> list[str]:
+    return [c.split("/")[-1] for c in calls if c.startswith("uv tool install")]
+
+
+@BOTH
+@pytest.mark.parametrize("missing", ["old.whl", "old.whl.constraints.txt"])
+@pytest.mark.parametrize("empty", [False, True])
+def test_with_no_way_back_nothing_is_replaced_and_it_says_what_to_do(box, script, missing, empty):
+    """S-2888: looked at before anything changes, not after the new version has failed."""
+    run, downloads, store = box
+    had(store, missing)
+    if empty:
+        (store / missing).write_text("", encoding="utf-8")
+    done, calls = run(str(downloads / "new.whl"), script=script)
+    assert done.returncode == 1 and "Nothing was changed" in done.stderr and "Download old.whl" in done.stderr
+    assert calls == [] and (store / "current").read_text(encoding="utf-8").strip() == "old.whl"
+    assert not (store / "new.whl").exists()
+    # What it says to do works: that version's own files first, then the newer one.
+    (downloads / "old.whl").write_text("old package", encoding="utf-8")
+    done, calls = run(str(downloads / "old.whl"), script=script)
+    assert done.returncode == 0 and installs(calls) == ["old.whl"], done.stderr
+    done, calls = run(str(downloads / "new.whl"), script=script)
+    assert done.returncode == 0 and installs(calls) == ["new.whl"], done.stderr
+
+
+@BOTH
+@pytest.mark.parametrize("which", ["old.whl", "old.whl.constraints.txt"])
+@pytest.mark.parametrize("how", ["a folder", "unreadable"])
+def test_a_kept_file_that_cannot_be_read_back_is_no_way_back(box, script, which, how):
+    """A19: there, and not empty, isn't enough: it has to be a file this person can read."""
+    if how == "unreadable" and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("needs a file its own reader is kept out of")
+    run, downloads, store = box
+    had(store)
+    if how == "a folder":
+        (store / which).unlink()
+        (store / which / "inside").mkdir(parents=True)
+    else:
+        (store / which).chmod(0)
+    done, calls = run(str(downloads / "new.whl"), fails=("check",), script=script)
+    assert done.returncode == 1 and "Nothing was changed" in done.stderr and "Download old.whl" in done.stderr
+    assert calls == [] and (store / "current").read_text(encoding="utf-8").strip() == "old.whl"
+
+
+@BOTH
+@pytest.mark.parametrize("note", ["gone", "empty", "a folder"])
+def test_packages_kept_with_no_note_of_which_is_installed_stop_it_and_what_it_says_works(box, script, note):
+    """A19: a lost note is no first version. The version's own package may be installed again, which writes it."""
+    run, downloads, store = box
+    had(store)
+    (store / "current").unlink()
+    if note == "empty":
+        (store / "current").write_text(" \n", encoding="utf-8")
+    elif note == "a folder":
+        (store / "current").mkdir()
+    done, calls = run(str(downloads / "new.whl"), fails=("check",), script=script)
+    assert done.returncode == 1 and "Nothing was changed" in done.stderr and "(0.1.0)" in done.stderr
+    assert installs(calls) == [] and not any("update-step" in c for c in calls)
+    if note == "a folder":
+        (store / "current").rmdir()
+    mine = "thimbleby-0.1.0-py3-none-any.whl"
+    (downloads / mine).write_text("the same version", encoding="utf-8")
+    done, calls = run(str(downloads / mine), script=script)
+    assert done.returncode == 0 and (store / "current").read_text(encoding="utf-8").strip() == mine, done.stderr
+    done, calls = run(str(downloads / "new.whl"), script=script)
+    assert done.returncode == 0 and installs(calls) == ["new.whl"], done.stderr
+
+
+@BOTH
+@pytest.mark.parametrize("fails", ["install", "check"])
+def test_a_failed_update_puts_the_version_back_and_says_so_only_when_it_is(box, script, fails):
+    run, downloads, store = box
+    had(store)
+    done, calls = run(str(downloads / "new.whl"), fails=(fails,), script=script)
+    said = done.stdout + done.stderr
+    assert done.returncode == 1 and installs(calls) == ["new.whl", "old.whl"]
+    assert "The version you had is back." in said and "NOT put back" not in said
+    assert ("Put back the copy of your records" in said) == (fails == "check")
+    assert (store / "current").read_text(encoding="utf-8").strip() == "old.whl"
+    assert not (store / "new.whl").exists()  # only what worked is kept
+    done, _ = run(str(downloads / "new.whl"), fails=(fails, "old", "restore"), script=script)
+    said = done.stdout + done.stderr
+    assert done.returncode == 1 and "The version you had was NOT put back. Its files are kept" in said
+    assert "is back." not in said and "Put back the copy" not in said
+    assert ("The copy of your records was NOT put back" in said) == (fails == "check")
+
+
+@BOTH
+def test_a_version_from_before_packages_were_kept_is_updated_and_a_failure_says_it_is_not_back(box, script):
+    run, downloads, store = box
+    done, calls = run(str(downloads / "new.whl"), fails=("check", "no workspace"), script=script)
+    said = done.stdout + done.stderr
+    assert done.returncode == 1 and installs(calls) == ["new.whl"]
+    assert "its package file was never kept" in said and "is back." not in said
+    assert "records" not in said  # there is no workspace, so none were copied
+    done, calls = run(str(downloads / "new.whl"), script=script)
+    assert done.returncode == 0 and (store / "current").read_text(encoding="utf-8").strip() == "new.whl", done.stderr
+
+
+@BOTH
+def test_a_first_install_keeps_its_package_and_one_that_fails_leaves_nothing(box, script):
+    run, downloads, store = box
+    done, calls = run(str(downloads / "new.whl"), installed=None, fails=("install",), script=script)
+    assert done.returncode == 1 and installs(calls) == ["new.whl"] and list(store.iterdir()) == []
+    assert "version you had" not in done.stdout + done.stderr
+    done, _ = run(str(downloads / "new.whl"), installed=None, script=script)
+    assert done.returncode == 0, done.stderr
+    assert sorted(p.name for p in store.iterdir()) == ["current", "new.whl", "new.whl.constraints.txt"]
+
+
+@BOTH
+def test_another_package_by_the_same_name_that_fails_leaves_the_kept_one_whole(box, script):
+    run, downloads, store = box
+    had(store)
+    (downloads / "old.whl").write_text("built again", encoding="utf-8")
+    done, _ = run(str(downloads / "old.whl"), fails=("check",), script=script)
+    assert done.returncode == 1 and "The version you had is back." in done.stdout + done.stderr
+    assert (store / "old.whl").read_text(encoding="utf-8") == "old package"
+    assert sorted(p.name for p in store.iterdir()) == ["current", "old.whl", "old.whl.constraints.txt"]
+
+
+@BOTH
+def test_a_package_that_cannot_be_kept_stops_it_before_anything_is_installed(box, script):
+    if script == "install.sh" and os.geteuid() == 0:
+        pytest.skip("needs a folder this account may not write to")
+    run, downloads, store = box
+    had(store)
+    store.chmod(0o555)  # nothing can be written there
+    try:
+        done, calls = run(str(downloads / "new.whl"), script=script)
+    finally:
+        store.chmod(0o755)
+    assert done.returncode == 1 and "Nothing was changed: the package file couldn't be copied" in done.stderr
+    assert installs(calls) == [] and (store / "current").read_text(encoding="utf-8").strip() == "old.whl"
 
 
 def test_a_first_install_passes_the_constraints_and_keeps_the_package_for_a_way_back(box):
@@ -110,8 +273,7 @@ def test_without_the_constraints_file_nothing_is_installed(box):
 
 def test_an_update_copies_the_records_first_opens_the_workspace_after_and_keeps_what_worked(box):
     run, downloads, store = box
-    store.mkdir()
-    (store / "current").write_text("old.whl\n", encoding="utf-8")
+    had(store)
     done, calls = run(str(downloads / "new.whl"))
     assert done.returncode == 0, done.stderr
     kinds = [c.split()[0] + " " + " ".join(c.split()[1:3]) for c in calls]
@@ -233,3 +395,13 @@ def test_the_release_constraints_pin_every_library_in_the_lock(tmp_path):
     )
     for script in ("install.sh", "install.ps1"):
         assert "--constraints" in (DEPLOY / script).read_text(encoding="utf-8")
+
+
+@BOTH
+def test_what_is_left_of_a_kept_package_still_says_there_was_one(box, script):
+    """Neither the note nor the package is there, only its constraints file: nothing is replaced (A19)."""
+    run, downloads, store = box
+    had(store, "old.whl")
+    (store / "current").unlink()
+    done, calls = run(str(downloads / "new.whl"), fails=("check",), script=script)
+    assert done.returncode == 1 and "Nothing was changed" in done.stderr and installs(calls) == []

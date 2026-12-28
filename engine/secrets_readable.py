@@ -15,10 +15,11 @@ from dataclasses import replace
 from functools import lru_cache
 from typing import Any
 
-from engine import secret_marks
+from engine import problems, secret_marks
 from engine.secret_words import Finder, Secret, bare, finder, is_part, places_of, replaced
 from engine.secrets_kept import none_of, whole
 from engine.sides import word
+from engine.workspace import Workspace
 
 #: A line break or a tab inside a text written out as JSON.
 _BREAKS = re.compile(r"\\[nrt]")
@@ -235,8 +236,11 @@ class Cover:
 
 
 def of(store: Any, view: Any, texts: Iterable[str] = ()) -> Cover:
-    """The cover for a workspace's files, knowing every value its records and long texts hold."""
+    """The cover for a workspace's files, knowing every value its records and long texts hold, and the keys of its own
+    accounts and sources."""
     cover = Cover(store.plugins.cfg)
+    for key in problems.resolved_secrets(Workspace(store.path.parent), store.plugins.cfg):
+        cover.known[bare(key)] = Secret(0, 0, key, shape="key")
     cover.take_marks(view)
     for kind in view.kinds():
         for record in view.list(kind, include_deleted=True):

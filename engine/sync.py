@@ -553,25 +553,41 @@ def machine_files(store: Any, ws: Any) -> dict[str, bytes | Blob]:
     return files
 
 
-def restore_bytes(root: Path, files: dict[str, Path], sources: dict[str, Path]) -> None:
-    """Put loaded file bytes and source texts where the workspace at `root` keeps them, each file checked against
-    the hash it is named by."""
+def restore_bytes(
+    root: Path, files: dict[str, Path], sources: dict[str, Path], digests: dict[str, str] | None = None
+) -> None:
+    """Put loaded file bytes and source texts where the workspace at `root` keeps them. Each is copied beside its place
+    first, and the copy itself is checked: a file against the hash it is named by, a source against the one `digests`
+    gives for it. Only when every copy is right does the first take its place. One the workspace already has whole,
+    told by reading it, stays as it is, whatever the folder holds under its name (S-2874)."""
     from engine.files import blob_path_in
+
+    saved: list[tuple[Path, Path]] = []
+
+    def save(path: Path, target: Path, digest: str | None, named: str) -> None:
+        if target.is_file() and _hash_file(target) == target.name.removesuffix(".txt"):
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        saving = target.with_name(f".{target.name}.loading")
+        saved.append((saving, target))
+        shutil.copyfile(path, saving)
+        if digest is not None and _hash_file(saving) != digest:
+            raise ValueError(f"{named} doesn't match its name or changed while it was read. Nothing was loaded.")
 
     for name in files:
         sync_lock.check_file_name(name)
     for name in sources:
         sync_lock.check_source_name(name)
-    for name, path in files.items():
-        if _file_digest(path) != name:
-            raise ValueError(f"{MACHINE}/files/{name} doesn't match its name")
-        target = blob_path_in(root, name)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, target)
-    sources_dir = root / "sources"
-    for name, path in sources.items():
-        sources_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(path, sources_dir / name)
+    try:
+        for name, path in files.items():
+            save(path, blob_path_in(root, name), name, f"{MACHINE}/files/{name}")
+        for name, path in sources.items():
+            save(path, root / "sources" / name, (digests or {}).get(name), f"{MACHINE}/sources/{name}")
+        for saving, target in saved:
+            put_in_place(saving, target)
+    finally:
+        for saving, _ in saved:
+            saving.unlink(missing_ok=True)
 
 
 # ---- writing ---------------------------------------------------------------------------------------------------------
@@ -806,11 +822,44 @@ def write_folder(
     return result
 
 
+ARRIVING = "It may still be arriving from the other computer. Nothing was loaded; try again in a minute."
+
+
+def _whole_folder(folder: Path) -> dict[str, str]:
+    """The folder's own list of its files with their hashes, once every file of the machine copy it lists is there and
+    is what the list says. Raises ValueError when one isn't: the folder is still bringing in changes, or was damaged."""
+    listed = read_manifest(folder)
+    for rel, digest in listed.items():
+        if not rel.startswith(tuple(f"{MACHINE}/{part}/" for part in ("export", "files", "sources"))):
+            continue
+        path = sync_lock.confined(folder, rel)
+        if not path.is_file():
+            raise ValueError(f"{rel} is missing from the synced folder. {ARRIVING}")
+        if _hash_file(path) != digest:
+            raise ValueError(f"{rel} in the synced folder isn't whole. {ARRIVING}")
+    return listed
+
+
+def _refuse_unsaid(data: Path, listed: dict[str, str], parts: dict[str, dict[str, Path]]) -> None:
+    """A folder with no list of its files says nothing about one that didn't come, so its records do: every file and
+    every source they name has to be there."""
+    if listed:
+        return
+    for kind, named_by, part, end in (("file", "sha256", "files", ""), ("source", "content_hash", "sources", ".txt")):
+        path = data / f"{kind}.json"
+        items = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+        for item in items:
+            name = item.get(named_by)
+            if name and f"{name}{end}" not in parts[part]:
+                raise ValueError(f"{MACHINE}/{part}/{name}{end} is missing from the synced folder. {ARRIVING}")
+
+
 def load_folder(store: Any, folder: Path, cfg: Any = None) -> int:
     """Load a synced folder's machine copy into an empty store. Returns the number of records loaded. A locked folder
-    needs `cfg` (the backup key is read from it); a file that doesn't open stops the load before anything is read."""
+    needs `cfg` (the backup key is read from it); a file that is missing, isn't whole or doesn't open stops the load
+    before anything is saved, and the same folder loads once it is whole."""
     from engine.legacy_names import private_dir
-    from engine.storage.export import import_data
+    from engine.storage.export import import_data, refuse_unless_empty
 
     export = folder / MACHINE / "export"
     if not export.is_dir():
@@ -820,6 +869,7 @@ def load_folder(store: Any, folder: Path, cfg: Any = None) -> int:
         if cfg is None:
             raise ValueError(sync_lock.NO_KEY)
         sealer = sync_lock.sealer_for(folder, cfg)
+    listed = _whole_folder(folder)
     private = private_dir(store.path.parent)
     private.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="thimbleby-folder-", dir=private) as tmp:
@@ -831,6 +881,16 @@ def load_folder(store: Any, folder: Path, cfg: Any = None) -> int:
                 found = {p.relative_to(there).as_posix(): p for p in sorted(there.rglob("*")) if p.is_file()}
             parts[part] = sync_lock.open_all(sealer, f"{MACHINE}/{part}/", found, Path(tmp) / part)
         data = Path(tmp) / "export" if sealer is not None else export
-        count = import_data(store, data)
-        restore_bytes(store.path.parent, parts["files"], parts["sources"])
+        refuse_unless_empty(store)
+        _refuse_unsaid(data, listed, parts)
+        # A locked file proved itself when it opened; a plain one is what the folder's list says, else what it is named.
+        digests = {
+            name: _hash_file(path)
+            if sealer is not None
+            else listed.get(f"{MACHINE}/sources/{name}", name.removesuffix(".txt"))
+            for name, path in parts["sources"].items()
+        }
+        # The files go in once the records are known to be right, and before they are saved, so neither comes alone.
+        root = store.path.parent
+        count = import_data(store, data, beside=lambda: restore_bytes(root, parts["files"], parts["sources"], digests))
     return count

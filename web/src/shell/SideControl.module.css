@@ -1,10 +1,10 @@
-/* The "Filter by side" control: in the header's row, a button of two lines (the control's name over the side picked) at least 44px
-   high and at most 280px wide, the side's name wrapping rather than being cut. The search field gives up its width before this
+/* The "Filter by side" control: in the header's row, a button of two lines (the control's name over the side picked) 44px high, as the
+   boxes beside it are, higher when the side's name or larger text needs it, and at most 280px wide, the side's name wrapping rather than being cut. The search field gives up its width before this
    does. On a phone it is a full-width strip of its own at the top of the page. */
-.control { display: flex; align-items: center; flex: 0 1 auto; min-width: 9rem; max-width: 280px; }
+.control { display: flex; align-items: stretch; align-self: stretch; flex: 0 1 auto; min-width: 9rem; max-width: 280px; }
 .control[data-side-pending] { min-height: var(--tap-min); width: 9rem; }
 .trigger {
-  display: grid; gap: 0; width: 100%; min-width: 0; min-height: var(--tap-min); padding: var(--space-1) var(--space-3); box-sizing: border-box;
+  display: grid; gap: 0; width: 100%; align-content: center; min-width: 0; min-height: var(--tap-min); padding: 0 var(--space-3); box-sizing: border-box;
   border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--text);
   font-family: var(--font-ui); text-align: left; cursor: pointer;
 }

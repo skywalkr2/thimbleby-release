@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, tzinfo
 from typing import Any
@@ -523,10 +524,13 @@ def _sections(store: Store, cfg: Config, today: date, *, split: bool) -> list[Se
             s.nudge = compose_nudge(s, cfg, people, today, outward)
             _note_sides(reader, cfg, s)
     settled: list[dict[str, str]] | None = None
+    messages: list[dict[str, Any]] | None = None
     for s in by_person.values():
         if s.nudge is not None:
             settled = _settled_since_sent(store, here) if settled is None else settled
-            s.nudge.left_out = _left_out(s, settled)
+            messages = [c.data for c in reader.list("copy")] if messages is None else messages
+            on_side = (lambda r: sides.side_of_item(reader, cfg, r)) if split else None
+            s.nudge.left_out = _left_out(s, settled, on_side, messages)
     return sorted(by_person.values(), key=lambda s: (not s.is_pm, s.name.lower(), s.side_name or ""))
 
 
@@ -606,16 +610,25 @@ def _missing_unknown(view: Any, cfg: Config, data: dict[str, Any]) -> bool:
     return bool(data.get("sides_unknown")) and (covered is None or not covered.get("unknown"))
 
 
+def message_questions(s: Section, *, follow_up: bool) -> list[dict[str, Any]]:
+    """The questions one of a section's two messages holds: those its follow-up lists, or the open ones its first
+    message asks. The one answer to what a tick, a copy or a check covers."""
+    if follow_up:
+        listed = set(s.nudge.question_ids) if s.nudge is not None else set()
+        return [q for q in s.questions if q["id"] in listed]
+    return [q for q in s.questions if q["status"] == "open"]
+
+
 def _note_sides(view: Any, cfg: Config, s: Section) -> None:
     """Name, for one person's message, every side its open questions use information from that isn't allowed yet."""
-    open_questions = [q for q in s.questions if q["status"] == "open"]
+    open_questions = message_questions(s, follow_up=False)
     missing = list(dict.fromkeys(side for q in open_questions for side in q["uses_sides"]))
     unknown = any(q["uses_unknown"] for q in open_questions)
     if missing or unknown:
         s.uses_sides, s.uses_unknown = missing, unknown
         s.sides_problem = act_sides.sides_text(view, cfg, missing, unknown)
     if s.nudge is not None:
-        chased = [q for q in s.questions if q["id"] in s.nudge.question_ids]
+        chased = message_questions(s, follow_up=True)
         missing = list(dict.fromkeys(side for q in chased for side in q["uses_sides"]))
         unknown = any(q["uses_unknown"] for q in chased)
         if missing or unknown:
@@ -694,12 +707,19 @@ def _first_told(history: list[dict[str, Any]], person: str, told: Any) -> str | 
     return start or (str(told) if told else None)
 
 
-def _settled_since_sent(store: Store, here: tzinfo) -> list[dict[str, str]]:
-    """Every question answered and every action done that had gone out to someone: for each, the person, the day it
-    went to them (`sent_on`: a question's own, an action's first told day), its text and the day it was settled."""
+def _moved_after(rows: list[dict[str, Any]], sent: str) -> bool:
+    """Whether a record was put under another project after it went out."""
+    return any(row["version"] > 1 and row["at"] > sent for row in rows)
+
+
+def _settled_since_sent(store: Store, here: tzinfo) -> list[dict[str, Any]]:
+    """Every question answered and every action done that had gone out to someone: for each, the person, its
+    record, the day it went to them (`sent_on`: a question's own, an action's first told day), its text and the day it
+    was settled."""
     view = store.read()
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     answered = view.field_changes("question", ("status",))
+    moved_questions = view.field_changes("question", ("projects",))
     for q in view.list("question"):
         d = q.data
         if d["status"] != "answered" or not d.get("sent_at"):
@@ -711,12 +731,15 @@ def _settled_since_sent(store: Store, here: tzinfo) -> list[dict[str, str]]:
                     "kind": "question",
                     "id": q.id,
                     "person": d["to"],
+                    "record": q,
                     "text": d["title"],
                     "sent_on": _day(str(d["sent_at"]), here),
+                    "moved": _moved_after(moved_questions.get(q.id, []), str(d["sent_at"])),
                     "on": _day(closed[-1]["at"], here),
                 }
             )
     finished = view.field_changes("action", ("status", "told"))
+    moved_actions = view.field_changes("action", ("project",))
     for a in view.list("action"):
         d = a.data
         if d["status"] != "done":
@@ -735,25 +758,49 @@ def _settled_since_sent(store: Store, here: tzinfo) -> list[dict[str, str]]:
                     "kind": "action",
                     "id": a.id,
                     "person": person,
+                    "record": a,
                     "text": d["text"],
                     "sent_on": str(first["after"][person]) if first else str(d["told"][person]),
+                    "moved": _moved_after(moved_actions.get(a.id, []), first["at"] if first else ""),
                     "on": _day(closed[-1]["at"], here),
                 }
             )
     return out
 
 
-def _left_out(s: Section, settled: list[dict[str, str]]) -> list[LeftOut]:
-    """What went out to this person in the same message as the nudge's items and has been settled since."""
+def _left_out(
+    s: Section, settled: list[dict[str, Any]], side_of: Callable[[Any], Any] | None, messages: list[dict[str, Any]]
+) -> list[LeftOut]:
+    """What went out to this person in the same message as the nudge's items and has been settled since: `messages` are
+    the ones kept as they went. With a section per side (`side_of` says which one a record is on), each side has its own
+    message, so only what went out in it and is on this section's side is named; what is on no side is named in the
+    section for no side alone. What no kept message holds is placed by its side, when it hasn't been moved since."""
     nudge = s.nudge
     if nudge is None:
         return []
     days = {q["sent"] for q in s.questions if q["id"] in nudge.question_ids and q["sent"]}
     days |= {a["first_told"] for a in s.actions if a["id"] in nudge.action_ids and a.get("first_told")}
+    theirs = [m for m in messages if m.get("person") == s.person]
+    asked = {("question", i) for i in nudge.question_ids} | {("action", i) for i in nudge.action_ids}
+
+    def held(message: dict[str, Any]) -> set[tuple[str, str]]:
+        return {("question", i) for i in message["questions"]} | {("action", i) for i in message["actions"]}
+
+    def together(x: dict[str, Any]) -> bool:
+        if side_of is None:  # one reminder follows all that went out that day
+            return True
+        went = [held(m) for m in theirs if (x["kind"], x["id"]) in held(m)]
+        if went:
+            return any(m & asked for m in went)
+        return not x["moved"]
+
     found = [
         LeftOut(x["kind"], x["id"], x["text"], x["on"])
         for x in settled
-        if x["person"] == s.person and x["sent_on"] in days
+        if x["person"] == s.person
+        and x["sent_on"] in days
+        and (side_of is None or side_of(x["record"]) == s.side)
+        and together(x)
     ]
     return sorted(found, key=lambda x: (x.on, x.id))
 
@@ -968,14 +1015,9 @@ def copy_basis(view: Any, section: Section, *, chase: bool = False) -> str:
     both use."""
     person = view.get("person", section.person)
     reach = sorted({v.strip().casefold() for v in all_values(person.data.get("how_to_reach") if person else None)})
-    ids = section.nudge.question_ids if chase and section.nudge is not None else None
     sides_of: set[str] = set()
     unknown = False
-    for q in section.questions:
-        if ids is None and q["status"] != "open":
-            continue
-        if ids is not None and q["id"] not in ids:
-            continue
+    for q in message_questions(section, follow_up=chase):
         found = view.get("question", q["id"])
         if found is not None:
             sides_of.update(found.data.get("added_sides") or [])

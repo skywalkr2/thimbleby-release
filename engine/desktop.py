@@ -218,7 +218,7 @@ def start(
     from engine.legacy_names import holds_work
     from engine.local_guards import local_address_problem
     from engine.sides import word
-    from engine.workspace import WorkspaceError, resolve
+    from engine.workspace import Workspace, WorkspaceError, resolve
 
     folder = instance.lock.path.parent
     while not instance.take():
@@ -226,6 +226,9 @@ def start(
             return
     instance.listen(shell)
     shell.show_starting()
+    # First of all, and before the folder is judged by its settings: a restore the computer stopped in the middle of may
+    # have them still to put in place.
+    _swap_staged(Workspace(root))
     if not (root / "config").is_dir():
         if holds_work(root):
             recovered = _recover(root, shell)
@@ -236,7 +239,6 @@ def start(
         elif not _first_workspace(root, shell):
             return
     ws = resolve(root)
-    _swap_staged(ws)
     env = dict(environ) if environ is not None else None
     cfg = ws.config(env=env)
     if cfg.server.mode == "hosted":
@@ -404,6 +406,7 @@ def say_problem(err: BaseException, logs: Path, shell: Any) -> bool:
     from engine.launcher import PortsTaken
     from engine.run_record import start_facts
     from engine.startpage import causes, classify
+    from engine.workspace import HalfRestored
 
     told = "".join(traceback.format_exception(err))
     note_failure(logs, told)
@@ -413,6 +416,8 @@ def say_problem(err: BaseException, logs: Path, shell: Any) -> bool:
             facts = {"first": item.first, "last": item.last}
         elif kind == "config" and isinstance(item, ConfigError) and item.unknown:
             facts = {"keys": ", ".join(item.unknown)}
+        elif kind == "half_restored" and isinstance(item, HalfRestored):
+            facts = {"folder": str(item.folder)}
     # Copy details starts with which build and computer this is, then why it couldn't start.
     return shell.problem(kind, start_facts() + "\n\n" + told, facts)
 

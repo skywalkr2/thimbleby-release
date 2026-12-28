@@ -10,7 +10,9 @@
   display: flex; align-items: center; flex-wrap: nowrap; gap: var(--space-3);
   /* One row high; a part that needs more (a long side name in "Filter by side") makes it taller rather than being cut, and the
      page's --header-h follows it (useHeaderHeight). */
-  min-height: var(--header-row-h); padding: var(--space-1) calc(var(--space-4) + var(--bar-room, 0px)) var(--space-1) var(--space-4);
+  min-height: var(--header-row-h); padding: var(--boxes-pad) calc(var(--space-4) + var(--bar-room, 0px)) var(--boxes-pad) var(--space-4);
+  /* What the row leaves above and below its boxes: with one line of words each is 44px high, its line under the row counted. */
+  --boxes-pad: calc((var(--header-row-h) - 1px - var(--tap-min)) / 2);
   /* Its color and line go on over the room kept for the page's scroll bar, up to the window's edge. */
   margin-inline-end: calc(-1 * var(--bar-room, 0px));
   background: var(--surface); border-bottom: 1px solid var(--border);
@@ -30,6 +32,9 @@
 /* The search field and the room for the status chip with the assistant's line share what the other parts leave, each from a width of its own
    and never from what the status says, so nothing in the row moves when the assistant starts or stops working. */
 .ask { flex: 0 1 640px; min-width: 96px; }
+/* The search field, "Filter by side" and "Hand something in" are one height at every width, spacing and size of text: each fills the row,
+   which is as high as the tallest of them needs. */
+.ask, .end, .handIn { align-self: stretch; }
 .spacer { flex: 1 1 0; min-width: 0; }
 .status { display: flex; align-items: center; gap: var(--space-1); flex: 0 1 430px; min-width: 0; }
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

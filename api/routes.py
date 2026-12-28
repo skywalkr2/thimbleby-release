@@ -357,6 +357,7 @@ from engine.followups import (
     hold_question,
     mark_followed_up,
     mark_sent,
+    message_questions,
     put_on_hold,
     restore_hold,
     restore_holds,
@@ -3270,24 +3271,31 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
 
     @r.post("/followups/{person}/allow-sides")
     def allow_followup_sides(person: str, body: FollowupAllowSides) -> Applied:
-        """The person's tick on the information the open questions in a message use from sides other than their own: for
-        each question that has such sides, exactly the sides it shows (and a side that could not be told), recorded as
-        theirs in one change with Undo; with `allow` false the ticks are taken back. The message is offered to copy once
-        every one is allowed, and a change to a question voids its tick."""
+        """The person's tick on the information the questions in one message (the first one, or the follow-up) use from
+        sides other than their own: for each question that has such sides, exactly the sides it shows (and a side that
+        could not be told), recorded as theirs in one change with Undo; with `allow` false the ticks are taken back. The
+        message is offered to copy once every one is allowed, and a change to a question voids its tick. A message that
+        is not the one shown any more is refused."""
         from engine.applier import apply_as_person
         from engine.today import zone
 
         need("person", person)
-        found = section_of(
-            store,
-            cfg,
-            worker.now().astimezone(zone(cfg)).date(),
-            person,
-            by_side=body.scope is not None,
-            side=body.scope.side if body.scope else None,
-        )
-        chased = set(found.nudge.question_ids) if found is not None and found.nudge is not None else set()
-        asking = [q for q in (found.questions if found else []) if q["status"] == "open" or q["id"] in chased]
+        today = worker.now().astimezone(zone(cfg)).date()
+
+        def holds() -> list[dict[str, Any]]:
+            """The questions the message holds now."""
+            side = body.scope.side if body.scope else None
+            found = section_of(store, cfg, today, person, by_side=body.scope is not None, side=side)
+            return message_questions(found, follow_up=body.message == "follow_up") if found is not None else []
+
+        shown = {q.id: q.version for q in body.questions}
+
+        def changed_since(asked: list[dict[str, Any]]) -> str | None:
+            return CONFLICT_WORDS if body.allow and shown != {q["id"]: q["version"] for q in asked} else None
+
+        asking = holds()
+        if (why := changed_since(asking)) is not None:
+            raise HTTPException(status_code=409, detail=why)
         view = store.read()
         ops = []
         for q in asking:
@@ -3300,11 +3308,14 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                     "id": q["id"],
                     "sides": list(data.get("added_sides") or []) if body.allow else [],
                     "unknown": bool(data.get("sides_unknown")) and body.allow,
+                    "read_version": q["version"],
                 }
             )
         if not ops:
             raise HTTPException(status_code=409, detail=said("routes.no_other_side_information"))
-        cs_id = guard(lambda: apply_as_person(store, cfg, ops, "Allowed information from other sides in a message"))
+        # Looked at again as the yes is written: a question that came in meanwhile is not one the person was shown.
+        said_yes = "Allowed information from other sides in a message"
+        cs_id = guard(lambda: apply_as_person(store, cfg, ops, said_yes, still=lambda _tx: changed_since(holds())))
         wrote()
         return Applied(changeset=cs_id)
 

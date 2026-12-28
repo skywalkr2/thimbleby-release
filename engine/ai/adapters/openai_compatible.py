@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 
+from engine.ai.adapters.own_keys import hides_own_keys
 from engine.ai.adapters.streaming import (
     BROKE_OFF,
     Silence,
@@ -44,6 +45,7 @@ from engine.ai.task import (
 from engine.ai.tls import certificate_problem, trusted
 
 
+@hides_own_keys
 class OpenAICompatibleAdapter:
     name = "openai-compatible"
     #: A service that speaks this format may drop part of a request that is too long and answer the rest, so a run's

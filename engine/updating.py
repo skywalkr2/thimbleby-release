@@ -20,6 +20,8 @@ from engine.state_file import put_in_place, write_whole
 from engine.workspace import Workspace
 
 NOTE = "update-note.json"
+#: The same note again, for when the first is lost or damaged.
+SECOND_NOTE = "note-again.json"
 FOLDER = "update-backup"
 DATABASE = DB_NAME
 #: What a database copied aside by a restore is called.
@@ -30,17 +32,30 @@ class UpdateError(Exception):
     """Something an update couldn't do, in words a person can read."""
 
 
+class CopyUnusable(UpdateError):
+    """The copy an update made isn't there any more, or isn't the whole database it was."""
+
+
 def _folder(ws: Workspace) -> Path:
     return ws.private_dir / FOLDER
 
 
 def note(ws: Workspace) -> dict[str, object] | None:
-    """The note an update left: the version it came from, and when. None when there is none."""
-    try:
-        data = json.loads((_folder(ws) / NOTE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+    """The note an update left: the version it came from, when, and which copy it made. It is kept twice, so one that is
+    lost or damaged is still known. None when there is none."""
+    for name in (NOTE, SECOND_NOTE):
+        try:
+            data = json.loads((_folder(ws) / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def _write_note(folder: Path, body: dict[str, object]) -> None:
+    for name in (NOTE, SECOND_NOTE):
+        write_whole(folder / name, json.dumps(body), mode=0o600)
 
 
 def ensure_closed(ws: Workspace) -> None:
@@ -75,7 +90,8 @@ def backup(ws: Workspace, version: str, now: datetime | None = None) -> Path:
 
 def copy_database(ws: Workspace, version: str, now: datetime | None = None) -> Path:
     """The consistent copy of the database alone, with its note: what `restore` puts back. The one made before stays
-    whole when this one can't be made."""
+    whole when this one can't be made. The note says what the copy's bytes are (its SHA-256), so `restore` puts back
+    that copy and no other."""
     folder = _folder(ws)
     target = folder / DATABASE
     try:
@@ -90,15 +106,63 @@ def copy_database(ws: Workspace, version: str, now: datetime | None = None) -> P
         finally:
             source.close()
             copy.close()
+        stamp = (now or datetime.now(UTC)).isoformat()
+        # Written before the copy takes its place, and naming the one before it too, so whichever of the two is there
+        # when something stops here is known for what it is.
+        body = {"version": version, "at": stamp, "sha256": [_digest(temporary), *_usable(ws)]}
+        _write_note(folder, body)
         put_in_place(temporary, target)
         (folder / OLD_DB_NAME).unlink(missing_ok=True)
-        stamp = (now or datetime.now(UTC)).isoformat()
-        write_whole(folder / NOTE, json.dumps({"version": version, "at": stamp}), mode=0o600)
+        # In place now, so the one before it is no longer a copy to go back to.
+        _write_note(folder, {**body, "sha256": body["sha256"][:1]})
     except (OSError, sqlite3.Error) as err:
         raise UpdateError(
             f"The copy made before updating couldn't be made ({err.__class__.__name__}), so nothing was changed."
         ) from None
     return target
+
+
+def _digest(path: Path) -> str:
+    with path.open("rb") as read:
+        return hashlib.file_digest(read, "sha256").hexdigest()
+
+
+def _usable(ws: Workspace) -> list[str]:
+    """The digest of the copy that is there now, when it is a whole one."""
+    try:
+        return [_checked(ws)]
+    except (UpdateError, OSError):
+        return []
+
+
+def _checked(ws: Workspace) -> str:
+    """The digest of the update's copy, once it is shown to be the one the update made: by the digest its note holds,
+    or, for a copy made before notes held one, by being a workspace's database that passes SQLite's own check. Raises
+    `CopyUnusable`."""
+    from engine.backup import RestoreError, check_database
+
+    copy = backup_database(_folder(ws))
+    if not copy.is_file():
+        raise CopyUnusable(f"The copy made before updating isn't in {copy.parent} any more, so it wasn't put back.")
+    found = _digest(copy)
+    told = note(ws)
+    if told is None:
+        raise CopyUnusable(
+            f"The note that says which copy was made before updating ({copy.parent / NOTE}) is gone or can't be read, "
+            "so the copy wasn't put back."
+        )
+    known = told.get("sha256")
+    if isinstance(known, list):
+        whole = found in known
+    else:
+        try:
+            check_database(copy)
+            whole = True
+        except RestoreError:
+            whole = False
+    if not whole:
+        raise CopyUnusable(f"The copy made before updating ({copy}) is damaged, so it wasn't put back.")
+    return found
 
 
 def check(ws: Workspace) -> None:
@@ -115,18 +179,22 @@ def check(ws: Workspace) -> None:
 
 def restore(ws: Workspace) -> bool:
     """Put the database back as the update's copy had it. The database as it is now is kept beside it, never deleted.
-    Returns False when there is no copy to put back. The live database is never missing, at any moment: the copy is
+    Returns False when no copy was ever made. One that was made and is missing, or isn't whole any more, raises
+    `CopyUnusable` and nothing is changed. The live database is never missing, at any moment: the copy is
     written whole to a file beside it first, and takes its place in one step. A restore that stops part-way raises
     `UpdateError` and can be run again."""
     copy = backup_database(_folder(ws))
-    if not copy.is_file():
+    if not copy.is_file() and note(ws) is None:
         return False
     live = ws.db_path
     incoming = live.with_name(f".{live.name}.restoring")
     try:
+        whole = _checked(ws)
         if _same_bytes(copy, live) and not Path(f"{live}-wal").exists():
             return True  # already put back by a run that stopped just after: nothing to keep or replace again
         _copy_whole(copy, incoming)
+        if _digest(incoming) != whole:
+            raise CopyUnusable(f"The copy made before updating ({copy}) changed while it was read. Try again.")
         if live.exists():
             _keep(live, live.with_name(KEPT))
         # The journal files belong to the database being replaced: read with the copy, they would damage it.
@@ -136,14 +204,16 @@ def restore(ws: Workspace) -> bool:
     except (OSError, sqlite3.Error) as err:
         incoming.unlink(missing_ok=True)
         raise UpdateError(f"The copy made before updating couldn't be put back ({err.__class__.__name__}).") from None
+    except CopyUnusable:
+        incoming.unlink(missing_ok=True)
+        raise
     return True
 
 
 def _same_bytes(one: Path, other: Path) -> bool:
     if not other.is_file() or one.stat().st_size != other.stat().st_size:
         return False
-    with one.open("rb") as a, other.open("rb") as b:
-        return hashlib.file_digest(a, "sha256").digest() == hashlib.file_digest(b, "sha256").digest()
+    return _digest(one) == _digest(other)
 
 
 def _copy_whole(source: Path, target: Path) -> None:

@@ -194,6 +194,44 @@ def test_a_new_key_pair_keeps_the_private_half_in_a_file_only_its_owner_reads_an
         build_script.main(["keygen", "--private-out", str(kept)])
 
 
+def _release(root: Path, *targets: str) -> Path:
+    """The folders the release's jobs hand over: each system's installer beside the checksum file its build wrote."""
+    for target, suffix in (("macos-arm64", ".dmg"), ("windows-x64", "-setup.exe")):
+        if target in targets:
+            folder = root / target
+            folder.mkdir(parents=True)
+            made = folder / f"Thimbleby-0.2.0-{target}{suffix}"
+            made.write_bytes(target.encode())
+            line = f"{hashlib.sha256(made.read_bytes()).hexdigest()}  {made.name}\n"
+            (folder / "SHA256SUMS.txt").write_text(line, encoding="utf-8")
+    return root
+
+
+def test_the_list_names_every_installer_there_or_the_release_stops(tmp_path):
+    """S-2884: none goes out that the signed list doesn't hold."""
+    names = lambda root: [f["name"] for f in json.loads(build_script.build("0.2.0", root))["files"]]  # noqa: E731
+    both = _release(tmp_path / "both", "macos-arm64", "windows-x64")
+    assert names(both) == ["Thimbleby-0.2.0-macos-arm64.dmg", SETUP]
+    assert names(_release(tmp_path / "one", "macos-arm64")) == ["Thimbleby-0.2.0-macos-arm64.dmg"]
+    sums = both / "windows-x64" / "SHA256SUMS.txt"
+    whole = sums.read_text(encoding="utf-8")
+    sums.write_text(whole + "\n", encoding="utf-8")
+    assert len(names(both)) == 2  # an empty line says nothing
+    for broken in (whole[:20], whole.upper(), whole + "x", whole.replace("  ", " ")):
+        sums.write_text(broken, encoding="utf-8")
+        with pytest.raises(SystemExit, match=r"line \d of SHA256SUMS.txt in windows-x64 can't be read"):
+            names(both)
+    sums.write_text(whole, encoding="utf-8")
+    extra = both / "windows-x64" / "additional.exe"
+    extra.write_bytes(b"example")
+    with pytest.raises(SystemExit, match="no SHA256SUMS file names additional.exe"):
+        names(both)
+    extra.unlink()
+    (both / "macos-arm64" / SETUP).write_bytes(b"another file by the same name")
+    with pytest.raises(SystemExit, match="is there twice"):
+        names(both)
+
+
 def test_this_build_and_both_made_up_workspaces_carry_no_key_of_their_own():
     """No signing key, real or stand-in, is in the repository; the build's public half is the maintainers' to fill."""
     import yaml

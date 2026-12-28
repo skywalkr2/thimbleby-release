@@ -596,6 +596,34 @@ def test_the_first_go_leaves_alone_mail_the_person_pulled_back_as_work(tmp_path)
         set_responder(None)
 
 
+def test_mail_removed_just_before_the_sorting_is_sent_is_left_out_of_it(tmp_path, monkeypatch):
+    from engine import watch
+    from engine.dispatcher import dismiss
+
+    account = Account(answers={})
+    set_responder(account)
+    ws, cfg, store = make(tmp_path, [unplaced(0), unplaced(1)], ai=[("first_go: false", "first_go: true")])
+    try:
+        read(ws, store)
+        gone, stays = requests_in(store, "queued")
+        real = watch._awaiting_sorting
+
+        def then_removed(*args, **kwargs):
+            found = real(*args, **kwargs)
+            dismiss(store, gone.id, gone.version)
+            return found
+
+        monkeypatch.setattr(watch, "_awaiting_sorting", then_removed)
+        watch.sort_before_first_go(ws, store, cfg)
+        titles = {r.id: store.read().get("source", r.data["source"]).data["title"] for r in (gone, stays)}
+        (task,) = account.tasks
+        assert titles[stays.id] in task.request and titles[gone.id] not in task.request
+        assert store.read().get("request", gone.id).data["dismissed"]
+    finally:
+        store.close()
+        set_responder(None)
+
+
 def test_the_first_go_files_a_personal_answer_under_personal_and_sets_nothing_aside_for_it(tmp_path):
     from engine import sides
     from engine.watch import sort_before_first_go

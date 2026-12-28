@@ -2072,13 +2072,21 @@ def _sorted_reason(cfg: Any, what: str) -> str:
 
 
 def _assistant_sorted(
-    ws: Any, store: Any, cfg: Any, source: Any, router: Any, unplaced: dict[str, dict[str, Any]], go: bool = False
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    source: Any,
+    router: Any,
+    unplaced: dict[str, dict[str, Any]],
+    go: bool = False,
+    requests: dict[str, str] | None = None,
 ) -> tuple[dict[str, dict[str, str]], set[str], str | None, set[str], dict[str, str]]:
     """The assistant's sorting (design 6.5, step 3) of the mail the rules couldn't place, as {item key: facts}: one
     run per batch of headers, never the text. Returns, by item key, the set-aside match of each message it set aside,
     the keys it answered personal (handed in and filed under the Personal project, never set aside), a note when
     some mail wasn't sorted by it, the keys of the mail the run couldn't be made for (handed in, waiting for the
-    sorting before any other run), and the kind the run gave each message it answered (kept on its request)."""
+    sorting before any other run), and the kind the run gave each message it answered (kept on its request).
+    `requests` names the request of each message that has one, so what the person removes meanwhile isn't sent."""
     from engine import mail_sorting, offer_mail
     from engine.set_aside import SECTION_WORDS
     from engine.sides import word
@@ -2095,6 +2103,7 @@ def _assistant_sorted(
         go,
         provenance.sides_of_source(store.read(), cfg, source.id),
         source.id,
+        requests,
     )
     turned_down = offer_mail.turned_down_for(store.read(), cfg, unplaced) if sorted_.sections else {}
 
@@ -2295,9 +2304,20 @@ def sort_before_first_go(
         granted = [f for f in every if pending_only and not go and f[0].data.get("approval") == "granted"]
         rest = [f for f in every if f not in granted]
         groups += [(source_id, part, part_go) for part, part_go in ((granted, True), (rest, go)) if part]
-    for source_id, found, with_go in groups:
+    for source_id, every, with_go in groups:
+        still = store.read().get_many("request", [req.id for req, _, _, _ in every])
+        found = [f for f in every if f[0].id in still and still[f[0].id].data["state"] != "done"]
+        if not found:
+            continue  # the person removed them since they were read: nothing of them is sent
         marks, personal_keys, _note, unsorted, kinds = _assistant_sorted(
-            ws, store, cfg, sources[source_id], router, {item.key: facts for _, _, item, facts in found}, go=with_go
+            ws,
+            store,
+            cfg,
+            sources[source_id],
+            router,
+            {item.key: facts for _, _, item, facts in found},
+            go=with_go,
+            requests={item.key: req.id for req, _, item, _ in found},
         )
         home = _personal_home(store, cfg)
         for req, snap, item, _facts in found:
@@ -2313,6 +2333,8 @@ def sort_before_first_go(
             try:
                 with store.transaction() as tx:
                     current, shot = tx.get("request", req.id), tx.get("snapshot", snap.id)
+                    if current is None or current.data["state"] == "done":
+                        continue  # the person removed it while the sorting ran: its answer changes nothing
                     tx.update(
                         "snapshot", shot.id, {"set_aside": _set_aside_of(mark)}, _SORTER, read_version=shot.version
                     )
@@ -2350,11 +2372,12 @@ def sort_before_first_go(
 def _file_under(store: Any, request_id: str, project: str | None, kind: str | None = None) -> None:
     """The sorting answered for a request it isn't setting aside: file it under this project when it names none, as
     the sorting's personal answer does for mail handed in before the first go, keep the kind the sorting gave it
-    (`mail_kind`), and clear its `sort_pending` mark. A request that changed meanwhile is left as it is."""
+    (`mail_kind`), and clear its `sort_pending` mark. A request that changed meanwhile, or that the person removed, is
+    left as it is, so its Undo still finds it."""
     try:
         with store.transaction() as tx:
             current = tx.get("request", request_id)
-            if current is None:
+            if current is None or current.data["state"] == "done":
                 return
             changes: dict[str, Any] = {}
             if project and not current.data.get("project"):

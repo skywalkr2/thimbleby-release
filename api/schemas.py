@@ -4714,6 +4714,15 @@ class FollowupAllowSides(BaseModel):
         True,
         description="True to allow the sides the message's questions use, false to take the allowance back.",
     )
+    message: Literal["first", "follow_up"] = Field(
+        description="Which of the section's two messages the person ticked: the first one, or the follow-up. Only that "
+        "one's questions are allowed."
+    )
+    questions: list[HeldItem] = Field(
+        default_factory=list,
+        description="Every question that message showed, with the version it had. Needed to allow: when the message "
+        "holds other questions now, or one of them changed, the request is refused and nothing is allowed.",
+    )
     scope: SectionScope | None = Field(
         None, description="The section the message is for, when Follow-ups shows one per side."
     )
@@ -5559,6 +5568,13 @@ class HeldAsk(BaseModel):
     field: str | None = Field(None, description="For a `step` that sets one field of a record: the field.")
     until: str | None = Field(None, description="For a `step` that has an end as well as a start: the end.")
     record_kind: str | None = Field(None, description="The kind of `record`, so the screen can open it.")
+    from_title: str | None = Field(
+        None, description="For a day found in a message (`fact_date`): the message's title, which the question names."
+    )
+    from_name: str | None = Field(None, description="For a day found in a message: who sent it, when that is known.")
+    amount: str | None = Field(
+        None, description="For a day found in a message: the amount its sentence says is due, when it names one."
+    )
     day_passed: str | None = Field(
         None,
         description="The day the change would set or is about, when that day has passed while the question waited.",
@@ -9039,11 +9055,8 @@ class AskView(BaseModel):
     )
     estimate_usd: float | None = Field(None, description="What the work was estimated to cost, when it waits for a go.")
     reviewed: bool = Field(False, description="What the assistant changed was shown to the person.")
-    side: str | None = (
-        Field(
-            None,
-            description="For an ask scoped to one side: that side (the id of its top project); none spans every side.",
-        ),
+    side: str | None = Field(
+        None, description="For an ask scoped to one side: that side (the id of its top project); none spans every side."
     )
     attachments: list[AttachmentView] = Field(
         default_factory=list,

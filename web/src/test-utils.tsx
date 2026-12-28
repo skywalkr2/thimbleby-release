@@ -66,6 +66,8 @@ export function fakeApi(routes: Routes) {
     // A handler may answer later (a promise), to stand for a slow server.
     const answer = await handler(body, new URLSearchParams(query ?? ""));
     if (answer instanceof Refuse) return new Response(JSON.stringify({ detail: answer.detail }), { status: answer.status, headers: answer.headers });
+    // A route that says nothing answers as the server does: 204, with no body.
+    if (answer === undefined) return new Response(null, { status: 204 });
     return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);

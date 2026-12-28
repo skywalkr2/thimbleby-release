@@ -99,6 +99,23 @@ def _ending(people: Any, found: Any, op: dict[str, Any], reporter: str | None) -
     return shown
 
 
+def _told_in(view: Any, op: dict[str, Any], request: str | None) -> dict[str, str | None]:
+    """What a day found in a message is said with, so the question isn't a line of an invoice: the message's title,
+    who sent it, and the one amount its sentence names."""
+    from engine import filing, receipts
+
+    asked = view.get("request", request) if request else None
+    source = view.get("source", asked.data["source"]) if asked is not None and asked.data.get("source") else None
+    if source is None:
+        return {}
+    amounts = list(dict.fromkeys(receipts.amounts(str(op.get("text") or ""))))
+    return {
+        "from_title": " ".join(str(source.data.get("title") or "").split()) or None,
+        "from_name": filing.sender_name_of(view, {"source": source.id}),
+        "amount": amounts[0] if len(amounts) == 1 and op.get("on_kind") in ("deadline", "bill") else None,
+    }
+
+
 def _about_person(op: dict[str, Any]) -> str | None:
     """The saved person a held contact detail or relation is about, or None for any other op."""
     if op.get("op") == "person.contact":
@@ -333,6 +350,7 @@ def _shaped(
             "value": str(op["on"]),
             "day": op.get("on_kind"),
             "quote": quote,
+            **_told_in(view, op, request),
         }
     if name in ("action.move", "action.part"):
         found = view.get("action", op.get("id", ""))

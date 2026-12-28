@@ -1459,6 +1459,7 @@ class QuestionAllowSidesOp(OpModel):
         default_factory=list, description="The added sides allowed, by side id: exactly the ones the question has."
     )
     unknown: bool = Field(False, description="Whether a side that could not be told is allowed as well.")
+    read_version: ReadVersionField = None
 
     def describe(self, view: Any = None) -> str | None:
         return f"Allow information from other sides in {named(view, 'question', self.id)}"

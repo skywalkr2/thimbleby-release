@@ -4,6 +4,9 @@
   padding: var(--space-2); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--elev-2);
 }
 .box[data-opens="down"] .drop { top: 100%; margin-top: var(--space-1); }
+/* The header's field is as high as the boxes beside it. */
+.box[data-header-ask] { display: grid; }
+.box[data-header-ask] input { height: 100%; }
 /* In the header the field can be narrow; its panel is then wider than the field, so its words don't stand in a column. */
 .box[data-header-ask] .drop { right: auto; width: max(100%, 360px); }
 .box[data-opens="up"] .drop { bottom: 100%; margin-bottom: var(--space-1); }

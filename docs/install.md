@@ -23,7 +23,7 @@ screens.
 
 ## The installers
 
-Each version's three installers are downloads on its release, on the repository's Releases page. A build started by
+Each version's two installers, for a Mac with an Apple chip and for Windows, are downloads on its release, on the repository's Releases page. A build started by
 hand from that repository's Actions tab keeps them with the run instead. They are unsigned, so the system asks you to
 confirm the first open:
 
@@ -40,7 +40,8 @@ If your Mac has an Intel chip, this alpha has no installer for it: use Thimbleby
 a Windows computer. To see which chip a Mac has, open the Apple menu › **About This Mac**: a line **Chip** naming Apple
 M1 or later is an Apple chip; a line **Processor** naming Intel is an Intel chip.
 
-Each comes with `SHA256SUMS.txt`. Open the app: it opens in its own window (no browser), with a menu-bar or tray item to open,
+Each comes with a file of its checksum: on the release it is `SHA256SUMS-Thimbleby-<version>-macos-arm64-unsigned.txt` or
+`SHA256SUMS-Thimbleby-<version>-windows-x64-unsigned.txt`, and in a download from the Actions tab it is `SHA256SUMS.txt`. Open the app: it opens in its own window (no browser), with a menu-bar or tray item to open,
 restart and quit it. Closing the window leaves it running; the first time it makes your workspace in the system's app-data folder. No Python, uv or
 terminal is needed. To remove it, delete the app (Mac) or use Windows' app list, which quits it first if it is open; your workspace stays in the app-data folder
 (`~/Library/Application Support/thimbleby` or `%LOCALAPPDATA%\thimbleby`) until you delete it inside the app. How they are
@@ -68,7 +69,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1 thimbleby-<version>-py3-non
 Updating is the same command with the newer file. Your workspaces are separate folders. An update first copies the
 records of the workspace you used last (close the app first; it refuses while the app is open), installs, and opens the
 workspace once with the new version. If any of that fails, it puts the version you had back and the copy of your records,
-and says so. A plain install touches no workspace.
+and says so. It looks first that it can: when the kept package of the version you have, or its constraints file, is gone, it changes
+nothing and says which files to download. A plain install touches no workspace.
 
 ## Claude Code: the tested versions
 

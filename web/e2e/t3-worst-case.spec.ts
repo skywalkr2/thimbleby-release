@@ -3,6 +3,7 @@
 // read what the earlier ones left.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
+import { laidOut } from "./overflow";
 import { openScreen } from "./open-screen";
 
 test.describe.configure({ mode: "serial" });
@@ -174,6 +175,7 @@ test("the menu's badge beside To-dos is the rows of its To-dos and Questions for
   // The four tabs stand in one row inside the column at 1024 and 1440, and the page never scrolls sideways.
   for (const width of [1024, 1440]) {
     await page.setViewportSize({ width, height: 768 });
+    await laidOut(page);
     const tabs = ["To-dos", "Questions for you", "Asked by you", "Done"].map((n) => main.getByRole("button", { name: new RegExp(`^${n}`) }));
     const boxes = await Promise.all(tabs.map(async (tab) => (await tab.boundingBox())!));
     const column = (await main.boundingBox())!;

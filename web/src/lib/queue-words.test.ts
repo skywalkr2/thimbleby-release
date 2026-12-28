@@ -100,6 +100,18 @@ test("a day the rules found in a message is asked as 'is this the right day', wi
   expect(heldTitle({ ...held, day: "something" }, t)).toContain("the date:");
 });
 
+test("a day found in a message is asked about by what is due and to whom, never by a line of the invoice, when the message says so (S-2868)", () => {
+  const line = "$21.20 USD due December 26, 2026";
+  const held = { ask: "fact_date", item: line, value: "2026-12-26", day: "deadline", from_title: "Invoice for December", from_name: "Example Hosting", amount: "$21.20 USD" } as const;
+  expect(heldTitle(held, t)).toBe("Is a payment of $21.20 USD to Example Hosting due on Sat, Dec 26?");
+  expect(heldEffect(held, t, tn)).toBe("Sat, Dec 26 is kept as the day $21.20 USD is due to Example Hosting.");
+  expect(heldTitle({ ...held, amount: null }, t)).toBe("Is Sat, Dec 26 the right day for the deadline Example Hosting wrote about in 'Invoice for December'?");
+  expect(heldTitle({ ...held, from_name: null }, t)).toBe("Is Sat, Dec 26 the right day for the deadline in 'Invoice for December'?");
+  for (const known of [held, { ...held, amount: null }, { ...held, from_name: null }]) expect(`${heldTitle(known, t)} ${heldEffect(known, t, tn)}`).not.toContain(line);
+  // A message with no title and no sender on record is still asked about by its own words.
+  expect(heldTitle({ ...held, from_name: null, from_title: null }, t)).toContain("$21.20 USD due");
+});
+
 test("a question about a warranty, an expiry or a renewal always says the year, and any other day says it when it is another year's (S-2456)", () => {
   const held = { ask: "fact_date", item: "Boiler warranty", value: "2029-06-01", day: "warranty" } as const;
   expect(heldTitle(held, t)).toBe("Is Fri, Jun 1, 2029 the right day for the warranty: 'Boiler warranty'?");

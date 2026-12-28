@@ -513,6 +513,12 @@ def run_command(command: list[str], cwd: Path, capture: bool) -> tuple[int, str]
     return done.returncode, (done.stdout or "") if capture else ""
 
 
+WORK_NOT_BACK = (
+    "Nothing has been deleted, and a backup from before the update is kept on this computer. Start Thimbleby again to "
+    "try once more."
+)
+
+
 def update_checkout(
     root: Path,
     run: Runner = run_command,
@@ -525,7 +531,7 @@ def update_checkout(
     own. Around the install it takes a copy of each workspace it serves first, opens each once with the new version
     afterwards, and when a step or that check fails it goes back to the commit it started from, installs that
     version's lock again and, when the records had been carried forward, puts the copy back (design 11.7)."""
-    from engine import updating
+    from engine import app_update, updating
 
     if not (root / ".git").exists():
         say(INSTALL_STEP)
@@ -588,9 +594,11 @@ def update_checkout(
                 try:
                     said = updating.restore(ws)
                 except updating.UpdateError as err:
-                    say(f"thimbleby: {err}")
+                    app_update.mark_restore(ws, before)  # nothing opens it until its copy is back
+                    say(f"thimbleby: {err} {ws.root} stays closed until it is. {WORK_NOT_BACK}")
                     continue
                 if said:
+                    app_update.clear_restore(ws)
                     say(f"Put back the copy of {ws.root} made before updating.")
         say("The update was not kept; you have the version you started with.")
         return 1
@@ -648,7 +656,7 @@ def update_workspaces(workspace: str | os.PathLike[str] | None) -> list[Workspac
     if chosen:
         return [resolve(chosen)]
     last = last_workspace()
-    return [Workspace(last)] if last is not None else []
+    return [resolve(last)] if last is not None else []
 
 
 def cmd_update(args: argparse.Namespace) -> int:
@@ -669,22 +677,36 @@ def cmd_check_secure_connection(args: argparse.Namespace) -> int:
     return {"trusted": 0, "certificate": 2}.get(found.outcome, 1)
 
 
+#: How `update-step restore` ends when there is no workspace, so an install script never says records are back.
+NOTHING_TO_RESTORE = 3
+
+
 def cmd_update_step(args: argparse.Namespace) -> int:
     """The steps an installer runs around an install, one at a time: `backup` (with the version it came from), `check`
     and `restore`, for the workspace named or else the one started last (no workspace means nothing to do). Not for
     people to type; install.sh, install.ps1 and `thimbleby update` call them."""
-    from engine import updating
+    from engine import app_update, updating
 
     try:
-        for ws in update_workspaces(args.workspace):
+        spaces = update_workspaces(args.workspace)
+        if args.step == "restore" and not spaces:
+            return NOTHING_TO_RESTORE
+        for ws in spaces:
             if args.step == "backup":
                 updating.ensure_closed(ws)
                 updating.backup(ws, args.version or "unknown")
             elif args.step == "check":
                 updating.check(ws)
-            elif not updating.restore(ws):
-                print("thimbleby: there is no copy to put back.", file=sys.stderr)
-                return 1
+            else:
+                try:
+                    done = updating.restore(ws)
+                except updating.UpdateError as err:
+                    app_update.mark_restore(ws, str((updating.note(ws) or {}).get("version") or "unknown"))
+                    raise updating.UpdateError(f"{err} {ws.root} stays closed until it is. {WORK_NOT_BACK}") from None
+                if not done:
+                    print("thimbleby: there is no copy to put back.", file=sys.stderr)
+                    return 1
+                app_update.clear_restore(ws)
     except updating.UpdateError as err:
         print(f"thimbleby: {err}", file=sys.stderr)
         return 1
@@ -700,7 +722,14 @@ def default_workspace(home: Path) -> Path:
     under the folder's earlier name is there, that one (it is never left behind or made over; Today offers to rename
     it)."""
     new, old = home / DEFAULT_FOLDER, home / FORMER_FOLDER
-    return old if not new.exists() and (old / "config").is_dir() else new
+    return old if not new.exists() and _is_workspace(old) else new
+
+
+def _is_workspace(root: Path) -> bool:
+    """Whether the folder is a workspace: it has its settings, or a restore that stopped part way has them."""
+    from engine.restore_in_app import half_restored
+
+    return (root / "config").is_dir() or half_restored(root) is not None
 
 
 def _is_sandbox(root: Path) -> bool:
@@ -718,7 +747,7 @@ def last_workspace() -> Path | None:
         path = Path(person_file(Path.home(), "last-workspace").read_text(encoding="utf-8").strip())
     except OSError:
         return None
-    if not (path / "config").is_dir() or temp_folder_notice(path) or _is_sandbox(path):
+    if not _is_workspace(path) or temp_folder_notice(path) or _is_sandbox(path):
         return None
     return path
 
@@ -748,7 +777,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     root = Path(chosen).expanduser() if chosen else last_workspace() or default_workspace(Path.home())
     if not chosen:
         root = apply_agreed(root, Path.home())
-    if not (root / "config").is_dir():
+    if not _is_workspace(root):
         if root.exists() and any(root.iterdir()):
             print(
                 f"thimbleby: {root} already holds other files, so a workspace can't be made there. Move them, or start "
@@ -862,11 +891,21 @@ def make_app(
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
-    ws = resolve(args.workspace)
-    # A restore the person staged is swapped in before anything reads or opens the workspace.
+    # A restore the person staged is swapped in before anything reads or opens the workspace, and before it is looked
+    # for: a restore the computer stopped in the middle of may have its settings folder still to put in place.
     from engine import restore_in_app
 
-    swapped, told = restore_in_app.swap_before_open(ws)
+    chosen = args.workspace or workspace_from_env()
+    swapped, told = None, None
+    if chosen:
+        swapped, told = restore_in_app.swap_before_open(Workspace(Path(chosen).expanduser().resolve()))
+    ws = resolve(args.workspace)
+    from engine import app_update, update_flow
+
+    # An update that failed after its version had opened the workspace needs the copy made before it back first.
+    if app_update.restore_needed(ws) and (why := update_flow.put_back_work(ws)) is not None:
+        print(f"thimbleby: {why} The workspace stays closed until it is. {WORK_NOT_BACK}", file=sys.stderr)
+        return 1
     if told:
         if swapped == restore_in_app.RESTORED:
             print(f"Restored the workspace from the copy you chose. What was there before is kept in {told.kept}.")

@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { api, type S } from "../lib/api";
@@ -810,6 +810,183 @@ test("opened on a project, it says which, holds the files picked there and is ha
   expect(await screen.findByText("berth.txt")).toBeInTheDocument();
   await clickHandIn(user);
   await waitFor(() => expect(sent(calls)).toMatchObject({ project: "P-4", files: ["berth.txt"] }));
+});
+
+describe("what is typed while it is on its way is kept (S-2886)", () => {
+  const FILE = (name: string) => new File([name], name, { type: "text/plain" });
+  const HERE = /What you added after that is still here/;
+  const toBox = () => screen.getByLabelText("Paste or type it here") as HTMLTextAreaElement;
+  const sheet = () => screen.queryByRole("dialog", { name: "Hand something in" });
+  const reopen = (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole("button", { name: "Open the sheet" }));
+  const close = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(sheet()).toBeNull());
+  };
+  const drop = (name: string) => fireEvent.drop(toBox(), { dataTransfer: { files: [FILE(name)] } });
+
+  /** A sheet that can be opened and closed, and a server that answers only when it is let to. */
+  async function begin(first = "Call the printer") {
+    const waiting: Array<(with_?: Refuse) => void> = [];
+    function Page() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open the sheet
+          </button>
+          {open && <HandIn onClose={() => setOpen(false)} />}
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    const calls = fakeApi({
+      "POST handin/sheet": (body: unknown) => new Promise((done) => waiting.push((refusal) => done(refusal ?? handed(body)))),
+      "GET projects": () => PROJECTS,
+      "GET ai/accounts": () => TWO_ACCOUNTS,
+    });
+    renderApp(<Page />);
+    await reopen(user);
+    if (first) await user.type(toBox(), first);
+    const send = async () => {
+      const before = waiting.length;
+      await clickHandIn(user);
+      await waitFor(() => expect(waiting).toHaveLength(before + 1));
+    };
+    const answer = async (refusal?: Refuse) => {
+      await act(async () => waiting[waiting.length - 1](refusal));
+    };
+    const saidOf = (n: number) => sheets(calls)[n];
+    return { user, calls, send, answer, saidOf };
+  }
+
+  test("words added in the open sheet stay, told apart from what went, and go in by themselves", async () => {
+    const { user, send, answer, saidOf, calls } = await begin();
+    await send();
+    await user.type(toBox(), " and the binder");
+    expect(screen.getByRole("button", { name: "Hand in" })).toBeDisabled();
+    await answer();
+    expect(await screen.findByText(HERE)).toBeInTheDocument();
+    expect(screen.getByText(/^Handed in\./)).toBeInTheDocument();
+    expect(toBox()).toHaveValue("and the binder");
+    await send();
+    await answer();
+    await waitFor(() => expect(sheet()).toBeNull());
+    expect(sheets(calls)).toHaveLength(2);
+    expect([saidOf(0).note, saidOf(1).note]).toEqual(["Call the printer", "and the binder"]);
+    expect(saidOf(0).key).not.toBe(saidOf(1).key);
+  });
+
+  for (const closed of [false, true]) {
+    test(`words added after it was closed and opened again stay${closed ? ", also closed once more" : ""}`, async () => {
+      const { user, send, answer, calls } = await begin();
+      await send();
+      await close(user);
+      await reopen(user);
+      expect(toBox()).toHaveValue("Call the printer");
+      expect(screen.getByRole("button", { name: "Hand in" })).toBeDisabled(); // the same thing is never sent twice
+      await user.type(toBox(), " and the binder");
+      if (closed) await close(user);
+      await answer();
+      if (closed) {
+        expect(await screen.findByText(/^Handed in\..* What you added after you pressed is kept\./)).toBeInTheDocument();
+        await reopen(user);
+      }
+      expect(await screen.findByText(HERE)).toBeInTheDocument();
+      expect(toBox()).toHaveValue("and the binder");
+      expect(sheets(calls)).toHaveLength(1);
+    });
+  }
+
+  test("a sheet opened again with nothing added closes when the answer comes, and holds nothing after", async () => {
+    const { user, send, answer } = await begin();
+    await send();
+    await close(user);
+    await reopen(user);
+    await answer();
+    await waitFor(() => expect(sheet()).toBeNull());
+    await reopen(user);
+    expect(toBox()).toHaveValue("");
+    expect(screen.queryByText(HERE)).toBeNull();
+  });
+
+  test("a file added meanwhile waits for its own press, and one on its way can't be taken back out", async () => {
+    const { user, send, answer, saidOf } = await begin("");
+    drop("first.txt");
+    await send();
+    expect(screen.queryByRole("button", { name: "Remove first.txt" })).toBeNull();
+    drop("second.txt");
+    await answer();
+    expect(await screen.findByText(HERE)).toBeInTheDocument();
+    expect(screen.getByText("first.txt").closest("li")).toHaveTextContent("Read and handed in");
+    expect(screen.getByText("second.txt").closest("li")).toHaveTextContent("Waits for Hand in");
+    await send();
+    await answer();
+    expect(saidOf(1).files.map((f) => f.name)).toEqual(["second.txt"]);
+    await user.click(screen.getByRole("button", { name: "Done" }));
+  });
+
+  test("their own line typed meanwhile stays as their words", async () => {
+    const { user, send, answer, saidOf } = await begin("");
+    await paste(user, "When do the proofs go out?");
+    await send();
+    await user.type(screen.getByLabelText("Anything to do with it? (optional)"), "tell Dana Friday");
+    await answer();
+    expect(await screen.findByText(HERE)).toBeInTheDocument();
+    expect(toBox()).toHaveValue("tell Dana Friday");
+    await send();
+    expect(saidOf(1)).toMatchObject({ note: "tell Dana Friday", pasted: "" });
+    await answer();
+  });
+
+  test("a choice made meanwhile stays, and the sheet says it went without it", async () => {
+    const { user, send, answer, saidOf } = await begin();
+    await send();
+    await user.selectOptions(screen.getByLabelText("Which AI accounts may read this?"), "restricted");
+    await answer();
+    expect(await screen.findByText(/without what you chose after that/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Which AI accounts may read this?")).toHaveValue("restricted");
+    expect(toBox()).toHaveValue("");
+    expect(saidOf(0)).not.toHaveProperty("data_level");
+  });
+
+  test("words that went and were changed since are all still there, and said to be changed", async () => {
+    const { user, send, answer } = await begin();
+    await send();
+    await user.clear(toBox());
+    await user.type(toBox(), "Call the binder");
+    await answer();
+    expect(await screen.findByText(/You changed it after that, so all of it is still here/)).toBeInTheDocument();
+    expect(toBox()).toHaveValue("Call the binder");
+  });
+
+  for (const again of [false, true]) {
+    test(`after a refusal every word is there and can be changed${again ? ", in the sheet that was opened again" : ""}`, async () => {
+      const { user, send, answer, saidOf } = await begin();
+      await send();
+      if (again) {
+        await close(user);
+        await reopen(user);
+      }
+      await user.type(toBox(), " today");
+      await answer(new Refuse(422, "The words are too long."));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Nothing was handed in. The words are too long.");
+      expect(toBox()).toHaveValue("Call the printer today");
+      await send();
+      expect(saidOf(1).note).toBe("Call the printer today");
+      await answer();
+      await waitFor(() => expect(sheet()).toBeNull());
+    });
+  }
+
+  test("Cancel while it is on its way lets it go: nothing is kept, whatever the answer", async () => {
+    const { user, send, answer } = await begin();
+    await send();
+    await user.type(toBox(), " today");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await answer();
+    await reopen(user);
+    expect(toBox()).toHaveValue("");
+  });
 });
 
 describe("closing the sheet keeps what was in it (S-2842)", () => {

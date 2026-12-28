@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -364,6 +365,12 @@ class AiError(Exception):
         self.retry_after = retry_after
         self.hint = hint  # what the person can do about it, from the account's settings (a sign-in command)
         super().__init__(f"{kind}: {self.detail}" if self.detail else kind)
+
+    def reword(self, change: Callable[[str], str]) -> None:
+        """Change the words of the failure, everywhere it says them."""
+        self.detail = change(self.detail)
+        self.hint = change(self.hint) if self.hint else self.hint
+        self.args = (f"{self.kind}: {self.detail}" if self.detail else self.kind,)
 
 
 class CountNotOffered(Exception):

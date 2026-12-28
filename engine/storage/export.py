@@ -23,6 +23,7 @@ import os
 import shutil
 import subprocess
 import threading
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -83,13 +84,17 @@ def _export_data(store: Store, data_dir: Path, with_secrets: bool) -> list[Path]
     return written
 
 
-def import_data(store: Store, data_dir: Path, *, leave_out_unloaded: bool = False) -> int:
+def import_data(
+    store: Store, data_dir: Path, *, leave_out_unloaded: bool = False, beside: Callable[[], None] | None = None
+) -> int:
     """Load an export (or a fixture folder) into an empty store. Returns the number of records loaded. Records of a kind
     no loaded plugin defines refuse the import, unless `leave_out_unloaded`, which leaves them out: only for a
-    throwaway copy made to run an evaluation case, never for a person's data."""
-    view = store.read()
-    if view.kinds() or view.sequences():
-        raise StoreError("import needs an empty database; this one already has records")
+    throwaway copy made to run an evaluation case, never for a person's data. Everything loads or nothing does: every
+    long text the records name, earlier versions too, is there and right before a record is saved (S-2874). `beside`
+    puts what belongs with the records in place, once they are known to be right and before they are saved."""
+    from engine.texts import long_text_fields
+
+    refuse_unless_empty(store)
     ledger_path = data_dir / LEDGER_FILE
     has_ledger = ledger_path.exists()
     count = 0
@@ -103,6 +108,12 @@ def import_data(store: Store, data_dir: Path, *, leave_out_unloaded: bool = Fals
     ]
     if unknown and not leave_out_unloaded:
         raise StoreError("enable the record plugins before importing: " + ", ".join(unknown))
+    texts = _checked_texts(data_dir / TEXTS_DIR)
+    named: set[str] = set()
+    versions: set[str] = set()
+    #: The texts the records say they hold, and those their versions do, by record and field.
+    held: dict[tuple[str, str, str], str] = {}
+    listed: set[tuple[str, str, str, str]] = set()
     with store.transaction(notify=False) as tx:
         for kind in sorted(known, key=_kind_order):
             path = data_dir / f"{kind}.json"
@@ -111,8 +122,15 @@ def import_data(store: Store, data_dir: Path, *, leave_out_unloaded: bool = Fals
             items = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(items, list):
                 raise StoreError(f"{path.name}: expected a list of records")
+            long_text = long_text_fields(known[kind])
             for item in items:
                 stored = _record_in(kind, item, path.name)
+                if kind == "text_version":
+                    d = stored.data
+                    versions.add(stored.id)
+                    named.add(d["sha256"])
+                    listed.add((d["owner_kind"], d["owner_id"], d["field"], d["sha256"]))
+                held |= {(kind, stored.id, f): stored.data[f] for f in long_text if stored.data.get(f)}
                 if has_ledger:
                     tx.restore_record(stored)
                 else:
@@ -120,13 +138,29 @@ def import_data(store: Store, data_dir: Path, *, leave_out_unloaded: bool = Fals
                 count += 1
         if has_ledger:
             for line in json_lines(ledger_path.read_text(encoding="utf-8")):
-                tx.restore_ledger(json.loads(line))
+                entry = json.loads(line)
+                if entry.get("kind") == "text_version" and entry["record_id"] not in versions:
+                    raise StoreError(
+                        f"text_version.json: version {entry['record_id']} is in the history and missing from the "
+                        "file, so nothing was loaded"
+                    )
+                tx.restore_ledger(entry)
         seq_path = data_dir / SEQUENCES_FILE
         if seq_path.exists():
             for kind, next_value in json.loads(seq_path.read_text(encoding="utf-8")).items():
                 tx.set_sequence(kind, int(next_value))
-    _import_texts(store, data_dir / TEXTS_DIR)
+        _refuse_missing((named | set(held.values())) - texts.keys())
+        _refuse_unlisted([where for where, digest in held.items() if (*where, digest) not in listed])
+        _import_texts(store, texts)
+        if beside is not None:
+            beside()
     return count
+
+
+def refuse_unless_empty(store: Store) -> None:
+    view = store.read()
+    if view.kinds() or view.sequences():
+        raise StoreError("import needs an empty database; this one already has records")
 
 
 class _Covered:
@@ -141,6 +175,7 @@ class _Covered:
         digests = {v.data["sha256"] for v in view.list("text_version", include_deleted=True)}
         self.originals = {digest: read_text(store, digest) for digest in digests}
         self.cover = secrets_readable.of(store, view, self.originals.values())
+        self.failures = _failures(store, view, self.cover.marker)
         for entry in entries:
             for value in (entry["before"], entry["after"], entry.get("evidence")):
                 self.cover.learn(value, entry["record_id"])
@@ -153,12 +188,32 @@ class _Covered:
             if v.data["sha256"] in self.digests
         }
 
-    def _touches(self, value: Any) -> bool:
+    def _reworded(self, kind: str, name: str | None, value: Any) -> Any:
+        """A field's value with a service's own words covered, where the app writes them down (`_SAID`); any other field
+        is the person's or the app's, and a word the service said too is left in it. A whole record is told by the names
+        in it."""
+        if name is None and isinstance(value, dict):
+            return {k: self._reworded(kind, k, v) for k, v in value.items()}
+        return self._covered_words(kind, value) if name in _SAID.get(kind, ()) else value
+
+    def _covered_words(self, kind: str, value: Any) -> Any:
+        if isinstance(value, str):
+            for said, shown in self.failures.get(kind, {}).items():
+                value = value.replace(said, shown)
+            return value
+        if isinstance(value, dict):
+            return {k: self._covered_words(kind, v) for k, v in value.items()}
+        return [self._covered_words(kind, v) for v in value] if isinstance(value, list) else value
+
+    def _touches(self, kind: str, name: str | None, value: Any) -> bool:
+        if self.failures and value and self._reworded(kind, name, value) != value:
+            return True
         return self.cover.touches(value) or (bool(self.digests) and any(d in dumps(value) for d in self.digests))
 
     def _value(self, kind: str, record_id: str, name: str | None, value: Any) -> Any:
         if isinstance(value, str) and value in self.digests:
             return self.digests[value]
+        value = self._reworded(kind, name, value)
         return self.cover.field(kind, record_id, name, value)
 
     def _spans(self, version: str, spans: Any) -> Any:
@@ -168,7 +223,7 @@ class _Covered:
 
     def record(self, stored: Stored) -> Stored:
         numbered = (stored.kind, stored.id) in self.cover.unnumbered
-        if not numbered and not self.cover.marks_one(stored.kind) and not self._touches(stored.data):
+        if not numbered and not self.cover.marks_one(stored.kind) and not self._touches(stored.kind, None, stored.data):
             return stored
         data = {name: self._value(stored.kind, stored.id, name, value) for name, value in stored.data.items()}
         if numbered:
@@ -181,17 +236,56 @@ class _Covered:
         if entry["field"] == "numbers" and (entry["kind"], entry["record_id"]) in self.cover.unnumbered:
             entry = {**entry, "before": entry["before"] and [], "after": entry["after"] and []}
         kept = self.cover.marks_one(entry["kind"])
-        told = [n for n in ("before", "after", "evidence") if (kept and entry.get(n)) or self._touches(entry.get(n))]
-        if not told:
-            return entry
         kind, record_id = entry["kind"], entry["record_id"]
         field = {"before": entry["field"], "after": entry["field"], "evidence": None}
+        told = [n for n in field if (kept and entry.get(n)) or self._touches(kind, field[n], entry.get(n))]
+        if not told:
+            return entry
         out = {**entry, **{n: self._value(kind, record_id, field[n], entry[n]) for n in told}}
         if entry["kind"] == "text_version" and entry["record_id"] in self.of_version and entry["field"] == "authorship":
             for name in ("before", "after"):
                 if entry[name]:
                     out[name] = self._spans(entry["record_id"], entry[name])
         return out
+
+
+#: Where a failed AI call's words are written down: a run's own line, and why a request stopped.
+_SAID = {"run": ("error_detail",), "request": ("waiting", "cause", "stopped_rounds")}
+
+
+def _failures(store: Store, view: Any, marker: str) -> dict[str, dict[str, str]]:
+    """What failed AI calls kept of a service's own words, by the kind of record that says them (`_SAID`) and by what
+    the export shows instead, where they may repeat a key (S-2877). An earlier version saved such words as they came,
+    and the key may have been changed since, so nothing here knows it: anything shaped like a key goes, and of a
+    refused key, where any word may be the one typed as it, only the status stays, if it had one (the run's
+    `error_kind` says what happened). A request says the same words in
+    its own line."""
+    from engine import problems
+    from engine.ai.task import provider_reason
+    from engine.workspace import Workspace
+
+    cfg = store.plugins.cfg
+    failed = [r.data for r in view.list("run", include_deleted=True) if r.data.get("error_detail")]
+    if not failed:
+        return {}
+    secrets = problems.resolved_secrets(Workspace(store.path.parent), cfg)
+    models = {m for account in cfg.ai.providers.values() for m in account.models.values()}
+    out: dict[str, dict[str, str]] = {"run": {}, "request": {}}
+    for data in failed:
+        detail = data["error_detail"]
+        status, reason = problems.status_of(detail), provider_reason(detail)
+        for kind, said, before, after in (("run", detail, "", ""), ("request", reason, "(", ")")):
+            # a request puts the reason in brackets
+            if not said:
+                continue
+            if data.get("error_kind") == "auth":  # a program on this computer gives no status
+                shown = f"HTTP {status}: {marker}" if said is detail and status is not None else marker
+            else:
+                shown = problems.mask(said, secrets, keep=models)
+                if shown.count(problems.SECRET) <= said.count(problems.SECRET):
+                    continue
+            out[kind][f"{before}{said}{after}"] = f"{before}{shown}{after}"
+    return {kind: dict(sorted(of.items(), key=lambda pair: -len(pair[0]))) for kind, of in out.items()}
 
 
 def values_left_out(store: Store) -> int:
@@ -226,13 +320,66 @@ def _export_texts(store: Store, view: Any, folder: Path, cover: _Covered | None)
     return written
 
 
-def _import_texts(store: Store, folder: Path) -> None:
-    """Load exported texts into the text store, checking each against the hash it is named by."""
-    from engine.texts import store_text
+#: How many files a refused import names; the rest are counted.
+_NAMED = 5
 
-    for path in sorted(folder.glob("*.txt")) if folder.exists() else []:
-        if store_text(store, path.read_bytes().decode("utf-8")) != path.stem:
-            raise StoreError(f"{TEXTS_DIR}/{path.name} doesn't match its name; it was changed after the export")
+
+def _names(digests: Iterable[str]) -> str:
+    files = [f"{TEXTS_DIR}/{digest}.txt" for digest in sorted(digests)]
+    more = len(files) - _NAMED
+    return ", ".join(files[:_NAMED]) + (f" and {more} more" if more > 0 else "")
+
+
+def _checked_texts(folder: Path) -> dict[str, Path]:
+    """The exported texts by the hash each is named by; one that isn't what its name says refuses the import."""
+    found = {path.stem: path for path in folder.glob("*.txt")} if folder.exists() else {}
+    changed = [digest for digest, path in found.items() if hashlib.sha256(path.read_bytes()).hexdigest() != digest]
+    _refuse_changed(changed)
+    return found
+
+
+def _refuse_changed(digests: list[str]) -> None:
+    if digests:
+        raise StoreError(
+            f"nothing was loaded: changed after the export, so not what their names say: {_names(digests)}. "
+            "Put back the files as they were exported and load again"
+        )
+
+
+def _refuse_missing(digests: set[str]) -> None:
+    if digests:
+        raise StoreError(
+            f"nothing was loaded: texts the records need are missing: {_names(digests)}. "
+            "Put them back from the export and load again"
+        )
+
+
+def _refuse_unlisted(places: list[tuple[str, str, str]]) -> None:
+    if places:
+        some = ", ".join(f"{kind} {record_id}" for kind, record_id, _ in sorted(places)[:_NAMED])
+        raise StoreError(
+            f"nothing was loaded: text_version.json is missing or doesn't list the text of {some}. "
+            "Put it back from the export and load again"
+        )
+
+
+def _import_texts(store: Store, texts: dict[str, Path]) -> None:
+    """Load the checked texts into the text store; a damaged file already kept there under the same name is replaced.
+    What is kept is what was looked at: a file that changed since it was checked refuses the import."""
+    from engine.texts import store_text, text_path
+
+    for digest, path in sorted(texts.items()):
+        try:
+            body = path.read_bytes()
+        except FileNotFoundError:
+            _refuse_missing({digest})
+            raise
+        if hashlib.sha256(body).hexdigest() != digest:
+            _refuse_changed([digest])
+        kept = text_path(store, digest)
+        if kept.exists() and hashlib.sha256(kept.read_bytes()).hexdigest() != digest:
+            kept.unlink()
+        store_text(store, body.decode("utf-8"))
 
 
 #: How the app's own commits run: its own name, and none of the computer's signing or hooks, which may ask for a key,

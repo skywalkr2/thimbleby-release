@@ -196,6 +196,8 @@ def process(
         is_waiting_for_network,
         needs_you,
         person_is_set,
+        sending,
+        take_up,
         wait_for_network,
     )
     from engine.projects import budget_problem
@@ -253,48 +255,55 @@ def process(
         return None
     offline = is_waiting_for_network(req.data)  # then it goes on saying so, and nothing is written, until a call went
     if not offline:
-        _set(store, request_id, state="running", waiting="With the assistant now", cause=None)
+        if not take_up(store, request_id):
+            return None  # removed since it was read
         if started is not None:
             started()
-    try:
-        result, _, _ = router.call(
-            task,
-            request_id=request_id,
-            data_level=level,
-            spend_limit=budgets.per_run_usd if granted else min(budgets.per_run_usd, budgets.confirm_above_usd),
-            unpriced_ok=granted,
-            offline_known=offline,
-        )
-    except AccountPaused as err:
-        _set(store, request_id, state="queued", waiting=str(err), cause=err.cause)
-        return None
-    except NetworkOffline:
-        since = req.data["cause"]["since"] if offline else None
-        return wait_for_network(store, cfg, request_id, now, since=since)
-    except CannotReadImages:
-        return needs_you(store, request_id, CANNOT_READ_IMAGES)
-    except (BudgetReached, NoProvider) as err:
-        return needs_you(store, request_id, str(err), cause=_data_level_cause(err))
-    except AiError as err:
-        return needs_you(store, request_id, f"Reading the picture didn't work: {err.detail or err.kind}.")
+    with sending(store, request_id) as ours:
+        if not ours:
+            return None
+        try:
+            result, _, _ = router.call(
+                task,
+                request_id=request_id,
+                data_level=level,
+                spend_limit=budgets.per_run_usd if granted else min(budgets.per_run_usd, budgets.confirm_above_usd),
+                unpriced_ok=granted,
+                offline_known=offline,
+            )
+            if offline:
+                take_up(store, request_id)
+        except AccountPaused as err:
+            _set(store, request_id, state="queued", waiting=str(err), cause=err.cause)
+            return None
+        except NetworkOffline:
+            since = req.data["cause"]["since"] if offline else None
+            return wait_for_network(store, cfg, request_id, now, since=since)
+        except CannotReadImages:
+            return needs_you(store, request_id, CANNOT_READ_IMAGES)
+        except (BudgetReached, NoProvider) as err:
+            return needs_you(store, request_id, str(err), cause=_data_level_cause(err))
+        except AiError as err:
+            return needs_you(store, request_id, f"Reading the picture didn't work: {err.detail or err.kind}.")
 
-    reading = result.text.strip()
-    if not reading:
-        return needs_you(store, request_id, "No words or other meaningful content could be read in this picture.")
-    if req.data.get("for_message"):
-        return _keep_for_message(ws, store, req.data, stored, reading, request_id, now)
-    handed = hand_in_words(
-        ws,
-        store,
-        cfg=cfg,
-        note=req.data.get("note") or "",
-        pasted=f"Attached picture: {stored.data['name']}\n{reading}\nEnd of attached picture: {stored.data['name']}",
-        project=req.data.get("project"),
-        data_level=req.data.get("sensitivity") or stored.data.get("sensitivity"),
-        now=now,
-    )
-    _set(store, request_id, state="done", waiting=_TURNED, cause=None)
-    return handed.request
+        reading = result.text.strip()
+        if not reading:
+            return needs_you(store, request_id, "No words or other meaningful content could be read in this picture.")
+        if req.data.get("for_message"):
+            return _keep_for_message(ws, store, req.data, stored, reading, request_id, now)
+        name = stored.data["name"]
+        handed = hand_in_words(
+            ws,
+            store,
+            cfg=cfg,
+            note=req.data.get("note") or "",
+            pasted=f"Attached picture: {name}\n{reading}\nEnd of attached picture: {name}",
+            project=req.data.get("project"),
+            data_level=req.data.get("sensitivity") or stored.data.get("sensitivity"),
+            now=now,
+        )
+        _set(store, request_id, state="done", waiting=_TURNED, cause=None)
+        return handed.request
 
 
 def _keep_for_message(

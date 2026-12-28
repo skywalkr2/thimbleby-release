@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from engine import content_log
+from engine.ai.adapters.own_keys import hides_own_keys, without_keys
 from engine.ai.task import AgentIdentity, AiError, AiResult, AiTask, IdentityUnknown, ModelInfo
 from engine.folders import remove as remove_folder
 from engine.prompts import render
@@ -463,6 +464,7 @@ def _final_event(output: str | None) -> str:
     return output or ""
 
 
+@hides_own_keys
 class CliAgentAdapter:
     name = "cli-agent"
     #: The program adds its own instructions to every request, so the account check measures that fixed overhead.
@@ -568,6 +570,7 @@ class CliAgentAdapter:
             printed = [streamed[-2000:], _text(late.stderr)[-2000:]]
             # What it printed can hold the assistant's answer, so it goes to the private content log, never the app's.
             log.warning("the agent was stopped after %s seconds", self.settings.timeout_seconds)
+            printed = [without_keys(said, self.own_keys) for said in printed]
             content_log.keep(f"the agent was stopped after {self.settings.timeout_seconds} seconds", printed)
             raise AiError("timeout", f"the agent didn't finish in {self.settings.timeout_seconds} seconds") from None
         except OSError as err:

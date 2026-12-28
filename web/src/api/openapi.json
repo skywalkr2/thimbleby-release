@@ -8386,6 +8386,7 @@
                 "type": "null"
               }
             ],
+            "description": "For an ask scoped to one side: that side (the id of its top project); none spans every side.",
             "title": "Side"
           },
           "state": {
@@ -17735,6 +17736,23 @@
             "title": "Allow",
             "type": "boolean"
           },
+          "message": {
+            "description": "Which of the section's two messages the person ticked: the first one, or the follow-up. Only that one's questions are allowed.",
+            "enum": [
+              "first",
+              "follow_up"
+            ],
+            "title": "Message",
+            "type": "string"
+          },
+          "questions": {
+            "description": "Every question that message showed, with the version it had. Needed to allow: when the message holds other questions now, or one of them changed, the request is refused and nothing is allowed.",
+            "items": {
+              "$ref": "#/components/schemas/HeldItem"
+            },
+            "title": "Questions",
+            "type": "array"
+          },
           "scope": {
             "anyOf": [
               {
@@ -17747,6 +17765,9 @@
             "description": "The section the message is for, when Follow-ups shows one per side."
           }
         },
+        "required": [
+          "message"
+        ],
         "title": "FollowupAllowSides",
         "type": "object"
       },
@@ -20757,6 +20778,18 @@
             "description": "For a rule that contradicts rules already in force (`contradiction`): the words of each of them. `item` is the new rule and `record` the first rule it contradicts.",
             "title": "Against"
           },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a day found in a message: the amount its sentence says is due, when it names one.",
+            "title": "Amount"
+          },
           "applies": {
             "anyOf": [
               {
@@ -20916,6 +20949,30 @@
             ],
             "description": "For a `step` that sets one field of a record: the field.",
             "title": "Field"
+          },
+          "from_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a day found in a message: who sent it, when that is known.",
+            "title": "From Name"
+          },
+          "from_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a day found in a message (`fact_date`): the message's title, which the question names.",
+            "title": "From Title"
           },
           "from_value": {
             "anyOf": [
@@ -59742,7 +59799,7 @@
     },
     "/api/followups/{person}/allow-sides": {
       "post": {
-        "description": "The person's tick on the information the open questions in a message use from sides other than their own: for\neach question that has such sides, exactly the sides it shows (and a side that could not be told), recorded as\ntheirs in one change with Undo; with `allow` false the ticks are taken back. The message is offered to copy once\nevery one is allowed, and a change to a question voids its tick.",
+        "description": "The person's tick on the information the questions in one message (the first one, or the follow-up) use from\nsides other than their own: for each question that has such sides, exactly the sides it shows (and a side that\ncould not be told), recorded as theirs in one change with Undo; with `allow` false the ticks are taken back. The\nmessage is offered to copy once every one is allowed, and a change to a question voids its tick. A message that\nis not the one shown any more is refused.",
         "operationId": "allow_followup_sides_api_followups__person__allow_sides_post",
         "parameters": [
           {

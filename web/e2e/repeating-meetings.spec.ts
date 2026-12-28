@@ -6,6 +6,7 @@ import { expect, type Page } from "@playwright/test";
 import { checkAccessibility, collectProblems } from "./journey-helpers";
 import { openScreen, PAGE_LOAD } from "./open-screen";
 import { test } from "./test";
+import { laidOut } from "./overflow";
 
 interface Seeded {
   enabled: boolean;
@@ -96,6 +97,7 @@ test("each date of a repeating meeting has its own prep note on its page, and Ed
   await section.getByRole("button", { name: "Cancel" }).click();
   // The page with the most on it fits a narrow window.
   await page.setViewportSize({ width: 390, height: 844 });
+  await laidOut(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   await checkAccessibility(page);
   expect(problems).toEqual([]);

@@ -113,6 +113,33 @@ export const answerBody = (said?: Said): { text: string; pasted?: string } => ({
 export const typedText = (text: string): Marked => ({ text, marks: TYPED.repeat(text.length) });
 export const broughtText = (text: string): Marked => ({ text, marks: BROUGHT.repeat(text.length) });
 
+/** What a box holds beyond `sent`, once that has gone: the words put in at one place, from the start of a word that was being typed. `whole`
+ * when the words that went were changed themselves ("1500" made "15.00", "50" made "50%", a word replaced), so no part alone says what the
+ * person means now: then it is all of the box. Space between words and a full stop at the end change nothing. */
+export function wordsLeft(now: Marked, sent: Marked): { box: Marked; whole: boolean } {
+  const none = { box: { text: "", marks: "" }, whole: false };
+  const spaced = (box: Marked) => box.text.trim().replace(/\s+/g, " ");
+  if (spaced(now) === spaced(sent)) return none;
+  const { start, end } = alike(sent.text, now.text);
+  if (sent.text.trim() !== "" && start + end < sent.text.length) return { box: now, whole: true };
+  let from = start;
+  let to = now.text.length - end;
+  const added = now.text.slice(from, to);
+  const solid = (at: number) => at >= 0 && at < now.text.length && /\S/.test(now.text[at]);
+  const before = solid(from - 1);
+  const after = solid(to);
+  if (/^\s*\.\s*$/.test(added) && now.text.slice(to).trim() === "") return none;
+  if (sent.text.trim() !== "") {
+    const touched = (before && solid(from) ? (/\S+$/.exec(now.text.slice(0, from))?.[0] ?? "") : "") + (after && solid(to - 1) ? (/^\S+/.exec(now.text.slice(to))?.[0] ?? "") : "");
+    if ((before && after) || /\d/.test(touched) || !/[\p{L}\p{N}]/u.test(added)) return { box: now, whole: true };
+  }
+  if (solid(from)) while (solid(from - 1)) from -= 1;
+  if (solid(to - 1)) while (solid(to)) to += 1;
+  while (from < to && !solid(from)) from += 1;
+  while (to > from && !solid(to - 1)) to -= 1;
+  return { box: part(now, from, to), whole: false };
+}
+
 /** One change of a box, kept so the box before it can be told again: where it was, how much it put there and what it took away. */
 interface Step {
   start: number;
@@ -202,6 +229,8 @@ export interface OwnWords {
   /** Takes a change of the text in, and gives the box as it is after it. */
   change: (next: string, kind?: string) => Marked;
   clear: () => void;
+  /** Makes the box this, as if it had opened with it. */
+  put: (box: Marked) => void;
 }
 
 /** A box's text with its author kept as it changes. `start` is what it opened with: a plain text is a paste it opened on. Emptied by
@@ -215,9 +244,10 @@ export function useOwnWords(start: string | Marked = ""): OwnWords {
     return kept.current.box;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const clear = useCallback(() => {
-    kept.current = opened({ text: "", marks: "" });
-    setBox(kept.current.box);
+  const put = useCallback((next: Marked) => {
+    kept.current = opened(next);
+    setBox(next);
   }, []);
-  return { box, change, clear };
+  const clear = useCallback(() => put({ text: "", marks: "" }), [put]);
+  return { box, change, clear, put };
 }

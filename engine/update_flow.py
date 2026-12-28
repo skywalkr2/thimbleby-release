@@ -107,20 +107,29 @@ def last_copy(ws: Any, version: str | None = None) -> None:
 
 def _put_back(ws: Any, shell: Any, shown: str) -> str | None:
     """Put the copy of the work back, as often as the person says to try. Returns what to add to the details once it
-    is back (empty when there was no copy to put back), or none when the person quit with it still not back: the note
-    that it is needed stays, the workspace is not opened, and the next start tries again."""
-    while True:
-        try:
-            done = updating.restore(ws)
-        except updating.UpdateError as err:
-            log.warning("the copy of the work couldn't be put back: %s", err)
-            details = f"Update didn't finish, still on {shown}\n{err}\n{_log_tail(ws)}"
-            choice = shell.restore_failed(shown, shell.words["desktop.update.unrestored.text"], details)
-            if choice != "again":
-                return None
-            continue
-        app_update.clear_restore(ws)
-        return "\nThe copy of the work made before updating was put back." if done else ""
+    is back, or none when the person quit with it still not back: the note that it is needed stays, the workspace is
+    not opened, and the next start tries again. An update that opened the workspace had made a copy first, so none to
+    be found is a copy that went missing."""
+    while (why := put_back_work(ws)) is not None:
+        details = f"Update didn't finish, still on {shown}\n{why}\n{_log_tail(ws)}"
+        gone = isinstance(why, updating.CopyUnusable)
+        said = shell.words["desktop.update.unrestored.no_copy" if gone else "desktop.update.unrestored.text"]
+        if shell.restore_failed(shown, said, details) != "again":
+            return None
+    return "\nThe copy of the work made before updating was put back."
+
+
+def put_back_work(ws: Any) -> updating.UpdateError | None:
+    """Put back the copy of the work a rolled-back update needs back. None once it is, and only then does the note that
+    it is needed go; otherwise why it isn't."""
+    try:
+        if not updating.restore(ws):
+            raise updating.CopyUnusable("The copy made before updating isn't there any more, so it wasn't put back.")
+    except updating.UpdateError as err:
+        log.warning("the copy of the work couldn't be put back: %s", err)
+        return err
+    app_update.clear_restore(ws)
+    return None
 
 
 def settle(

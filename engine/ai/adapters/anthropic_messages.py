@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from engine.ai.adapters.openai_compatible import _int, _retry_after, transport_error
+from engine.ai.adapters.own_keys import hides_own_keys
 from engine.ai.adapters.streaming import BROKE_OFF, Silence, ask, broke_off, events, streams, wait_limits
 from engine.ai.task import (
     AiError,
@@ -71,6 +72,7 @@ REVISED_DAYS_AFTER_MONTH = 7
 CUT_OFF_STOPS = frozenset({"max_tokens", "model_context_window_exceeded"})
 
 
+@hides_own_keys
 class AnthropicMessagesAdapter:
     name = "anthropic-messages"
     #: This service lists each model's capabilities, so a caller that has the catalog's entry hands it over in

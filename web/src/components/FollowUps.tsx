@@ -122,6 +122,8 @@ function heldOf(drafted: MessageBase, basis: string | null | undefined, copiedTe
     copy_basis: basis ?? null,
   };
 }
+/** The questions a message shows, each with its version, for a yes that covers exactly these. */
+const shownOf = (questions: S["FollowupQuestion"][]): S["HeldItem"][] => questions.map((q) => ({ id: q.id, version: q.version ?? 0 }));
 const holdsNothing = (held: S["HeldItems"]) => (held.questions ?? []).length + (held.actions ?? []).length === 0;
 
 const itemsAbout = (questions: S["FollowupQuestion"][], actions: S["FollowupAction"][]): MessageItem[] => [
@@ -1107,7 +1109,7 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
                     variant="secondary"
                     size="sm"
                     data-allow-sides=""
-                    onClick={() => void act(() => api.allowFollowupSides(s.person, true, scopeOf(s)), () => ({ message: t("followups.sides.allowed", { name: s.name }) }))}
+                    onClick={() => void act(() => api.allowFollowupSides(s.person, "first", shownOf(questions), scopeOf(s)), () => ({ message: t("followups.sides.allowed", { name: s.name }) }))}
                   >
                     {t("outgoing.sides.ack", {
                       sides: [...(s.uses_sides ?? []).map((x) => x.name), ...(s.uses_unknown_side ? [t("outgoing.sides.unknown_name")] : [])].join(", "),
@@ -1535,7 +1537,7 @@ function NudgeCard(props: { section: S["FollowupSection"]; nudge: S["NudgeView"]
             variant="secondary"
             size="sm"
             data-allow-sides=""
-            onClick={() => void act(() => api.allowFollowupSides(s.person, true, scopeOf(s)), () => ({ message: t("followups.sides.allowed", { name: s.name }) }))}
+            onClick={() => void act(() => api.allowFollowupSides(s.person, "follow_up", shownOf(questions), scopeOf(s)), () => ({ message: t("followups.sides.allowed", { name: s.name }) }))}
           >
             {t("outgoing.sides.ack", {
               sides: [...(nudge.uses_sides ?? []).map((x) => x.name), ...(nudge.uses_unknown_side ? [t("outgoing.sides.unknown_name")] : [])].join(", "),

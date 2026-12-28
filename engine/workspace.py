@@ -45,6 +45,22 @@ class WorkspaceError(Exception):
     """The workspace can't be found or used."""
 
 
+class HalfRestored(WorkspaceError):
+    """A restore stopped part way and `folder` holds what it set aside: only part of a workspace is in
+    its place, so nothing opens it until a start has finished the restore or put everything back."""
+
+    def __init__(self, said: str, folder: Path) -> None:
+        super().__init__(said)
+        self.folder = folder
+
+
+def refuse_half_restored(root: Path) -> None:
+    from engine import restore_in_app
+
+    if (half := restore_in_app.half_restored(root)) is not None:
+        raise half
+
+
 @dataclass(frozen=True)
 class Workspace:
     root: Path
@@ -99,6 +115,7 @@ def resolve(path: str | os.PathLike[str] | None) -> Workspace:
     if not chosen:
         raise WorkspaceError(f"No workspace given. Pass --workspace PATH or set {ENV_WORKSPACE}.")
     root = Path(chosen).expanduser().resolve()
+    refuse_half_restored(root)
     if not (root / "config").is_dir():
         raise WorkspaceError(f"{root} isn't a workspace (it has no config folder). Create one with `thimbleby init`.")
     return Workspace(root)
@@ -127,6 +144,7 @@ def init_workspace(
     if template is not None and (you or name or assistant):
         raise WorkspaceError("Your name and the workspace's names come from the template; leave them out with --from.")
     root = path.expanduser().resolve()
+    refuse_half_restored(root)
     if root.exists() and holds_work(root):
         raise WorkspaceError(f"{root} isn't empty. Choose a new folder for the workspace.")
     made = not root.exists()

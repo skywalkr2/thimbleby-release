@@ -6,9 +6,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -94,7 +96,7 @@ from engine.learning import offered_ops, request_learns
 from engine.moments import localize_ops
 from engine.money import usd
 from engine.names import People
-from engine.ops import CHANGESET, OP_MODELS, ChangesetIn, WouldChange, gives_who
+from engine.ops import CHANGESET, OP_MODELS, ChangesetIn, WouldChange, gives_who, overwritten_by
 from engine.packet import PacketRefused, build, target_of
 from engine.packet_helpers import build_packet
 from engine.plain_text import is_data
@@ -295,7 +297,7 @@ class _Step:
         self.build = self.answer = self.waited = 0.0
         #: What is written once a call has reached an account, for work that waited for the network: nothing is written
         #: while it still finds none.
-        self.on_reached: Callable[[], None] | None = None
+        self.on_reached: Callable[[], object] | None = None
 
     def reached(self) -> None:
         """A call reached an account: the network is there."""
@@ -414,25 +416,21 @@ def _process(
     offline_since = before.get("since") if before.get("kind") == "offline" else None
     attempts_before = req.data["attempts"]  # a run that did no work gives this back: it was no attempt
 
-    def begin() -> None:
-        _set(
-            store,
-            request_id,
-            state="running",
-            waiting="With the assistant now",
-            cause=None,
-            attempts=attempts_before + (0 if req.data.get("held_answer") else 1),
-        )
+    def begin() -> bool:
+        attempts = attempts_before + (0 if req.data.get("held_answer") else 1)
+        if not take_up(store, request_id, attempts=attempts):
+            return False
         if started is not None:
             started()
+        return True
 
     step.on_reached = None
     if is_waiting_for_network(req.data) and not req.data.get("held_answer"):
         # It goes on saying that it waits, since when, until a call reaches an account: a look that finds no network
         # again changes nothing and writes nothing.
-        step.on_reached = lambda: None if _closed(store, request_id) else begin()
-    else:
-        begin()
+        step.on_reached = begin
+    elif not begin():
+        return None  # removed or replaced since it was read: nothing is built, asked or counted
 
     # The versions are held from before the packet, so an edit meanwhile is never taken as seen; only the records the
     # packet names are looked up in them, once it is built. Today in the person's time zone, as the received date
@@ -527,6 +525,7 @@ def _process(
             searched=bool(held.get("searched")),
             fallback=held.get("fallback"),
         )
+        ctx.reads = _reads_of(held, kept.changeset, packet_reads)
         return _apply_outcome(store, cfg, request_id, req, store.plugins.task_kind(req.data["task"]), ctx, kept, now)
     tier = route(
         cfg,
@@ -809,6 +808,10 @@ def _process(
     return _apply_outcome(store, cfg, request_id, req, kind, ctx, outcome, now, rounds=rounds)
 
 
+class _ClosedMeanwhile(StoreError):
+    """The request was removed or replaced while its answer was being applied: nothing of the answer is kept."""
+
+
 def _still_own(store: Store, source_id: str) -> bool:
     source = store.read().get("source", source_id)
     return source is not None and source.data["trust"] == "trusted"
@@ -842,17 +845,17 @@ def _apply_outcome(
         # guide and the records (6.25). Pasted or outside material never does this.
         _set(store, request_id, task="ask", state="queued", waiting="With the assistant, starting now")
         return None
-    _set(
-        store,
-        request_id,
-        held_answer={
-            "changeset": changeset.model_dump(mode="json"),
-            "problems": [asdict(p) for p in problems],
-            "run": run_id,
-            "searched": outcome.searched,
-            "fallback": outcome.fallback,
-        },
-    )
+    kept_answer = {
+        "changeset": changeset.model_dump(mode="json"),
+        "problems": [asdict(p) for p in problems],
+        "run": run_id,
+        "searched": outcome.searched,
+        "fallback": outcome.fallback,
+        # What the assistant had read when it answered, so an edit made while the app was closed is still seen.
+        "reads": [[kind, record_id, version] for (kind, record_id), version in ctx.reads.items()],
+    }
+    if not _set(store, request_id, held_answer=kept_answer):
+        return None
     changeset = changeset.model_copy(update={"ops": localize_ops(changeset.ops, cfg)})
     if kind.name == follow_on.TASK:
         changeset, problems = follow_on.without_lone_notes(changeset, problems)
@@ -875,6 +878,8 @@ def _apply_outcome(
 
     def mark_done(tx: Any, cs_id: str) -> None:
         cur = tx.get("request", request_id)
+        if _is_closed(cur):
+            raise _ClosedMeanwhile  # takes the whole change back with this transaction
         tx.update(
             "request",
             request_id,
@@ -908,6 +913,9 @@ def _apply_outcome(
             labeler=store.plugins.answer_labels(kind),
             finish=mark_done,
         )
+    except _ClosedMeanwhile:
+        _drop_held_answer(store, request_id)
+        return None
     except ChangeFailed as failed:
         # Nothing of the change was kept: the work goes back to the assistant to be done again, as a failed run does.
         log.warning("Request %s: the change couldn't be kept", request_id)
@@ -945,6 +953,17 @@ def _apply_outcome(
     if _applied_something(store, cs_id):
         retire_earlier_attempts(store, request_id)
     return cs_id
+
+
+def _reads_of(
+    held: dict[str, Any], changeset: ChangesetIn, now_read: dict[tuple[str, str], int]
+) -> dict[tuple[str, str], int]:
+    """The versions the assistant had read when it gave an answer that was kept through a stop, never those of the
+    packet built again since: an edit in between would be compared with itself. An answer kept by a version that
+    didn't note them counts every record it would write over as changed since, so the person looks first."""
+    if "reads" in held:
+        return {(kind, record_id): version for kind, record_id, version in held["reads"]}
+    return {**now_read, **{key: 0 for op in changeset.ops for key in overwritten_by(op)}}
 
 
 def _drop_held_answer(store: Store, request_id: str) -> None:
@@ -1387,7 +1406,46 @@ def _call(
     step: _Step | None = None,
 ) -> object | None:
     """One call, recording its run id on `out`. Returns the result, or None when the call ended the work: `out` then
-    holds why. A call the request's remaining amount can't cover stops it for another go."""
+    holds why. A request the person removed, or another took the place of, is never sent (`sending`)."""
+    with sending(store, request_id) as ours:
+        if not ours:
+            out.abandoned = True
+            return None
+        return _made(
+            store,
+            router,
+            task,
+            out,
+            request_id,
+            tier,
+            data_level,
+            use,
+            content,
+            independent,
+            offline_known,
+            budget,
+            unpriced_ok,
+            step,
+        )
+
+
+def _made(
+    store: Store,
+    router: Router,
+    task: AiTask,
+    out: _Outcome,
+    request_id: str,
+    tier: str | None,
+    data_level: str,
+    use: str | None,
+    content: frozenset[str],
+    independent: Independence | None,
+    offline_known: bool,
+    budget: _Budget | None = None,
+    unpriced_ok: bool = True,
+    step: _Step | None = None,
+) -> object | None:
+    """The call `_call` allowed. A call the request's remaining amount can't cover stops it for another go."""
     spend_limit = budget.limit(store) if budget is not None else None
     asked = time.monotonic()
     try:
@@ -1543,6 +1601,7 @@ def _rounds(
                 stop=out.stop,
                 cause=out.cause,
                 retry=out.retry,
+                abandoned=out.abandoned,
             )
         while draft is None and not result.refused and ws is not None:
             query = search_request(result.text)
@@ -2123,10 +2182,65 @@ def _data_level_cause(err: Exception) -> dict | None:
     return None
 
 
-def _set(store: Store, request_id: str, **changes: object) -> None:
+def _is_closed(request: Any) -> bool:
+    return request is None or bool(request.data.get("superseded_by")) or request.data["state"] in ("done", "review")
+
+
+def _set(store: Store, request_id: str, **changes: object) -> bool:
+    """Write what a run says of its request. One that was removed, finished or replaced meanwhile is left as it is:
+    looked at in the same transaction, so nothing brings it back. Returns whether it was written."""
     with store.transaction() as tx:
         cur = tx.get("request", request_id)
+        if _is_closed(cur):
+            return False
         tx.update("request", request_id, changes, _ENGINE, read_version=cur.version)
+        return True
+
+
+def take_up(store: Store, request_id: str, **more: object) -> bool:
+    """Mark a request as with the assistant. False, with nothing written, when the person removed it, or another took
+    its place, since it was read: taking it up and removing it can't both win."""
+    return _set(store, request_id, state="running", waiting="With the assistant now", cause=None, **more)
+
+
+#: The requests a call is being made for right now, by workspace. One that waits for the network goes on saying so,
+#: with nothing written, until its call has reached an account, so its state alone can't say that it is on its way.
+_SENDING: Counter[tuple[str, str]] = Counter()
+_SENDING_LOCK = threading.Lock()
+
+
+@contextmanager
+def sending(store: Store, request_id: str) -> Iterator[bool]:
+    """Around one call for a request: whether it may be made, which it may not once the request was removed, finished
+    or replaced. Decided in a transaction, as removing it is, so exactly one of the two comes first; while the call is
+    made `being_sent` says so and the request can't be removed."""
+    with sending_all(store, [request_id]) as ours:
+        yield request_id in ours
+
+
+@contextmanager
+def sending_all(store: Store, request_ids: Iterable[str]) -> Iterator[set[str]]:
+    """The same around one call that several requests share: those it may be made for. The others are left out of it."""
+    with store.transaction(notify=False) as tx:
+        path = tx.path
+        ours = {r for r in request_ids if not _is_closed(tx.get("request", r))}
+        with _SENDING_LOCK:
+            _SENDING.update((path, r) for r in ours)
+    try:
+        yield ours
+    finally:
+        with _SENDING_LOCK:
+            for request_id in ours:
+                key = (path, request_id)
+                _SENDING[key] -= 1
+                if not _SENDING[key]:
+                    del _SENDING[key]
+
+
+def being_sent(tx: Any, request_id: str) -> bool:
+    """Whether a call for this request is under way, asked inside the transaction that would remove it."""
+    with _SENDING_LOCK:
+        return (tx.path, request_id) in _SENDING
 
 
 #: How many waiting requests one write of `hold_unserved` marks, so a long line never holds other writes up for long.
@@ -2181,8 +2295,7 @@ def is_waiting_for_network(request: dict) -> bool:
 def _closed(store: Store, request_id: str) -> bool:
     """Whether a request no longer needs anything from the assistant: it was replaced by a later attempt, it applied
     and awaits review, or it is finished."""
-    req = store.read().get("request", request_id)
-    return req is None or bool(req.data.get("superseded_by")) or req.data["state"] in ("done", "review")
+    return _is_closed(store.read().get("request", request_id))
 
 
 def _applied_something(store: Store, changeset_id: str) -> bool:
@@ -2554,6 +2667,8 @@ def dismiss(store: Store, request_id: str, read_version: int) -> None:
         cur = tx.get("request", request_id)
         if cur is None:
             raise ValueError("this request doesn't exist")
+        if cur.data["state"] == "running" or being_sent(tx, request_id):
+            raise StoreError(wording(store.plugins.cfg, "request_started"))
         if cur.version != read_version:
             raise StoreError(wording(store.plugins.cfg, "request_changed"))
         if cur.data.get("stage_start") and cur.data.get("approval") == "required":

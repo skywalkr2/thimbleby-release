@@ -31,22 +31,31 @@ from pathlib import Path
 MANIFEST_NAME = "RELEASE-MANIFEST.json"
 SIGNATURE_NAME = MANIFEST_NAME + ".sig"
 FORMAT = 1
+#: What an installer's file name ends with, as `release_tools.py` finds the ones a build made.
+INSTALLERS = (".dmg", ".exe")
 KEY_VARIABLE = "RELEASE_SIGNING_KEY"
 
 
 def build(version: str, folder: Path) -> bytes:
     """The list's bytes for every installer a `SHA256SUMS*.txt` under `folder` names. Each installer must be there, and
-    its SHA-256 is taken again from the file itself: a line that doesn't match its file stops the release."""
+    its SHA-256 is taken again from the file itself: a line that doesn't match its file stops the release, and so does a
+    line that can't be read or an installer no line names, so none goes out that the signed list doesn't hold."""
     found: dict[str, dict[str, object]] = {}
     sums = sorted(folder.rglob("SHA256SUMS*.txt"))
     if not sums:
         raise SystemExit(f"no SHA256SUMS file under {folder}")
-    files = {path.name: path for path in folder.rglob("*") if path.is_file()}
+    files: dict[str, Path] = {}
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        if path.suffix.lower() in INSTALLERS and path.name in files:
+            raise SystemExit(f"{path.name} is there twice")
+        files[path.name] = path
     for listing in sums:
-        for line in listing.read_text(encoding="utf-8").splitlines():
+        for number, line in enumerate(listing.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
             match = re.fullmatch(r"([0-9a-f]{64})  (\S.*)", line.strip())
             if not match:
-                continue
+                raise SystemExit(f"line {number} of {listing.name} in {listing.parent.name} can't be read")
             digest, name = match.groups()
             path = files.get(name)
             if path is None:
@@ -60,6 +69,8 @@ def build(version: str, folder: Path) -> bytes:
             found[name] = {"name": name, "size": path.stat().st_size, "sha256": digest}
     if not found:
         raise SystemExit("the SHA256SUMS files name no installer")
+    if left_out := sorted(n for n, p in files.items() if p.suffix.lower() in INSTALLERS and n not in found):
+        raise SystemExit(f"no SHA256SUMS file names {', '.join(left_out)}")
     body = {"format": FORMAT, "version": version, "files": [found[name] for name in sorted(found)]}
     return (json.dumps(body, indent=2, ensure_ascii=True) + "\n").encode("ascii")
 

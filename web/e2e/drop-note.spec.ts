@@ -122,6 +122,7 @@ test("an approved note stays after Undo, the toast says it can still go out, and
   test.setTimeout(120_000);
   const s = await seeded(page);
   await dropFromRow(page, s.approved.text);
+  await toast(page).hover(); // the message stays while the pointer is on it, however long the approval below takes
   const [note] = await waiting(page);
   const opened = (await (await page.request.get(`api/acts/${note.id}`)).json()) as Act;
   const yes = await page.request.post(`api/acts/${note.id}/approve`, {

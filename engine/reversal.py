@@ -101,6 +101,7 @@ def put_back_in(tx: Any, entries: list[dict[str, Any]], w: WriteContext, started
     links stay; knowledge they made is set aside; the input a request read is kept. Returns the signals they made, for
     the caller to take back."""
     from engine.applier import _conflict, _revert
+    from engine.dispatcher import being_sent
 
     made = {_of(e) for e in entries if e["version"] == 1}
     kept = {r for r in made if r[0] in ("source", *KINDS)}
@@ -111,6 +112,8 @@ def put_back_in(tx: Any, entries: list[dict[str, Any]], w: WriteContext, started
         request = tx.get("request", record_id)
         left_as = [e["after"] for e in asked if e["record_id"] == record_id and e["field"] == "state"][-1:]
         if request is None or request.data.get("changeset") or request.data["state"] not in (*_NOT_STARTED, *left_as):
+            raise StoreError(started)
+        if being_sent(tx, record_id):
             raise StoreError(started)
     if _conflict(tx, others):
         raise StoreError(CHANGED)

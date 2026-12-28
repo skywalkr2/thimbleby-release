@@ -25,6 +25,12 @@ OLD_DEFAULTS = json.loads((Path(__file__).parent / "fixtures" / "language" / "ol
 OWN_ONLY = {"known_terms", "never_shown"}
 #: Lists shipped since the move, which have no old default to compare with.
 ADDED = {
+    "receipt_paid_words",  # paid receipts (S-2868)
+    "receipt_owed_words",
+    "receipt_bill_words",
+    "receipt_next_words",
+    "receipt_earlier_words",
+    "receipt_line_words",
     "title_day_keep_words",
     "title_day_stop_words",
     "title_day_hint_words",

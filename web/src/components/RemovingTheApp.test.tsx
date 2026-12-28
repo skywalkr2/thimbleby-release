@@ -19,6 +19,8 @@ test("on the installed Mac app it names the folder the work stays in, and both b
   await user.click(screen.getByRole("button", { name: "Open the folder" }));
   await user.click(screen.getByRole("button", { name: "Quit and show the app" }));
   await waitFor(() => expect(calls.map((c) => c.route)).toEqual(["GET desktop/removal", "POST desktop/removal/open-folder", "POST desktop/removal/show-app"]));
+  await waitFor(() => expect(screen.queryByText(/Open Finder and look in Applications/)).toBeNull());
+  expect(document.querySelector(".problem-note")).toBeNull(); // both worked, so nothing says they didn't (S-2880)
 });
 
 test("anywhere else (another system, or a program run from source) nothing is drawn", async () => {

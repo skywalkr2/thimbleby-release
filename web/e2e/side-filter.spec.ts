@@ -4,6 +4,7 @@
 // for the job and one for the business, and two meetings of the business calendar that clash; /__e2e/sides says what they are called.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
+import { laidOut } from "./overflow";
 import { expectPageAndMenuInView, shortenUnderMenu } from "./page-shortens";
 import { pickSide, sideFilter } from "./side-pick";
 
@@ -241,6 +242,7 @@ test.describe("The side filter changes what the screens show", () => {
         document.getElementById("root")!.style.minHeight = "9000px";
       });
       await expect.poll(() => own.evaluate(() => document.documentElement.scrollHeight > window.innerHeight)).toBe(true);
+      await laidOut(own);
       expect(short[0], "the scroll bar has a width here").toBeLessThan(1000);
       expect(await widths()).toEqual(short);
     } finally {

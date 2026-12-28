@@ -3,7 +3,7 @@
 // it can name nothing narrower (and that is counted).
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { answeredWrites, ApiError, MAY_STILL_FINISH } from "./api";
+import { answeredWrites, ApiError, asWriter, MAY_STILL_FINISH, writerOut, type Writer } from "./api";
 import { familiesFor, noteOwnRefresh, readInOrder, readsAgain, writeAnswered, writeSent } from "./live";
 
 export interface WriteOptions<T> {
@@ -62,10 +62,10 @@ function mark(client: QueryClient, once: string, by: 1 | -1): void {
   else names.delete(once);
 }
 
-function noteDone(client: QueryClient, once: string, since: number): void {
+function noteDone(client: QueryClient, once: string, writer: Writer): void {
   let names = done.get(client);
   if (!names) done.set(client, (names = new Map()));
-  const sent = answeredWrites.entries.flatMap((e) => (e.seq > since && e.sent ? [e.sent] : []));
+  const sent = answeredWrites.entries.flatMap((e) => (e.writer === writer && e.sent ? [e.sent] : []));
   names.set(once, { at: Date.now(), sent: new Set(sent) });
 }
 
@@ -126,10 +126,12 @@ export function runWrite<T>(client: QueryClient, run: () => Promise<T>, options:
   if (once !== undefined) mark(client, once, 1);
   const go = async (): Promise<T> => {
     const since = answeredWrites.seq;
+    const writer: Writer = {};
+    const answered = writerOut(writer);
     writeSent(client);
     try {
-      const result = await run();
-      if (once !== undefined) noteDone(client, once, since);
+      const result = await asWriter(writer, run);
+      if (once !== undefined) noteDone(client, once, writer);
       options.answered?.(result);
       // A write that names nothing itself reads again what the server said it changed; one that changed no record reads
       // everything, as before. The reads follow the answer: nothing waits for them, so the next step starts at once.
@@ -145,6 +147,7 @@ export function runWrite<T>(client: QueryClient, run: () => Promise<T>, options:
       if (about.length && err instanceof ApiError && err.needs === MAY_STILL_FINISH) void refreshFamilies(client, about, options.kinds).catch(() => undefined);
       throw err;
     } finally {
+      answered();
       if (once !== undefined) mark(client, once, -1);
       // The stream's news of this write, if it came first, is told apart from another writer's now that the write's reads are noted.
       writeAnswered(client);

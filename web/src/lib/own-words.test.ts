@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { FEW_PASTED_WORDS, apart, authorOf, changed, saidIn, typedText, useOwnWords, type Marked } from "./own-words";
+import { FEW_PASTED_WORDS, apart, authorOf, changed, saidIn, typedText, useOwnWords, wordsLeft, type Marked } from "./own-words";
 
 const empty: Marked = { text: "", marks: "" };
 const type = (box: Marked, next: string) => changed(box, next, "insertText");
@@ -162,4 +162,45 @@ describe("the person's own words given back to them (S-2434)", () => {
     const b = box(["Call Sam about the boat. Not now.", "insertText"], ["Call Sam about . Not now.", "deleteByCut"], ["the boat Sam about . Not now.", "insertFromPaste"]);
     expect(authorOf(b.now())).toBe("mine");
   });
+});
+
+test("what a box holds beyond what went is the words put in since, whole words and with their marks (S-2886)", () => {
+  const sent = type(empty, "Call the printer");
+  const left = (now: Marked) => wordsLeft(now, sent);
+  expect(left(sent)).toEqual({ box: empty, whole: false });
+  expect(left(type(sent, "Call the printer \n"))).toEqual({ box: empty, whole: false });
+  expect(left(type(sent, "Call the printer."))).toEqual({ box: empty, whole: false });
+  expect(left(type(sent, "Call the printer today")).box).toEqual(typedText("today"));
+  expect(left(type(sent, "Call the printers")).box.text).toBe("printers"); // a word that was still being typed is whole
+  expect(left(type(sent, "Pay Dana. Call the printer")).box.text).toBe("Pay Dana.");
+  expect(authorOf(left(paste(sent, "Call the printer\nDear all, the hall is closed.")).box)).toBe("others");
+  const reworded = type(sent, "Call the binder");
+  expect(left(reworded)).toEqual({ box: reworded, whole: true });
+  expect(wordsLeft(sent, empty).box).toEqual(sent);
+});
+
+test("a mark or a space that changes what went keeps the whole box, however small it is (A17)", () => {
+  for (const [went, now] of [
+    ["Total 1500", "Total 15.00"],
+    ["Total 1500", "Total 15 00"],
+    ["Total 1500", "Total 1,500"],
+    ["Total 150", "Total 1500"],
+    ["Total 500", "Total 1500"],
+    ["Total 500", "Total -500"],
+    ["Save 50", "Save 50%"],
+    ["Pay 50", "Pay $50"],
+    ["Pay Dana", "Pay Dana?"],
+    ["Meet nowhere", "Meet now here"],
+    ["Total 1500.", "Total 15.00."],
+  ]) {
+    const box = type(typedText(went), now);
+    expect(wordsLeft(box, typedText(went)), now).toEqual({ box, whole: true });
+  }
+  for (const [went, now] of [
+    ["Total 1500", "Total 1500."],
+    ["Pay Dana", "Pay  Dana\n"],
+    ["Pay Dana", "Pay Dana. "],
+  ]) expect(wordsLeft(type(typedText(went), now), typedText(went)), now).toEqual({ box: empty, whole: false });
+  // Words added beside a number are only added.
+  expect(wordsLeft(typedText("Total 1500 by Friday"), typedText("Total 1500")).box.text).toBe("by Friday");
 });

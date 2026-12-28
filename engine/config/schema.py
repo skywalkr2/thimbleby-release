@@ -3587,6 +3587,33 @@ class LanguageFile(FileModel):
         "Words that make the date in a sentence doubtful ('not', 'may', 'if', 'proposed'), so the sentence is not "
         "offered as a dated fact. Matched as whole words, ignoring case."
     )
+    receipt_paid_words: list[str] | None = word_list(
+        "Words with which a message says it is a receipt, or that something was paid ('your receipt from', 'payment "
+        "received'). What a bill in such a message gives as its due day is no deadline, and nothing is asked about it. "
+        "Matched as whole words, ignoring case."
+    )
+    receipt_owed_words: list[str] | None = word_list(
+        "Words with which a message says that something is still owed ('balance due', 'overdue'). A message with one "
+        "is a bill to pay, whatever it says was paid. Matched as whole words, ignoring case."
+    )
+    receipt_bill_words: list[str] | None = word_list(
+        "Words that make a line with a day the line of a bill ('invoice', 'payment', 'due date'). In a message that "
+        "says it is paid, the day of such a line is left alone when it is the paid bill's. Matched as whole words, "
+        "ignoring case."
+    )
+    receipt_next_words: list[str] | None = word_list(
+        "Words that make a bill's line about a later payment ('next', 'upcoming'), whose day is kept from a message "
+        "that says the one before is paid. Matched as whole words, ignoring case."
+    )
+    receipt_earlier_words: list[str] | None = word_list(
+        "Words that make a sentence about an earlier payment ('last', 'previous'), which says nothing about the bill "
+        "it comes with. Matched as whole words, ignoring case."
+    )
+    receipt_line_words: list[str] | None = word_list(
+        "Plain words that may stand in the line of a bill ('your', 'is', 'on'). In a message that says it is paid, a "
+        "line with a word that is neither one of these nor in what it says of the payment is about something else, "
+        "and keeps its day. Matched as whole words, ignoring case."
+    )
     closed_words: list[str] | None = word_list(
         'The words that only say something is closed ("close", "closed", "mark it closed"). Closed with '
         'neither delivery words nor called-off words is neither done nor called off: you are asked "Done by the owner, '
@@ -4662,6 +4689,7 @@ STAGE_WORDING = {
     "check_unavailable_rule": "Every stage after the first needs an entry check when rules move items.",
     "not_waiting": "this stage task is not waiting for approval",
     "request_changed": "the request changed since it was read",
+    "request_started": "The assistant has started on it, so it can't be removed.",
     "stage_left": "the record is no longer in the stage that requested this task",
     "stage_left_before_go": "Not started: it left this stage before you started it.",
     "retry_blocked": "stage tasks need an explicit go before they can run",
