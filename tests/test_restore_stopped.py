@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from engine import cli, restore_in_app
+from engine import cli, folders, restore_in_app
 from engine.backup import RestoreError
 from engine.restore_in_app import (
     KEPT,
@@ -58,7 +58,7 @@ def renames(ws, tmp_path) -> int:
     shutil.copytree(ws.root, beside)
     calls = []
     assert swap_pending(beside, move=lambda a, b: calls.append(a) or a.rename(b)) == RESTORED
-    shutil.rmtree(beside)
+    folders.remove(beside)
     return len(calls)
 
 
@@ -94,7 +94,7 @@ def test_a_computer_that_stops_before_or_after_any_step_finishes_the_restore_at_
                 swap_pending(each, move=move)
             assert swap_pending(each) == RESTORED, (at, after)
             whole_after(Workspace(each), before, before_counts, at_copy)
-            shutil.rmtree(each)
+            folders.remove(each)
 
 
 @pytest.mark.parametrize("stop_in", ["_keep_this_computers", "_write_done", "_note", "remove_folder"])
@@ -333,7 +333,7 @@ def test_a_restore_whose_staged_files_went_missing_puts_everything_back(made):
     stage(ws, copy)
     with pytest.raises(PowerCut):
         swap_pending(ws.root, move=cut(3, True)[0])
-    shutil.rmtree(ws.private_dir / PENDING)
+    folders.remove(ws.private_dir / PENDING)
     assert swap_pending(ws.root) == NOT_RESTORED
     assert counts(ws.db_path) == before and (ws.root / "texts" / "later.md").is_file()
 

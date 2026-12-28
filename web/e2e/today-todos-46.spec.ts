@@ -10,6 +10,7 @@ import { expect, type Page } from "@playwright/test";
 import { serverNow, test } from "./test";
 import { handOneIn, pickPersonalIfSides } from "./journey-helpers";
 import { screenReady } from "./open-screen";
+import { laidOut } from "./overflow";
 
 const LOADED = { timeout: 20_000 };
 const GREETING = /^Good (morning|afternoon|evening)/;
@@ -334,6 +335,7 @@ for (const [name, open] of [
   for (const width of [1440, 1024, 390]) {
     test(`${name} does not scroll sideways at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
+      await laidOut(page);
       await open(page);
       const over = await page.evaluate(() => ({ page: document.documentElement.scrollWidth - window.innerWidth, body: document.body.scrollWidth - window.innerWidth }));
       expect(over.page).toBeLessThanOrEqual(0);

@@ -217,6 +217,7 @@ def test_the_releases_checks_run_on_the_python_the_installers_embed():
     assert python["with"]["python-version"] == "${{ env.PYTHON_VERSION }}"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs lines of the release step, which runs on Linux, in bash")
 def test_the_install_page_names_the_installers_that_are_built_and_their_checksum_files(tmp_path):
     """S-2885: the number, a row for each and the checksum files' names keep in step with the systems built."""
     page = (REPO / "docs" / "install.md").read_text(encoding="utf-8")

@@ -11,6 +11,7 @@ import { openAccountsFold } from "./accounts-fold";
 import { choicesOf, choose } from "./choose";
 import { collectProblems, fakeAddress, pressStart, showSteps, type Info, toToday } from "./journey-helpers";
 import { pickSide, sideFilter } from "./side-pick";
+import { laidOut } from "./overflow";
 
 const FAKE = `http://127.0.0.1:${process.env.JOURNEY_ACCOUNTS_FAKE_PORT ?? 8769}`;
 void fakeAddress;
@@ -528,6 +529,7 @@ test.describe.serial("several accounts", () => {
     expect(box.height, "the mail step's result is a short list, not a 1900px wall").toBeLessThan(1100);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
     await page.setViewportSize({ width: 390, height: 844 });
+    await laidOut(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   });
 

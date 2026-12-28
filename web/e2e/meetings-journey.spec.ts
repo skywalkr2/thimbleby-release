@@ -9,6 +9,7 @@ import { test } from "./test";
 import { openScreen } from "./open-screen";
 import { checkAccessibility, collectProblems } from "./journey-helpers";
 import { pasteIn } from "./paste-in";
+import { laidOut } from "./overflow";
 
 interface Seeded {
   enabled: boolean;
@@ -74,6 +75,7 @@ test.describe("meetings and people", () => {
       await expect(hint).toBeVisible();
       for (const width of [390, 1440]) {
         await page.setViewportSize({ width, height: 900 });
+        await laidOut(page);
         // In sight with nothing over it, so the picture shows what it is named for.
         await hint.click({ trial: true });
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);

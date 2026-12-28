@@ -11,12 +11,20 @@ import pytest
 
 DEPLOY = Path(__file__).parents[1] / "deploy"
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
-#: Both scripts, for what each must do alike; the second runs wherever PowerShell is installed.
+#: The stand-in commands are shell scripts, which Windows doesn't take for commands: there no `uv` would be found.
+WINDOWS = os.name == "nt"
+#: Both scripts, for what each must do alike; the second runs wherever PowerShell is installed and the stand-ins work.
 BOTH = pytest.mark.parametrize(
     "script",
     [
         "install.sh",
-        pytest.param("install.ps1", marks=pytest.mark.skipif(POWERSHELL is None, reason="PowerShell isn't here")),
+        pytest.param(
+            "install.ps1",
+            marks=[
+                pytest.mark.skipif(POWERSHELL is None, reason="PowerShell isn't here"),
+                pytest.mark.skipif(WINDOWS, reason="the stand-in commands are shell scripts"),
+            ],
+        ),
     ],
 )
 
@@ -240,7 +248,7 @@ def test_another_package_by_the_same_name_that_fails_leaves_the_kept_one_whole(b
 
 @BOTH
 def test_a_package_that_cannot_be_kept_stops_it_before_anything_is_installed(box, script):
-    if script == "install.sh" and os.geteuid() == 0:
+    if WINDOWS or (script == "install.sh" and os.geteuid() == 0):
         pytest.skip("needs a folder this account may not write to")
     run, downloads, store = box
     had(store)

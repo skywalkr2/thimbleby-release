@@ -4,6 +4,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
+import { laidOut } from "./overflow";
 
 const LOADED = { timeout: 20_000 };
 
@@ -46,6 +47,7 @@ test("a run in hand shows in the header as a moving ring and words, and the head
   // The row stays one row and the page never scrolls sideways, whatever the width.
   for (const width of [1440, 1100, 900, 390]) {
     await page.setViewportSize({ width, height: 800 });
+    await laidOut(page);
     await drawn(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `at ${width}px`).toBeLessThanOrEqual(0);
     // Where the header has the line (it is left to the status chip on a narrow window), it stays one row.

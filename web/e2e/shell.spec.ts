@@ -8,6 +8,7 @@ import { choicesOf, choose } from "./choose";
 import { pressStart, showSteps, FIRST_SCREEN } from "./journey-helpers";
 import { openScreen, screenReady } from "./open-screen";
 import { pressRefresh } from "./check-now";
+import { laidOut } from "./overflow";
 
 /** The assistant's configured name, as the app reports it. */
 async function assistantName(page: Page): Promise<string> {
@@ -1104,6 +1105,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
       if (scheme === "light") await shoot(page, "grid-1440");
       await expectNoViolations(page);
       await page.setViewportSize({ width: 390, height: 844 });
+      await laidOut(page);
       await page.waitForFunction(() => document.documentElement.hasAttribute("data-narrow"));
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       await expectNoViolations(page);
@@ -1150,6 +1152,7 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
     await shoot(page, "followups-table-1440");
     await expectNoViolations(page);
     await page.setViewportSize({ width: 390, height: 844 });
+    await laidOut(page);
     await page.waitForFunction(() => document.documentElement.hasAttribute("data-narrow"));
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });

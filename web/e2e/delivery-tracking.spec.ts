@@ -4,6 +4,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
+import { laidOut } from "./overflow";
 
 interface Seeded {
   enabled: boolean;
@@ -28,6 +29,7 @@ test("a number pasted with spaces around it is saved on the delivery's page, wit
   await expect(field).toBeFocused();
   for (const width of [320, 768, 1280]) {
     await page.setViewportSize({ width, height: 900 });
+    await laidOut(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await field.fill("   1Z999AA10123456784   ");

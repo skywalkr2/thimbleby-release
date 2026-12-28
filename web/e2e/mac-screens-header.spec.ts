@@ -3,6 +3,7 @@ import { expect, type Page } from "@playwright/test";
 import { openScreen } from "./open-screen";
 import { test } from "./test";
 import { panelFaults, showBars } from "./walk-faults";
+import { laidOut } from "./overflow";
 
 const BAR = 16;
 
@@ -100,6 +101,7 @@ for (const scheme of ["light", "dark"] as const)
     await openScreen(page, "records/projects");
     for (const width of [768, 1000, 1280, 1500]) {
       await page.setViewportSize({ width, height: 1800 });
+      await laidOut(page);
       await settled(page);
       const [client, high, body] = await page.evaluate(() => [document.documentElement.clientWidth, document.querySelector("header")!.getBoundingClientRect().height, document.querySelector("main")!.getBoundingClientRect().right] as const);
       expect(client, `${width}px: a page with no scroll bar`).toBe(width);

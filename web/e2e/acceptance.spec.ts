@@ -7,6 +7,7 @@ import { openScreen, screenReady } from "./open-screen";
 import { choicesOf, choose } from "./choose";
 import { pasteIn } from "./paste-in";
 import { openAddPerson, expectQueueShows, openFold, pressStart, settingsSections, showSteps, widerThanWindow, FIRST_SCREEN, toToday } from "./journey-helpers";
+import { laidOut } from "./overflow";
 
 interface Case {
   id: string;
@@ -1181,6 +1182,7 @@ test.describe.serial("acceptance scenario", () => {
 
   test("a phone-sized screen has one column and no sideways scrolling", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
+    await laidOut(page);
     await signIn(page);
     expect(await page.evaluate(() => document.documentElement.hasAttribute("data-narrow"))).toBe(true);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

@@ -3,6 +3,7 @@
 import { expect } from "@playwright/test";
 import { test } from "./test";
 import { screenReady } from "./open-screen";
+import { laidOut } from "./overflow";
 
 // The line each screen's first content must start above, in the layout server (measured with a margin; before the change they were 413, 157 and 242).
 const SCREENS = [
@@ -45,6 +46,7 @@ test("the count line stands on the title's row when there is room", async ({ pag
 
 test("no screen is wider than the window at 390", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await laidOut(page);
   for (const s of SCREENS) {
     await open(page, s.hash);
     const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);

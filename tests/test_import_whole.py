@@ -205,7 +205,7 @@ def test_an_earlier_version_missing_from_its_own_list_loads_nothing(two_versions
         import_data(other, data)
     assert is_empty(other)
     listed.write_text(whole, encoding="utf-8")
-    (data / "texts" / f"{digest}.txt").write_text(TEXT, encoding="utf-8")
+    (data / "texts" / f"{digest}.txt").write_bytes(TEXT.encode())  # as exported: no Windows line ends
     assert import_data(other, data) > 0
 
 
