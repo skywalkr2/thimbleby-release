@@ -8,9 +8,11 @@ import pytest
 
 from engine import sync_lock
 from engine.config import load_config
+from engine.storage import Store
 from tests.conftest import lock_with_a_key
 from tests.test_handover import change, projects, set_folder, two  # noqa: F401  (two is a fixture)
 from tests.test_handover import write as write_computer
+from tests.test_pipeline import NOW
 from tests.test_sync import apply, env, series_and_book, workspace, write  # noqa: F401  (env is a fixture)
 
 MAIL = "The harbor master moved the Quillfeather rota to Thursday evening."
@@ -377,3 +379,84 @@ def test_an_edit_to_a_field_holding_locked_words_is_refused_in_plain_words(two):
     finally:
         store.close()
     assert "news" in outside.pending(cfg_a)[rel]["problem"] and "locked" in outside.pending(cfg_a)[rel]["problem"]
+
+
+@pytest.mark.parametrize("way", ["the other computer's own loading", "the import command"])
+def test_a_sync_that_arrives_while_the_folder_is_read_never_mixes_two_versions(two, monkeypatch, way):  # noqa: F811
+    """What is loaded is what was checked, all of it from one version of the folder; the next one comes after it."""
+    from engine import sync
+    from engine.handover import load_from_folder, open_workspace, release
+    from engine.intake import hand_in, source_text
+
+    a, cfg_a, b, cfg_b, folder = two
+    open_workspace(a, cfg_a)
+    store = Store(a.db_path, cfg=cfg_a)
+    first = hand_in(a, store, pasted="First made-up words", now=NOW).source
+    sync.write_folder(store, a, cfg_a)
+    second = hand_in(a, store, pasted="Second made-up words", now=NOW).source
+    real, arrived = sync.sync_lock.open_all, []
+
+    def arrives(sealer, prefix, found, target):
+        if not arrived:
+            arrived.append(sync.write_folder(store, a, cfg_a))
+        return real(sealer, prefix, found, target)
+
+    def load():
+        if way == "the import command":
+            b.db_path.unlink(missing_ok=True)
+            there = Store(b.db_path, cfg=cfg_a)  # with the add-ons the folder's records need
+            sync.load_folder(there, folder, cfg_b)
+            there.close()
+        else:
+            load_from_folder(b, cfg_b)
+        there = Store(b.db_path, cfg=cfg_b)
+        try:
+            return {
+                s: source_text(b, there, s) if there.read().get("source", s) is not None else None
+                for s in (first, second)
+            }
+        finally:
+            there.close()
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr("engine.sync.sync_lock.open_all", arrives)
+            assert load() == {first: "First made-up words", second: None}
+        assert arrived and load() == {first: "First made-up words", second: "Second made-up words"}
+    finally:
+        store.close()
+        release(a, cfg_a)
+
+
+@pytest.mark.parametrize("list_is", ["not there", "without records"])
+def test_a_folder_whose_list_names_no_records_never_replaces_what_is_here(two, list_is):  # noqa: F811
+    from engine.handover import Refused, load_from_folder, open_workspace
+
+    a, cfg_a, _, _, folder = two
+    change(a, cfg_a, "Harbor Survey")
+    open_workspace(a, cfg_a)
+    write_computer(a, cfg_a)
+    listed = folder / ".cockpit" / "manifest.json"
+    names = json.loads(listed.read_text(encoding="utf-8"))
+    listed.unlink()
+    if list_is == "without records":
+        listed.write_text(json.dumps({r: d for r, d in names.items() if "/export/" not in r}), encoding="utf-8")
+    with pytest.raises(Refused, match="still bringing in changes"):
+        load_from_folder(a, cfg_a)
+    assert "Harbor Survey" in projects(a, cfg_a)
+
+
+def test_an_add_ons_data_files_arrive_from_a_locked_folder(two):  # noqa: F811
+    from engine.handover import open_workspace, release
+
+    a, cfg_a, b, cfg_b, folder = two
+    path = a.root / "plugin-data" / "made-up" / "words.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("one: two\n", encoding="utf-8")
+    change(a, cfg_a, "Harbor Survey")
+    open_workspace(a, cfg_a)
+    write_computer(a, cfg_a)
+    release(a, cfg_a)
+    assert b"one: two" not in (folder / ".cockpit" / "plugin-data" / "made-up" / "words.yaml").read_bytes()
+    assert open_workspace(b, cfg_b).action == "loaded"
+    assert (b.root / "plugin-data" / "made-up" / "words.yaml").read_text(encoding="utf-8") == "one: two\n"

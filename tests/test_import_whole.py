@@ -173,9 +173,13 @@ def test_a_synced_folder_never_replaces_a_source_that_is_whole(two_versions, tmp
     assert sorted(p.name for p in here.iterdir()) == sorted(f"{sha(b)}.txt" for b in (whole, mended))
 
 
-def test_a_full_disk_while_the_files_go_in_loads_nothing_and_leaves_no_part_of_one(two_versions, tmp_path, monkeypatch):
+@pytest.mark.parametrize("when", ["as the folder is read", "as they are put in place"])
+def test_a_full_disk_while_the_files_go_in_loads_nothing_and_leaves_no_part_of_one(
+    two_versions, tmp_path, monkeypatch, when
+):
     """The copy of a file stops half way: no record, no piece of a file, and the same folder loads later (A20)."""
     data, _, other = two_versions
+    copy = shutil.copyfile
     machine, body = tmp_path / "folder" / ".cockpit", b"As it was handed in.\n"
     shutil.copytree(data, machine / "export")
     (machine / "sources").mkdir()
@@ -183,13 +187,15 @@ def test_a_full_disk_while_the_files_go_in_loads_nothing_and_leaves_no_part_of_o
     write_list(tmp_path / "folder")
 
     def full(source, target):
+        if (when == "as they are put in place") != target.name.endswith(".loading"):
+            return copy(source, target)
         target.write_bytes(b"As it")
         raise OSError(28, "No space left on device")
 
     with monkeypatch.context() as patch, pytest.raises(OSError, match="No space left"):
         patch.setattr("engine.sync.shutil.copyfile", full)
         load_folder(other, tmp_path / "folder")
-    assert is_empty(other) and not list((other.path.parent / "sources").iterdir())
+    assert is_empty(other) and not list((other.path.parent / "sources").glob("*"))
     assert load_folder(other, tmp_path / "folder") > 0
     assert [p.read_bytes() for p in (other.path.parent / "sources").iterdir()] == [body]
 
@@ -288,7 +294,8 @@ def test_the_import_command_says_in_one_line_that_a_folder_is_still_arriving(wit
 
 
 @pytest.mark.parametrize("which", ["attachment", "source"])
-def test_a_file_that_goes_away_after_the_check_loads_nothing(with_files, monkeypatch, which):
+def test_a_file_that_goes_away_after_the_check_is_loaded_as_it_was_checked(with_files, monkeypatch, which):
+    """What the folder does next is the next load's: this one reads its own checked copies only (S-2928)."""
     folder, parts, other, loaded = with_files
     opened, away = sync.sync_lock.open_all, folder.parent / "away"
 
@@ -297,11 +304,25 @@ def test_a_file_that_goes_away_after_the_check_loads_nothing(with_files, monkeyp
             parts[which].rename(away)
         return opened(sealer, prefix, found, target)
 
-    with monkeypatch.context() as patch, pytest.raises(OSError):
-        patch.setattr("engine.sync.sync_lock.open_all", gone)
+    monkeypatch.setattr("engine.sync.sync_lock.open_all", gone)
+    assert load_folder(other, folder) > 0 and loaded()
+    assert away.exists()
+
+
+def test_a_list_that_names_no_records_or_leaves_a_file_out_never_loads_it(with_files):
+    """Only what the list names is loaded, and a list with files but no records isn't a workspace (S-2928)."""
+    folder, parts, other, loaded = with_files
+    listed = folder / sync.MANIFEST
+    whole = listed.read_text(encoding="utf-8")
+    no_records = {rel: digest for rel, digest in json.loads(whole).items() if "/export/" not in rel}
+    listed.write_text(json.dumps(no_records), encoding="utf-8")
+    with pytest.raises(ValueError, match="names no records"):
         load_folder(other, folder)
     assert is_empty(other)
-    away.rename(parts[which])
+    listed.write_text(whole, encoding="utf-8")
+    export = folder / sync.MACHINE / "export"
+    stray = next(p for kind in sorted(other.plugins.records) if not (p := export / f"{kind}.json").exists())
+    stray.write_text("[not a list yet", encoding="utf-8")
     assert load_folder(other, folder) > 0 and loaded()
 
 

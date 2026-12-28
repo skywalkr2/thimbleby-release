@@ -827,10 +827,25 @@ def write_folder(
 ARRIVING = "It may still be arriving from the other computer. Nothing was loaded; try again in a minute."
 
 
-def _whole_folder(folder: Path, listed: dict[str, str]) -> dict[str, dict[str, Path]]:
-    """The files of the machine copy a load reads, by part and name: those the folder's own list names, once every one
-    of them is there and is what the list says. The list is written last, so a folder without one hasn't come whole.
-    Raises ValueError when something is missing: the folder is still bringing in changes, or was damaged."""
+def copy_listed(path: Path, target: Path, digest: str) -> bool:
+    """Copy a file the folder's list names, and say whether the copy itself is what the list says. A load reads only the
+    copies: the folder may take in the next version at any moment, and a file checked there can be another when it is
+    opened."""
+    if not path.is_file():
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copyfile(path, target)
+    except FileNotFoundError:
+        return False
+    return _hash_file(target) == digest
+
+
+def _whole_folder(folder: Path, listed: dict[str, str], kept: Path) -> dict[str, dict[str, Path]]:
+    """Copies, under `kept`, of the files of the machine copy a load reads, by part and name: those the folder's own
+    list names, once every one of them came and is what the list says. The list is written last, so a folder without one
+    hasn't come whole. Raises ValueError when something is missing: the folder is still bringing in changes, or was
+    damaged."""
     parts: dict[str, dict[str, Path]] = {"export": {}, "files": {}, "sources": {}}
     if not listed:
         raise ValueError(f"The synced folder's list of its files ({MANIFEST}) is missing or can't be read. {ARRIVING}")
@@ -838,12 +853,14 @@ def _whole_folder(folder: Path, listed: dict[str, str]) -> dict[str, dict[str, P
         part = next((p for p in parts if rel.startswith(f"{MACHINE}/{p}/")), None)
         if part is None:
             continue
-        path = sync_lock.confined(folder, rel)
-        if not path.is_file():
-            raise ValueError(f"{rel} is missing from the synced folder. {ARRIVING}")
-        if _hash_file(path) != digest:
-            raise ValueError(f"{rel} in the synced folder isn't whole. {ARRIVING}")
-        parts[part][rel.removeprefix(f"{MACHINE}/{part}/")] = path
+        path, name = sync_lock.confined(folder, rel), rel.removeprefix(f"{MACHINE}/{part}/")
+        target = sync_lock.confined(kept / part, name)
+        if not copy_listed(path, target, digest):
+            why = "in the synced folder isn't whole" if path.is_file() else "is missing from the synced folder"
+            raise ValueError(f"{rel} {why}. {ARRIVING}")
+        parts[part][name] = target
+    if not parts["export"]:
+        raise ValueError(f"The synced folder's list of its files ({MANIFEST}) names no records. {ARRIVING}")
     return parts
 
 
@@ -862,17 +879,18 @@ def load_folder(store: Any, folder: Path, cfg: Any = None) -> int:
         if cfg is None:
             raise ValueError(sync_lock.NO_KEY)
         sealer = sync_lock.sealer_for(folder, cfg)
+    refuse_unless_empty(store)
     listed = read_manifest(folder)
-    whole = _whole_folder(folder, listed)
     private = private_dir(store.path.parent)
     private.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="thimbleby-folder-", dir=private) as tmp:
+        kept = Path(tmp) / "kept"
+        whole = _whole_folder(folder, listed, kept)
         parts = {
             part: sync_lock.open_all(sealer, f"{MACHINE}/{part}/", found, Path(tmp) / part)
             for part, found in whole.items()
         }
-        data = Path(tmp) / "export" if sealer is not None else export
-        refuse_unless_empty(store)
+        data = Path(tmp) / "export" if sealer is not None else kept / "export"
         # A locked file proved itself when it opened; a plain one is what the folder's list says.
         digests = {
             name: _hash_file(path) if sealer is not None else listed[f"{MACHINE}/sources/{name}"]

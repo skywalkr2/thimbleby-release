@@ -1405,7 +1405,7 @@ test.describe.serial("acceptance scenario", () => {
       current_label: string | null;
       next: { id: string; label: string } | null;
       stages: Array<{ id: string; label: string }>;
-    }> = await (await page.request.get("api/stages/records")).json();
+    }> = await (await page.request.get("api/stages/records", { maxRetries: 2 })).json();
     const item = before.find((v) => v.ready && v.next && !v.current_label)!;
     // Today only suggests moving on for an item already in a stage: the one after the first.
     const following = item.stages[item.stages.findIndex((s) => s.id === item.next!.id) + 1];
@@ -1451,7 +1451,7 @@ test.describe.serial("acceptance scenario", () => {
         (r) => r.approval === "required" && r.state === "needs_you",
       );
     for (let pass = 0; pass < 6 && (await waitingTasks()).length === 0; pass++) {
-      const views: Array<Record<string, any>> = await (await page.request.get("api/stages/records")).json();
+      const views: Array<Record<string, any>> = await (await page.request.get("api/stages/records", { maxRetries: 2 })).json();
       for (const v of views.filter((x) => x.ready && x.next)) {
         await page.request.post("api/stages/move", { data: { record: v.record, to: v.next.id, read_version: v.version } });
         if ((await waitingTasks()).length) break;
@@ -1459,7 +1459,7 @@ test.describe.serial("acceptance scenario", () => {
     }
     const task = (await waitingTasks())[0];
     const item = (
-      (await (await page.request.get("api/stages/records")).json()) as Array<{ record: { kind: string; id: string }; title: string }>
+      (await (await page.request.get("api/stages/records", { maxRetries: 2 })).json()) as Array<{ record: { kind: string; id: string }; title: string }>
     ).find((v) => v.record.kind === task.stage_start.kind && v.record.id === task.stage_start.record)!;
     await page.reload();
     await expect(page.getByRole("heading", { level: 2, name: "Needs you", exact: true })).toBeVisible();

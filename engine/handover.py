@@ -172,11 +172,14 @@ def _manifest(folder: Path) -> dict[str, str]:
         return {}
 
 
-def _verified(folder: Path, prefix: str) -> dict[str, Path]:
-    """{path under prefix: file} for every manifest-listed file there, each matching its recorded hash. Raises Refused
-    when one doesn't: the folder is still bringing in changes."""
-    files = {}
-    for rel, digest in _manifest(folder).items():
+STILL_COMING = "The synced folder is still bringing in changes from the other computer. Try again in a minute."
+
+
+def _listed(folder: Path, manifest: dict[str, str], prefix: str) -> dict[str, str]:
+    """{path under prefix: hash} for every file there the folder's list names. Raises Refused for a name that would lead
+    outside its place."""
+    names = {}
+    for rel, digest in manifest.items():
         if not rel.startswith(prefix):
             continue
         try:
@@ -188,13 +191,30 @@ def _verified(folder: Path, prefix: str) -> dict[str, Path]:
                 sync_lock.check_file_name(name)
         except sync_lock.UnsafeName as err:
             raise Refused(f"{err}. Nothing was loaded.") from None
-        path = folder / rel
-        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise Refused(
-                "The synced folder is still bringing in changes from the other computer. Try again in a minute."
-            )
-        files[rel[len(prefix) :]] = path
+        names[name] = digest
+    return names
+
+
+def _verified(folder: Path, prefix: str) -> dict[str, Path]:
+    """{path under prefix: file} for every manifest-listed file there, each matching its recorded hash. Raises Refused
+    when one doesn't: the folder is still bringing in changes."""
+    listed = _listed(folder, _manifest(folder), prefix)
+    files = {name: folder / f"{prefix}{name}" for name in listed}
+    for name, path in files.items():
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != listed[name]:
+            raise Refused(STILL_COMING)
     return files
+
+
+def _copies(folder: Path, prefix: str, listed: dict[str, str], target: Path) -> dict[str, Path]:
+    """{path under prefix: a copy of the file under `target`}, each copy matching its recorded hash. Raises Refused when
+    one doesn't: the folder is still bringing in changes."""
+    from engine.sync import copy_listed
+
+    for name, digest in listed.items():
+        if not copy_listed(folder / f"{prefix}{name}", target / name, digest):
+            raise Refused(STILL_COMING)
+    return {name: target / name for name in listed}
 
 
 def _folder_ledger(folder: Path, cfg: Any) -> list[str] | None:
@@ -412,7 +432,8 @@ def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
     opened = Opened(verdict if verdict != "folder_newer" else "loaded", conflict_copies=copies)
     if verdict == "folder_newer":
         opened.backup = load_from_folder(ws, cfg)
-    take(ws, cfg, ledger=len(theirs) if verdict != "newer_here" else len(mine), now=now)
+        mine = _local_ledger(ws)  # what came, which may be more than was compared
+    take(ws, cfg, ledger=len(mine), now=now)
     return opened
 
 
@@ -444,38 +465,38 @@ def load_from_folder(ws: Any, cfg: Any) -> str | None:
     from engine.storage.export import import_data
 
     folder = _folder(cfg)
-    export = _verified(folder, f"{MACHINE}/export/")
-    config = _verified(folder, f"{MACHINE}/config/")
-    plugin_data = _verified(folder, f"{MACHINE}/plugin-data/")
-    blobs = _verified(folder, f"{MACHINE}/files/")
-    texts = _verified(folder, f"{MACHINE}/sources/")
+    manifest = _manifest(folder)  # one version of the folder: what is loaded is what this list names
+    listed = {
+        part: _listed(folder, manifest, f"{MACHINE}/{part}/")
+        for part in ("export", "config", "plugin-data", "files", "sources")
+    }
+    if not listed["export"]:  # no list, or one without records: nothing here is replaced by nothing
+        raise Refused(STILL_COMING)
     try:
         sealer = sync_lock.sealer_for(folder, cfg)
     except sync_lock.LockError as err:
         raise Refused(f"{err}. Nothing was loaded.") from None
     try:  # every name is checked before anything is written
-        plugin_targets = {rel: sync_lock.confined(ws.root / "plugin-data", rel) for rel in plugin_data}
-        for rel in config:
+        plugin_targets = {rel: sync_lock.confined(ws.root / "plugin-data", rel) for rel in listed["plugin-data"]}
+        for rel in listed["config"]:
             sync_lock.confined(ws.config_dir, rel)
     except sync_lock.UnsafeName as err:
         raise Refused(f"{err}. Nothing was loaded.") from None
-    # Replacing this computer's copy is hard to take back, so a backup comes first; without one nothing is replaced.
     from engine import backup
 
-    backup.backup_before(ws, backup.live(ws, cfg))
     ws.private_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="thimbleby-load-", dir=ws.private_dir) as tmp:
+        kept = {
+            part: _copies(folder, f"{MACHINE}/{part}/", names, Path(tmp) / "kept" / part)
+            for part, names in listed.items()
+        }
+        # Replacing this computer's copy is hard to take back, so a backup comes first; without one nothing is replaced.
+        backup.backup_before(ws, backup.live(ws, cfg))
         # A locked folder's files are opened first, here and nowhere else; one that doesn't open stops the load.
         try:
             opened = {
                 part: sync_lock.open_all(sealer, f"{MACHINE}/{part}/", files, Path(tmp) / f"opened-{part}")
-                for part, files in (
-                    ("export", export),
-                    ("config", config),
-                    ("plugin-data", plugin_data),
-                    ("files", blobs),
-                    ("sources", texts),
-                )
+                for part, files in kept.items()
             }
         except (sync_lock.LockError, sync_lock.UnsafeName) as err:
             raise Refused(f"{err}.") from None
@@ -513,10 +534,10 @@ def load_from_folder(ws: Any, cfg: Any) -> str | None:
                 target = sync_lock.confined(ws.config_dir, rel)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(config_dir / rel, target)
-    for rel, path in plugin_data.items():
-        target = plugin_targets[rel]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target)
+        for rel, path in plugin_data.items():
+            target = plugin_targets[rel]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
     for old in (Path(f"{ws.db_path}-wal"), Path(f"{ws.db_path}-shm")):
         old.unlink(missing_ok=True)
     held_before = _file_hashes(ws.db_path)
@@ -542,7 +563,7 @@ def keep(ws: Any, cfg: Any, which: str, *, now: datetime | None = None) -> str:
     folder = _folder(cfg)
     if which == "folder":
         backup = load_from_folder(ws, cfg)
-        take(ws, cfg, ledger=len(_folder_ledger(folder, cfg) or []), released=True, now=now)
+        take(ws, cfg, ledger=len(_local_ledger(ws)), released=True, now=now)
         return backup or ""
     if which != "here":
         raise ValueError('keep "here" or "folder"')

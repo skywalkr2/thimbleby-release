@@ -245,11 +245,14 @@ test.describe("The phone shell at 390", () => {
     // The title stacks above the actions: no button sits beside the title text.
     const title = (await row.locator("[data-row-title]").first().boundingBox())!;
     expect(title.x + title.width).toBeLessThanOrEqual(menu.x + 1);
-    for (const target of await page.locator("main [data-row] button:visible, nav[aria-label='Views'] button:visible, nav[aria-label='Views'] a:visible").all()) {
-      const b = await target.boundingBox();
-      if (!b) continue;
-      expect(b.height, await target.innerText().catch(() => "")).toBeGreaterThanOrEqual(TAP - 0.5);
-      expect(b.width).toBeGreaterThanOrEqual(TAP - 0.5);
+    // All in one read: the list may get a row more or less while each is measured in turn.
+    const targets = await page
+      .locator("main [data-row] button:visible, nav[aria-label='Views'] button:visible, nav[aria-label='Views'] a:visible")
+      .evaluateAll((found) => found.map((el) => ({ said: el.textContent, ...el.getBoundingClientRect().toJSON() })));
+    expect(targets.length).toBeGreaterThan(5);
+    for (const target of targets) {
+      expect(target.height, target.said ?? "").toBeGreaterThanOrEqual(TAP - 0.5);
+      expect(target.width, target.said ?? "").toBeGreaterThanOrEqual(TAP - 0.5);
     }
     expect(await wider(page)).toBeLessThanOrEqual(0);
   });
