@@ -395,7 +395,8 @@ test.describe.serial("rough paths: a fresh install, pressing only Continue and s
       await field.press("Enter");
     }
     await expect(page.locator("[data-needs-date-line], [data-needs-date]").first()).toBeVisible(LOADED);
-    const row = page.getByRole("listitem").filter({ hasText: "A to-do with no day yet" }).last();
+    // The panel beside the list names the to-do too, so the row is looked for among the ones that need a date.
+    const row = page.locator("[data-needs-row]").filter({ hasText: "A to-do with no day yet" });
     await expect(row).toBeVisible({ timeout: 3000 });
     await expect(row.getByLabel(/^Date for /)).toBeVisible({ timeout: 3000 });
   });

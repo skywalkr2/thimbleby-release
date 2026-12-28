@@ -18,7 +18,7 @@ h1.title { font-family: var(--font-display); font-size: var(--text-title); line-
 /* While the line is being read, a quiet bar stands where its words will be, the height of one line, so nothing moves when they come. */
 .sub[data-sub-reserved] { display: flex; align-items: center; }
 .subBar { display: block; width: 14rem; max-width: 60%; height: var(--lh-sm); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--text) 13%, var(--surface)); }
-.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); min-width: 0; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2) var(--actions-gap, var(--space-2)); min-width: 0; }
 /* The tab strip, then the filter chips on a row of their own under it, both starting on the content area's left edge: a strip never
    moves to the right of its row or hangs off a tab's end, whatever the window's width. */
 .bar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-2) var(--space-4); margin-top: var(--space-2); min-width: 0; }

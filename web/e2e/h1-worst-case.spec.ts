@@ -242,9 +242,13 @@ test("an opened to-do's buttons, Correct Reginald among them, stand on one line 
   await page.getByRole("link", { name: /^Pay invoice/ }).first().click();
   const pane = page.locator("[data-detail-pane]");
   await expect(pane.locator("[data-correct]")).toBeVisible();
-  const tops = await pane
-    .getByRole("button", { name: /^(Correct .+|Edit details|Mark done.*)$/ })
-    .evaluateAll((els) => els.slice(0, 3).map((el) => Math.round(el.getBoundingClientRect().top)));
-  expect(tops).toHaveLength(3);
-  expect(new Set(tops).size, JSON.stringify(tops)).toBe(1);
+  const boxes = await pane.getByRole("button", { name: /^(Correct .+|Edit details|Mark done.*)$/ }).evaluateAll((els) =>
+    els.slice(0, 3).map((el) => {
+      const { top, width } = el.getBoundingClientRect();
+      return { top: Math.round(top), width, row: el.parentElement!.clientWidth, font: getComputedStyle(el).fontFamily.slice(0, 16) };
+    }),
+  );
+  console.log(`measured an opened to-do's buttons: ${JSON.stringify(boxes)}`);
+  expect(boxes).toHaveLength(3);
+  expect(new Set(boxes.map((b) => b.top)).size, JSON.stringify(boxes)).toBe(1);
 });
