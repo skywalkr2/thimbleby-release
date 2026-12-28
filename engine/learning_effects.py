@@ -21,7 +21,7 @@ used on its own, and it is no question either until another message says it too 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from engine import addresses, plain_wording
@@ -138,15 +138,19 @@ def needs_yes(
 #: Wording that says who does, decides or answers for a kind of work.
 _IN_CHARGE = re.compile(
     r"\b(?:in charge|responsible|accountable|(?:contact|owner|lead|boss|approver) (?:for|of)|takes? (?:over|care of)"
-    r"|looks? after|signs? off|signs for|answers|approves?|decides?|handles|manages|leads|owns|owes|pays"
+    r"|looks? after|signs? off|signs for|answers|approves?|decides?|handles|manages|leads(?!\s+to\b)|owns|owes|pays"
     r"|zuständig|verantwortlich|kümmert|entscheidet|genehmigt|unterschreibt|übernimmt|leitet|bezahlt|zahlt)\b",
     re.IGNORECASE,
 )
 
 
-def puts_in_charge(kind: str, data: Mapping[str, Any]) -> bool:
-    """Whether a piece of learning says who does, decides or answers for a kind of work. Every routing entry does."""
-    return kind == "routing_entry" or bool(_IN_CHARGE.search(_wording(kind, data)))
+def puts_in_charge(kind: str, data: Mapping[str, Any], people: Iterable[str] = ()) -> bool:
+    """Whether a piece of learning says who does, decides or answers for a kind of work. Every routing entry does, and
+    so may any wording that names one of `people`: no list of verbs holds all that somebody can be said to do."""
+    text = _wording(kind, data)
+    if kind == "routing_entry" or _IN_CHARGE.search(text):
+        return True
+    return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) for name in people if name.strip())
 
 
 def effect(kind: str, data: Mapping[str, Any], *, assistant: str | None = None, postal: Sequence[str] = ()) -> str:

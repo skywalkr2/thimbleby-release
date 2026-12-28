@@ -53,9 +53,10 @@ function ownSentence(line: Marked): boolean {
     const words = line.text.slice(run.index, run.index + run[0].length);
     const many = words.split(/\s+/).filter(Boolean).length;
     if (many < SAYS_SOMETHING) continue;
-    const begins = /(^|[.!?…:;–—-]["'”’)]*)\s*$/.test(line.text.slice(0, run.index));
+    // Quote marks and brackets the person typed around the words don't make them part of the sentence they typed.
+    const begins = /(^|[.!?…:;–—-]["'”’)]*)\s*["'“‘«([]*\s*$/.test(line.text.slice(0, run.index));
     const ends = /[.!?…]["'”’)]*\s*$/.test(words);
-    const stops = /^\s*($|[.!?…])/.test(line.text.slice(run.index + run[0].length));
+    const stops = /^\s*["'”’»)\]]*\s*($|[.!?…])/.test(line.text.slice(run.index + run[0].length));
     if (ends || (begins && (stops || many > SAYS_SOMETHING))) return true;
   }
   return false;
@@ -82,6 +83,9 @@ function settled(box: Marked): Marked {
 
 const count = (box: Marked, mark: string): number => Array.from(box.marks).filter((m, i) => m === mark && box.text[i].trim() !== "").length;
 
+/** Whether anything in a box was brought in, however little, whoever its words count as. */
+export const holdsPasted = (box: Marked): boolean => count(box, BROUGHT) > 0;
+
 export function authorOf(of: Marked): Author {
   const box = settled(of);
   const typed = count(box, TYPED);
@@ -94,8 +98,10 @@ export function authorOf(of: Marked): Author {
 /** The two parts of a box that holds both kinds of words: the whole lines the person typed, and everything else. A line that holds more
  * than a few pasted words (`settled`) goes with what was brought in, so outside words never pass as typed. An empty line stays with the
  * line above it. */
-export function apart(of: Marked): { typed: string; brought: string } {
+export function apart(of: Marked): { typed: string; brought: string; mixed?: true } {
   const box = settled(of);
+  // A few pasted words that go with the person's own still say so, however few: what reaches further than the work asks first.
+  let mixed = false;
   const sides: Record<"typed" | "brought", string[]> = { typed: [], brought: [] };
   let side: keyof typeof sides | null = null;
   let start = 0;
@@ -103,29 +109,35 @@ export function apart(of: Marked): { typed: string; brought: string } {
     const words = { text: line, marks: box.marks.slice(start, start + line.length) };
     start += line.length + 1;
     if (line.trim() !== "") side = count(words, BROUGHT) === 0 ? "typed" : "brought";
+    if (side === "typed" && holdsPasted({ text: line, marks: of.marks.slice(start - line.length - 1, start - 1) })) mixed = true;
     if (side) sides[side].push(line);
   }
-  return { typed: sides.typed.join("\n").trim(), brought: sides.brought.join("\n").trim() };
+  return { typed: sides.typed.join("\n").trim(), brought: sides.brought.join("\n").trim(), ...(mixed ? { mixed: true } : {}) };
 }
 
-/** What a note box sends: the words the person typed, and what they pasted, which goes beside them as outside content. */
+/** What a note box sends: the words the person typed, and what they pasted, which goes beside them as outside content. `mixed` says a few
+ * pasted words stand among the typed ones. */
 export interface Said {
   typed: string;
   pasted: string;
+  mixed?: boolean;
 }
 
 export function saidIn(box: Marked): Said {
-  const { typed, brought } = apart(box);
-  return { typed, pasted: brought };
+  const { typed, brought, mixed } = apart(box);
+  return { typed, pasted: brought, ...(mixed ? { mixed } : {}) };
 }
 
 /** What was pasted, as a request carries it: nothing at all when nothing was. */
-export const pastedIn = (said: Said): { pasted?: string } => (said.pasted ? { pasted: said.pasted } : {});
+export const pastedIn = (said: Said): { pasted?: string; brought?: true } => ({
+  ...(said.pasted ? { pasted: said.pasted } : {}),
+  ...(said.mixed ? { brought: true } : {}),
+});
 
 /** The same for a note sent with an act, and for an answer: none when there is nothing to send. */
-export const noteBody = (said?: Said): { note: string; pasted?: string } | undefined =>
+export const noteBody = (said?: Said): { note: string; pasted?: string; brought?: true } | undefined =>
   said && (said.typed || said.pasted) ? { note: said.typed, ...pastedIn(said) } : undefined;
-export const answerBody = (said?: Said): { text: string; pasted?: string } => ({ text: said?.typed ?? "", ...(said ? pastedIn(said) : {}) });
+export const answerBody = (said?: Said): { text: string; pasted?: string; brought?: true } => ({ text: said?.typed ?? "", ...(said ? pastedIn(said) : {}) });
 
 /** Words that open a box as the person's own, and words that open it with no telling whose they are, which count as brought in. */
 export const typedText = (text: string): Marked => ({ text, marks: TYPED.repeat(text.length) });

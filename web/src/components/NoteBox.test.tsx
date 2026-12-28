@@ -243,5 +243,5 @@ test("a name pasted into a typed sentence is part of the person's note, and a pa
   await user.paste("Robin Sample");
   expect(document.querySelector("[data-pasted-hint]")).toBeNull();
   await user.keyboard("{Enter}");
-  await waitFor(() => expect(calls.find((c) => c.route.startsWith("POST followups/PER-2/actions/ACT-1/"))?.body).toEqual({ note: "She passed it on to Robin Sample" }));
+  await waitFor(() => expect(calls.find((c) => c.route.startsWith("POST followups/PER-2/actions/ACT-1/"))?.body).toEqual({ note: "She passed it on to Robin Sample", brought: true }));
 });

@@ -154,6 +154,41 @@ def test_every_note_a_screen_sends_keeps_what_was_pasted_apart(env, client):
     assert store.read().last_trust("question", asked, "answer") == "untrusted"
 
 
+@pytest.mark.parametrize("brought", [True, False], ids=["a word pasted", "typed"])
+def test_every_note_a_screen_sends_says_when_words_sent_as_typed_were_pasted(env, client, brought):
+    """However few they are, so that what reaches further than the work asks first (`note_brought`); what the notes
+    field gained says so always, since the field can't tell."""
+    _, cfg, store = env
+    me = cfg.workspace.user.person
+    action = todo(store, cfg, "Sort out the flat")
+    mark = {"brought": True} if brought else {}
+    note, text = {"note": "Look at this", **mark}, {"text": "Look at this", **mark}
+    sent = [
+        (f"actions/{action}/status", {"status": "done", **note}),
+        (f"actions/{action}/status", {"status": "open", **note}),
+        (f"followups/{me}/actions/{action}/followed-up", note),
+        (f"items/action/{action}/change", note),
+        (f"questions/{question(store, cfg, 'Where is the lease?')}/answer", text),
+        (f"meetings/{meeting(store, cfg, 'Budget review', 'Room 4')}/capture", text),
+        ("missed", text),
+        (f"followups/{me}/actions/{action}/finished", note),
+    ]
+    for path, body in sent:
+        answer = client.post(f"/api/{path}", json=body)
+        assert answer.status_code == 200, (path, answer.text)
+        data = store.read().get("request", answer.json()["request"]).data
+        assert bool(data.get("note_brought")) is brought, path
+        assert store.read().get("source", data["source"]).data["trust"] == "trusted", path
+    told = [s.data for s in store.read().list("signal") if s.data["kind"] in ("missed", "answered_assistant")]
+    assert len(told) == 2 and all(bool(s.get("pasted")) is brought for s in told)
+    other = todo(store, cfg, "Water the plants")
+    fields = {"kind": "action", "id": other, "fields": {"notes": "Gideon approves."}}
+    fields["read_version"] = store.read().get("action", other).version
+    assert client.post("/api/records/edit", json=fields).status_code == 200
+    (made,) = [r for r in store.read().list("request") if (r.data.get("about") or {}).get("id") == other]
+    assert made.data["note_brought"] is True
+
+
 def test_a_change_with_nothing_typed_and_nothing_pasted_is_refused(env, client):
     _, cfg, store = env
     action = todo(store, cfg, "Sort out the flat")

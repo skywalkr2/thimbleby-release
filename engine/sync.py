@@ -734,11 +734,21 @@ def file_digest(path: Path) -> str:
     return _file_digest(path)
 
 
+class NewerThere(ValueError):
+    """The folder holds, or is still receiving, another computer's newer copy: nothing of it may be written over."""
+
+
 def write_folder(
-    store: Any, ws: Any, cfg: Any, *, may_overwrite: set[str] | frozenset[str] = frozenset()
+    store: Any,
+    ws: Any,
+    cfg: Any,
+    *,
+    may_overwrite: set[str] | frozenset[str] = frozenset(),
+    replace_theirs: bool = False,
 ) -> SyncResult:
     """Bring the synced folder up to date. `may_overwrite` names readable files changed outside whose change the
-    person has dealt with, so they are written again. Raises ValueError when the folder can't be used."""
+    person has dealt with, so they are written again. Raises ValueError when the folder can't be used, and NewerThere
+    when another computer's copy in it goes on past this one, unless the person chose this one (`replace_theirs`)."""
     problem = folder_problem(ws, cfg)
     if problem:
         raise ValueError(problem)
@@ -754,6 +764,9 @@ def write_folder(
     known = sync_lock.read_known(ws.private_dir, salt)
     sealed_now: dict[str, str] = {}
     manifest = read_manifest(folder)
+    if not replace_theirs:
+        _refuse_newer(ws, folder, sealer, wanted, manifest)
+    _remember(ws, folder, writing=True)
     result = SyncResult()
     for rel in sorted(wanted):
         data, path = wanted[rel], folder / rel
@@ -822,27 +835,90 @@ def write_folder(
     _write_atomic(folder / MANIFEST, (json.dumps(manifest, sort_keys=True, indent=1) + "\n").encode())
     if sealer is not None:
         sync_lock.write_known(ws.private_dir, salt, sealed_now)
-    saw_whole(ws, folder)
+    _remember(ws, folder, writing=False)
+    if (folder / LEDGER).is_file():
+        _OWN_HISTORY[str(folder / LEDGER)] = _file_digest(folder / LEDGER)
     return result
 
 
-#: Kept on this computer: the synced folder it has once written, or read, with its list.
-SEEN_WHOLE = "sync-seen.json"
+def _refuse_newer(
+    ws: Any, folder: Path, sealer: Any, wanted: dict[str, bytes | Blob], manifest: dict[str, str]
+) -> None:
+    """Raise NewerThere when the folder holds another computer's newer copy or part of one. A sync service brings its
+    files in any order, so each is looked at on its own: the lease, the history, and any record file that is neither
+    what the folder's list says nor what this computer writes. Only files this computer was itself still writing may
+    differ like that."""
+    from engine.handover import compare, more_is_coming
+    from engine.legacy_names import OLD_TEMP_SUFFIX
+
+    path = folder / LEDGER
+    # Read only when it isn't the very file this computer last wrote or knew: after a year it is a long one.
+    if path.is_file() and _OWN_HISTORY.get(str(path)) != _file_digest(path):
+        mine, theirs = _history(wanted[LEDGER]), _history_there(path, sealer, manifest)
+        known = theirs is None or mine[: len(theirs)] == theirs
+        if not known and compare(mine, theirs or []) not in ("same", "newer_here"):
+            raise NewerThere("its history goes on past this one")
+    if more_is_coming(ws, folder, lambda: len(_history(wanted[LEDGER]))):
+        raise NewerThere("its lease says it holds more")
+    if still_writing(ws, folder):
+        return
+    for path in sorted((folder / MACHINE / "export").rglob("*")):
+        rel = path.relative_to(folder).as_posix()
+        if not path.is_file() or path.name.endswith((TEMP_SUFFIX, OLD_TEMP_SUFFIX)):
+            continue
+        found, data = _file_digest(path), wanted.get(rel)
+        ours = data is not None and found == (data.digest if isinstance(data, Blob) else _digest(data))
+        if (data is not None or rel in manifest) and manifest.get(rel) != found and not ours:
+            raise NewerThere(f"{rel} is not what its list says")
 
 
-def seen_whole(ws: Any, folder: Path) -> bool:
-    """Whether this computer has written or read the synced folder whole before."""
+def _history(data: bytes | Blob) -> list[str]:
+    from engine.storage.store import json_lines
+
+    raw = data.path.read_bytes() if isinstance(data, Blob) else data
+    return json_lines(raw.decode("utf-8"))
+
+
+def _history_there(path: Path, sealer: Any, manifest: dict[str, str]) -> list[str] | None:
+    """The history in the folder now, whatever its list says of it. None when it is whole but this computer can't open
+    it: that is told when the folder is opened. Raises NewerThere for one that isn't whole yet."""
+    raw = path.read_bytes()
     try:
-        return bool(json.loads((ws.private_dir / SEEN_WHOLE).read_text(encoding="utf-8"))["folder"] == str(folder))
+        opened = sealer.open_bytes(raw, LEDGER) if sealer is not None else raw
+        lines = _history(opened)
+        for line in lines[-1:]:
+            json.loads(line)
+        return lines
+    except (sync_lock.LockError, sync_lock.BackupDamaged, ValueError):
+        if manifest.get(LEDGER) == _digest(raw):
+            return None
+        raise NewerThere("its history isn't whole yet") from None
+
+
+#: The history, in the folder's own copy of the records.
+LEDGER = f"{MACHINE}/export/ledger.jsonl"
+#: The history this computer last wrote to a folder, by its path: its hash.
+_OWN_HISTORY: dict[str, str] = {}
+#: Kept on this computer: the synced folder it is writing, or stopped in the middle of writing.
+WRITING = "sync-writing.json"
+
+
+def still_writing(ws: Any, folder: Path) -> bool:
+    """Whether this computer began writing the synced folder and hasn't finished: what is there without its list may
+    be its own."""
+    try:
+        return bool(json.loads((ws.private_dir / WRITING).read_text(encoding="utf-8"))["folder"] == str(folder))
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
-def saw_whole(ws: Any, folder: Path) -> None:
-    """Remember that this computer has written or read the synced folder whole."""
-    if not seen_whole(ws, folder):
+def _remember(ws: Any, folder: Path, *, writing: bool) -> None:
+    path = ws.private_dir / WRITING
+    if not writing:
+        path.unlink(missing_ok=True)
+    elif not still_writing(ws, folder):
         ws.private_dir.mkdir(parents=True, exist_ok=True)
-        write_whole(ws.private_dir / SEEN_WHOLE, json.dumps({"folder": str(folder)}) + "\n")
+        write_whole(path, json.dumps({"folder": str(folder)}) + "\n")
 
 
 ARRIVING = "It may still be arriving from the other computer. Nothing was loaded; try again in a minute."

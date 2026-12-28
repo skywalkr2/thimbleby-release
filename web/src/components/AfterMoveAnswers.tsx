@@ -7,7 +7,7 @@ import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { day } from "../lib/dates";
 import { settleMove } from "../lib/moves";
-import { answerBody, saidIn, useOwnWords } from "../lib/own-words";
+import { answerBody, saidIn, useOwnWords, type Said } from "../lib/own-words";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { useNoted } from "./NoteBox";
@@ -48,17 +48,17 @@ export function AfterMoveAnswers(props: { question: { id: string; title: string 
       undefined,
       { once: `answer:${question.id}`, settle: true },
     );
-  const answer = (text: string, message: string, pasted = "") =>
+  const answer = (text: string, message: string, beside: Partial<Said> = {}) =>
     act(
-      () => api.answer(question.id, answerBody({ typed: text, pasted })),
+      () => api.answer(question.id, answerBody({ pasted: "", ...beside, typed: text })),
       (answered) => ({ message: said(message, answered) }),
       undefined,
       { once: `answer:${question.id}`, settle: true },
     );
   const sendChange = (e: React.FormEvent) => {
     e.preventDefault();
-    const { typed, pasted } = saidIn(own.box);
-    if (typed || pasted) void answer(t("queue.moved.answered.change", { note: typed }).trim(), t("queue.moved.toast.change"), pasted);
+    const said = saidIn(own.box);
+    if (said.typed || said.pasted) void answer(t("queue.moved.answered.change", { note: said.typed }).trim(), t("queue.moved.toast.change"), said);
   };
 
   if (check.kind === "date") {

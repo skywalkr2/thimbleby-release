@@ -54,7 +54,7 @@ WAITS = {
     "unless you say yes.",
     KNOWN_OTHERWISE: "This says something else than what is in use for the same word. That stays in use until you say "
     "yes to this.",
-    IN_CHARGE: "This says who does or approves a kind of work, and it comes from words you pasted. It isn't used "
+    IN_CHARGE: "This says what somebody does or decides, and it comes from words you pasted. It isn't used "
     "unless you say yes.",
 }
 #: What in a piece of learning gives power (`learning_effects.power_in`), as the person is told why it waits.
@@ -432,7 +432,7 @@ def _would_wait(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str
             return None
         if not corrected or twin.data.get("kept_by") is not None:
             return KNOWN_OTHERWISE
-    if st.pasted and learning_effects.puts_in_charge(kind, data):
+    if st.pasted and learning_effects.puts_in_charge(kind, data, names_of_people(view)):
         return IN_CHARGE
     reads = {"assistant": _assistant(st.cfg), "postal": postal_patterns(st.cfg)}
     if st.app_worded or not learning_effects.needs_yes(
@@ -440,6 +440,15 @@ def _would_wait(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str
     ):
         return None
     return GIVES_POWER if corrected or learning_effects.power_in(kind, data, **reads) is not None else CANT_TELL
+
+
+def names_of_people(view: Any) -> set[str]:
+    """What the people on file are called: each one's whole name, first name and other names."""
+    found: set[str] = set()
+    for person in view.shared_list("person"):
+        full = str(person.data.get("full_name") or "")
+        found |= {full, full.split(" ")[0], *(person.data.get("aliases") or [])}
+    return {name for name in found if name.strip()}
 
 
 def from_outside(kind: str, st: Standing) -> bool:

@@ -231,6 +231,7 @@ def test_taking_back_one_that_breaks_says_why_and_the_rest_come_back(client, mon
 def test_taking_several_back_says_which_came_back_and_why_the_rest_did_not(client):  # noqa: F811
     made = drafted(client)
     client.post("/api/acts/batch/send", json=yes(client, made))
+    finish(client)
     stuck = made["acts"][1]["about"][0]["id"]
 
     def undo(act, service_id, context=None):
@@ -239,7 +240,9 @@ def test_taking_several_back_says_which_came_back_and_why_the_rest_did_not(clien
     client.fake.undo = undo
     client.store.plugins.core_channels["fake"] = client.fake.registration()
     ids = [a["id"] for a in made["acts"]]
-    back = client.post("/api/acts/batch/undo", json={"acts": ids}).json()
+    client.post("/api/acts/batch/undo", json={"acts": ids})
+    finish(client)
+    back = progress(client, made)
     assert back["finished"]
     assert [(r["status"], r["reason"]) for r in back["results"]] == [
         ("undone", None),
@@ -250,13 +253,16 @@ def test_taking_several_back_says_which_came_back_and_why_the_rest_did_not(clien
     # asking again takes back only what is still there
     client.fake.undo = lambda act, service_id, context=None: ChannelUndone()
     client.store.plugins.core_channels["fake"] = client.fake.registration()
-    again = client.post("/api/acts/batch/undo", json={"acts": ids}).json()
+    client.post("/api/acts/batch/undo", json={"acts": ids})
+    finish(client)
+    again = progress(client, made)
     assert {r["status"] for r in again["results"]} == {"undone"}
 
 
 def test_taking_one_back_without_a_clear_answer_is_said_as_not_certain(client):  # noqa: F811
     made = drafted(client)
     client.post("/api/acts/batch/send", json=yes(client, made))
+    finish(client)
     lost = made["acts"][1]["about"][0]["id"]
 
     def undo(act, service_id, context=None):
@@ -267,7 +273,9 @@ def test_taking_one_back_without_a_clear_answer_is_said_as_not_certain(client): 
     client.fake.undo = undo
     client.store.plugins.core_channels["fake"] = client.fake.registration()
     ids = [a["id"] for a in made["acts"]]
-    back = client.post("/api/acts/batch/undo", json={"acts": ids}).json()
+    client.post("/api/acts/batch/undo", json={"acts": ids})
+    finish(client)
+    back = progress(client, made)
     assert back["finished"]
     assert [(r["status"], r["unclear"]) for r in back["results"]] == [
         ("undone", False),

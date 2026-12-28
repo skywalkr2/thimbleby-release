@@ -1,7 +1,9 @@
 """Handing a workspace between two computers through the synced folder: the lease, loading the newer copy, refusing
 diverged histories until the person keeps one, a folder still syncing, and copies a sync service made on a conflict."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import combinations
 
 import pytest
 import yaml
@@ -275,6 +277,138 @@ def test_newer_files_that_come_before_their_list_and_lease_are_never_written_ove
     lease.write_bytes(theirs)
     assert open_workspace(b, cfg_b).action == "loaded"
     assert "Later work" in projects(b, cfg_b)
+
+
+PARTS = ("lease", "list", "history", "records")
+
+
+def part_of(path):
+    return {"lease.json": "lease", "manifest.json": "list", "ledger.jsonl": "history"}.get(path.name, "records")
+
+
+def files_in(folder):
+    return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+@pytest.fixture
+def returning(two):
+    """Computer B, which was here before; the folder as it left it; and as the other computer made it since."""
+    from engine.handover import open_workspace, release
+
+    a, cfg_a, b, cfg_b, folder = two
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+    release(a, cfg_a)
+    open_workspace(b, cfg_b)
+    release(b, cfg_b)
+    before = files_in(folder)
+    open_workspace(a, cfg_a)
+    change(a, cfg_a, "Later work")
+    write(a, cfg_a)
+    release(a, cfg_a)
+    return b, cfg_b, folder, before, files_in(folder)
+
+
+def bring(folder, now, parts):
+    for rel, data in now.items():
+        if part_of(rel) in parts:
+            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+            (folder / rel).write_bytes(data)
+
+
+def pass_of(ws, cfg, opened):
+    """What the app's own sync does after it opened: a pass, and a last one as it closes."""
+    from engine.storage import Store
+    from engine.worker import Events, Worker
+
+    store = Store(ws.db_path, cfg=cfg)
+    try:
+        worker = Worker(ws, store, cfg, Events())
+        if not opened:
+            worker.hold_sync("held")
+        worker.sync_if_changed()
+        worker.release_folder()
+        return worker.sync_problem
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("first", [c for n in range(1, 4) for c in combinations(PARTS, n)], ids="+".join)
+@pytest.mark.parametrize("asleep", [False, True], ids=["opened", "left running"])
+def test_whatever_part_of_a_newer_copy_comes_first_nothing_of_it_is_written_over(returning, first, asleep):
+    """A sync service brings the lease, the list, the history and the other records in any order, over the files from
+    last time. A computer that opens in the middle of it, or was left running, writes over none of them, and loads the
+    whole of it once it is there."""
+    from engine.handover import Refused, install_id, open_workspace, read_lease, write_lease
+
+    b, cfg_b, folder, before, now = returning
+    for rel in set(now) - set(before):
+        (folder / rel).unlink()
+    bring(folder, before, PARTS)
+    if asleep:
+        write_lease(folder, replace(read_lease(folder), holder=install_id(b), released=False))
+    bring(folder, now, first)
+    opened = True
+    if not asleep:
+        try:
+            open_workspace(b, cfg_b)
+        except Refused:
+            opened = False
+    bring(folder, now, set(PARTS) - set(first))
+    pass_of(b, cfg_b, opened)
+    if opened and not asleep:  # all but the lease was there, so the newer copy was loaded, and nothing of it is lost
+        assert "Later work" in projects(b, cfg_b) and "lease" not in first
+        return
+    machine = {rel: data for rel, data in now.items() if "export" in rel.parts}
+    assert {rel: (folder / rel).read_bytes() for rel in machine} == machine
+    assert open_workspace(b, cfg_b).action == "loaded" and "Later work" in projects(b, cfg_b)
+
+
+def test_a_folder_made_again_whose_first_copy_was_cut_off_is_finished(two, monkeypatch):
+    """The folder was emptied and made again at the same place, and the first copy into it stopped half way: this
+    computer goes on with its own copy, though it had written that folder whole before."""
+    import shutil
+
+    from engine import sync
+    from engine.handover import open_workspace
+
+    a, cfg_a, _, _, folder = two
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+    shutil.rmtree(folder)
+    folder.mkdir()
+    open_workspace(a, cfg_a)
+    real = sync._write_atomic
+
+    def cut_off(path, data, **kwargs):
+        if path.name == "manifest.json":
+            raise OSError("the computer was switched off")
+        return real(path, data, **kwargs)
+
+    monkeypatch.setattr(sync, "_write_atomic", cut_off)
+    with pytest.raises(OSError, match="switched off"):
+        write(a, cfg_a)
+    monkeypatch.setattr(sync, "_write_atomic", real)
+    assert open_workspace(a, cfg_a).action == "first"
+    write(a, cfg_a)
+    assert (folder / ".cockpit" / "manifest.json").is_file()
+
+
+def test_a_moved_folder_with_newer_files_and_no_list_is_waited_for(returning, tmp_path):
+    """The folder moved, and what came of the newer copy is its files, with this computer's own lease from last time."""
+    from engine.handover import Unreadable, open_workspace
+
+    b, _cfg, folder, before, now = returning
+    moved = tmp_path / "moved"
+    folder.rename(moved)
+    cfg_b = set_folder(b, moved)
+    bring(moved, before, {"lease"})
+    listed = next(rel for rel in now if part_of(rel) == "list")
+    (moved / listed).unlink()
+    with pytest.raises(Unreadable, match="still bringing in changes"):
+        open_workspace(b, cfg_b)
+    bring(moved, now, {"lease", "list"})
+    assert open_workspace(b, cfg_b).action == "loaded" and "Later work" in projects(b, cfg_b)
 
 
 def test_another_history_that_arrives_after_the_two_were_compared_is_asked_about(two, monkeypatch):

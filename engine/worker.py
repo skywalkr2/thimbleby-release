@@ -2492,7 +2492,7 @@ class Worker:
 
     def _sync_pass(self) -> bool:
         from engine import handover
-        from engine.sync import folder_problem, write_folder
+        from engine.sync import NewerThere, folder_problem, write_folder
 
         if not self.cfg.storage.sync.folder.strip() or self.sync_lost or self.sync_held or self._lease_lost():
             return False
@@ -2522,6 +2522,10 @@ class Worker:
                 )
                 outside.forget(self.cfg)
                 self.sync_problem = None
+            except NewerThere as err:
+                log.warning("The synced folder holds another computer's newer copy: %s", err)
+                self.sync_problem = handover.NEWER_THERE
+                return False
             except (OSError, ValueError) as err:
                 log.warning("The synced folder couldn't be written: %s", err)
                 reason = err.strerror if isinstance(err, OSError) and err.strerror else None
@@ -2536,6 +2540,9 @@ class Worker:
             other = handover.held_elsewhere(self.ws, self.cfg)
             if other is not None:  # never take the lease back from a computer that opened the workspace meanwhile
                 return self._stop_writing_folder(other)
+            if handover.more_is_coming(self.ws, handover.folder_of(self.cfg), lambda: count):
+                self.sync_problem = handover.NEWER_THERE  # its files are on their way: its lease stays there for them
+                return False
             handover.take(self.ws, self.cfg, ledger=count)
             self._beat = time.monotonic()
         self.sync_checked_at = self.now()

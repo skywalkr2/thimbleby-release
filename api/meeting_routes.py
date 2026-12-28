@@ -132,7 +132,9 @@ def build_meeting_router(ws: Workspace, cfg: Config, store: Store, events: Event
         """Write down what happened at a calendar entry, as the person's own words typed on it, or say there is nothing
         to note. The words are read like any note; either way the entry's line on Today goes."""
         try:
-            done = meeting_prep.capture(ws, store, cfg, event_id, body.text, worker.now(), body.pasted, body.occurrence)
+            done = meeting_prep.capture(
+                ws, store, cfg, event_id, body.text, worker.now(), body.pasted, body.occurrence, brought=body.brought
+            )
         except (StoreError, IntakeError) as err:
             raise HTTPException(
                 status_code=404 if "no calendar entry" in str(err) else 409, detail=refusal_words(err)

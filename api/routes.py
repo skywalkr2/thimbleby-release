@@ -490,13 +490,21 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
             raise HTTPException(status_code=409, detail=refusal_words(err), headers=needs_headers(err)) from None
 
     def hand_note(
-        item: tuple[str, str], text: str | None, route: str, author: str | None = None, *, pasted: str = ""
+        item: tuple[str, str],
+        text: str | None,
+        route: str,
+        author: str | None = None,
+        *,
+        pasted: str = "",
+        brought: bool = False,
     ) -> str | None:
         """Hand the note typed with a change to the assistant once the change is saved: the person's own words, or,
         on a button that relays someone else, content reported about `author`; and what they pasted with it, as
-        outside content."""
+        outside content. `brought`: some of the words sent as their own were pasted."""
         request = guard(
-            lambda: note_as_input(ws, store, cfg, item=item, text=text or "", pasted=pasted, route=route, author=author)
+            lambda: note_as_input(
+                ws, store, cfg, item=item, text=text or "", pasted=pasted, route=route, author=author, brought=brought
+            )
         )
         if request is not None:
             worker.poke()
@@ -788,7 +796,8 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         saved = store.read().get("changeset", cs_id).data["ops"][0]["status"] == "applied"
         if saved and body.kind == "action" and "notes" in body.fields and before is not None:
             added = _added_text(before.data.get("notes"), body.fields["notes"])
-            hand_note(("action", body.id), added, "notes_edited")
+            # The field doesn't say which words were pasted into it, so a far-reaching step from them asks.
+            hand_note(("action", body.id), added, "notes_edited", brought=True)
         wrote()
         return Applied(changeset=cs_id)
 
@@ -2774,7 +2783,9 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         people_to_add.settled_with(store, cfg, cs_id, index, ws=ws)
         held_copies.settle_others(store, cfg, cs_id, index, ws=ws)
         request = (
-            hand_note(("action", action_id), body.note, "reopened", pasted=body.pasted) if body and action_id else None
+            hand_note(("action", action_id), body.note, "reopened", pasted=body.pasted, brought=body.brought)
+            if body and action_id
+            else None
         )
         wrote()
         return Noted(ok=cs_id, request=request)
@@ -2808,7 +2819,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
             raise HTTPException(status_code=422, detail=said("routes.choose_person"))
         guard(lambda: pick_owner(store, qid, body.person))
         action = store.read().get("question", qid).data["resolves"]["action"]
-        request = hand_note(("action", action), body.note, "owner_picked", pasted=body.pasted)
+        request = hand_note(("action", action), body.note, "owner_picked", pasted=body.pasted, brought=body.brought)
         wrote()
         return Noted(ok=qid, request=request)
 
@@ -2898,13 +2909,14 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         for_someone_else = bool(asked) and asked != People(store, cfg).pm
         if not for_someone_else and resolves.get("kind") not in ("owner", "held-op", "away"):
             # What the answer teaches is learned at once.
-            guard(lambda: answered_assistant(store, cfg, qid, body.text or ""))
+            guard(lambda: answered_assistant(store, cfg, qid, body.text or "", brought=body.brought))
         request = hand_note(
             ("question", qid),
             body.text,
             "answered_for" if for_someone_else else "answered",
             author=asked if for_someone_else else None,
             pasted=brought,
+            brought=body.brought,
         )
         wrote()
         return Noted(ok=qid, request=request)
@@ -2960,7 +2972,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
 
         closed = guard(do)
         route = "mark_done" if body.status == "done" else "reopened"
-        request = hand_note(("action", action_id), body.note, route, pasted=body.pasted)
+        request = hand_note(("action", action_id), body.note, route, pasted=body.pasted, brought=body.brought)
         wrote()
         return Noted(ok=action_id, request=request, questions_closed=closed)
 
@@ -3112,7 +3124,9 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
 
         done = guard(lambda: follow_up(store, action_id, person, here=zone(cfg)))
         body = body or NoteIn()
-        request = hand_note(("action", action_id), body.note, "followed_up", person, pasted=body.pasted)
+        request = hand_note(
+            ("action", action_id), body.note, "followed_up", person, pasted=body.pasted, brought=body.brought
+        )
         wrote()
         return FollowedUp(**done, request=request)
 
@@ -3132,7 +3146,9 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         need("action", action_id)
         closed = guard(lambda: they_finished(store, cfg, action_id, person))
         body = body or NoteIn()
-        request = hand_note(("action", action_id), body.note, "they_finished", person, pasted=body.pasted)
+        request = hand_note(
+            ("action", action_id), body.note, "they_finished", person, pasted=body.pasted, brought=body.brought
+        )
         wrote()
         return Noted(ok=action_id, request=request, questions_closed=closed)
 

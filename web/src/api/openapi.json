@@ -3433,6 +3433,12 @@
       },
       "ActionState": {
         "properties": {
+          "brought": {
+            "default": false,
+            "description": "Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
+            "title": "Brought",
+            "type": "boolean"
+          },
           "note": {
             "default": "",
             "description": "Anything the person wrote with the change, in their own words; the assistant reads it.",
@@ -7497,6 +7503,12 @@
       },
       "Answer": {
         "properties": {
+          "brought": {
+            "default": false,
+            "description": "Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
+            "title": "Brought",
+            "type": "boolean"
+          },
           "business": {
             "anyOf": [
               {
@@ -11546,7 +11558,7 @@
         "properties": {
           "brought": {
             "default": false,
-            "description": "The note, or part of it, was pasted: it goes in as theirs, and a far-reaching step asks.",
+            "description": "Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
             "title": "Brought",
             "type": "boolean"
           },
@@ -24921,6 +24933,12 @@
       "MeetingCaptureIn": {
         "additionalProperties": false,
         "properties": {
+          "brought": {
+            "default": false,
+            "description": "Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
+            "title": "Brought",
+            "type": "boolean"
+          },
           "occurrence": {
             "anyOf": [
               {
@@ -25537,6 +25555,12 @@
       },
       "MissedIn": {
         "properties": {
+          "brought": {
+            "default": false,
+            "description": "Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
+            "title": "Brought",
+            "type": "boolean"
+          },
           "pasted": {
             "default": "",
             "description": "What they brought into the box from somewhere else (pasted or dropped): read as outside content beside their own words.",
@@ -25990,6 +26014,12 @@
       },
       "NoteIn": {
         "properties": {
+          "brought": {
+            "default": false,
+            "description": "Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
+            "title": "Brought",
+            "type": "boolean"
+          },
           "note": {
             "default": "",
             "description": "Anything the person wrote with the change; the assistant reads it. On a button that relays another person it is what they report about that person.",
@@ -28753,6 +28783,12 @@
       },
       "OwnerPick": {
         "properties": {
+          "brought": {
+            "default": false,
+            "description": "Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
+            "title": "Brought",
+            "type": "boolean"
+          },
           "note": {
             "default": "",
             "description": "Anything the person wrote with the choice, in their own words; the assistant reads it.",

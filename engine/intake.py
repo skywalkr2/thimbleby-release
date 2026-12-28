@@ -542,7 +542,14 @@ def _note_in(
 
 
 def missed_note(
-    ws: Workspace, store: Store, cfg: Config, *, text: str, pasted: str = "", now: datetime | None = None
+    ws: Workspace,
+    store: Store,
+    cfg: Config,
+    *,
+    text: str,
+    pasted: str = "",
+    now: datetime | None = None,
+    brought: bool = False,
 ) -> str:
     """Hand in a sentence the person typed to say what the assistant missed: saved as the person's own trusted words,
     kept whole, and the usual notes work queued with it, under the usual cost rules. It is about no record and has no
@@ -555,7 +562,9 @@ def missed_note(
     by = {"author": pm} if pm and not pasted else {}
     if holds_mail_headers(note):
         by["reported"] = True
-    return _note_in(ws, store, cfg, note, pasted, "missed_one", by, now or datetime.now(UTC))
+    return _note_in(
+        ws, store, cfg, note, pasted, "missed_one", by, now or datetime.now(UTC), brought=brought and bool(note)
+    )
 
 
 def own_source(store: Store, cfg: Config, words: str) -> dict[str, Any]:

@@ -62,7 +62,14 @@ def request_change(
 
 
 def missed_one(
-    ws: Workspace, store: Store, cfg: Config, text: str, now: datetime | None = None, *, pasted: str = ""
+    ws: Workspace,
+    store: Store,
+    cfg: Config,
+    text: str,
+    now: datetime | None = None,
+    *,
+    pasted: str = "",
+    brought: bool = False,
 ) -> tuple[str, str]:
     """Record that the person said, in a plain sentence, what the assistant missed (design 6.32): their words go in as
     their own note marked as a miss, so the run adds what they name, and one `missed` signal counts it for the person
@@ -74,16 +81,17 @@ def missed_one(
     words = " ".join(text.split())
     if not words and not pasted.strip():
         raise IntakeError("Say what the assistant missed.")
-    request = missed_note(ws, store, cfg, text=text, pasted=pasted, now=now)
-    signal_id = signal(store, "missed", [], note=words, now=now, person=People(store, cfg).pm)
+    request = missed_note(ws, store, cfg, text=text, pasted=pasted, now=now, brought=brought)
+    by = People(store, cfg).pm
+    signal_id = signal(store, "missed", [], note=words, now=now, person=by, pasted=brought and bool(words))
     return request, signal_id
 
 
-def answered_assistant(store: Store, cfg: Config, question_id: str, text: str) -> str | None:
+def answered_assistant(store: Store, cfg: Config, question_id: str, text: str, *, brought: bool = False) -> str | None:
     """Record that the person wrote an answer to a question the assistant asked them, so the assistant learns from it at
     once. The signal names the question, and the changeset and run that made it when there was one. However short the
     answer, the assistant reads it and decides whether it teaches anything; only an empty answer records nothing.
-    Returns the signal's id."""
+    `brought`: some of the words were pasted. Returns the signal's id."""
     from engine.dispatcher import signal
 
     words = " ".join(text.split())
@@ -91,7 +99,7 @@ def answered_assistant(store: Store, cfg: Config, question_id: str, text: str) -
         return None
     first: dict[str, Any] | None = next(iter(store.read().ledger(kind="question", record_id=question_id)), None)
     made = first["changeset"] if first is not None else None
-    return signal(store, "answered_assistant", [question_id], note=words, changeset=made)
+    return signal(store, "answered_assistant", [question_id], note=words, changeset=made, pasted=brought)
 
 
 def redo_items(store: Store, request: dict[str, Any]) -> dict[tuple[str, str], set[str]]:

@@ -9501,14 +9501,20 @@ def _noted_record(view: Any, ctx: Context) -> tuple[str, str] | None:
 
 def _pasted_ends_another(view: Any, ctx: Context, op: Any) -> bool:
     """Whether an op finishes or drops another to-do than the one the person's correction is about, or ends a project
-    with what is open in it, from words they pasted into that correction. Pasted words may be somebody else's, and the
-    person was looking at one item when they put them in."""
+    with what is open in it, from words they pasted into that correction: left as their own, or a message somebody sent.
+    Pasted words may be somebody else's, and the person was looking at one item when they put them in."""
     about = _noted_record(view, ctx)
-    if about is None or not _note_brought(view, ctx):
+    if about is None or not (_note_brought(view, ctx) or _message_in_a_correction(view, ctx)):
         return False
     if isinstance(op, (ActionCloseOp, ActionDropOp)):
         return about != ("action", op.id)
     return endings.ends_project(view, op) and about != ("project", op.id)
+
+
+def _message_in_a_correction(view: Any, ctx: Context) -> bool:
+    """Whether the run reads somebody's message that the person pasted into a correction."""
+    source = _source_data(view, view.get("request", ctx.inputs.request)) or {}
+    return source.get("kind") == f"{NOTE_KIND}change_requested" and source.get("trust") != "trusted"
 
 
 def _resumes_what_it_corrects(view: Any, ctx: Context, op: Any) -> bool:
@@ -9628,7 +9634,9 @@ def _describing_update_from_learning(view: Any, ctx: Context, op: Any) -> bool:
     if current is None:
         return False
     after = {**current.data, **op.changes()}
-    if learn.from_pasted(view, request.data) and learning_effects.puts_in_charge(current.kind, after):
+    if learn.from_pasted(view, request.data) and learning_effects.puts_in_charge(
+        current.kind, after, knowledge.names_of_people(view)
+    ):
         return False
     return not any(learning_effects.needs_yes(current.kind, d, corrected=True) for d in (current.data, after))
 

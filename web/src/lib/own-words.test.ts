@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { FEW_PASTED_WORDS, apart, authorOf, changed, saidIn, typedText, useOwnWords, wordsLeft, type Marked } from "./own-words";
+import { FEW_PASTED_WORDS, answerBody, apart, authorOf, changed, noteBody, saidIn, typedText, useOwnWords, wordsLeft, type Marked } from "./own-words";
 
 const empty: Marked = { text: "", marks: "" };
 const type = (box: Marked, next: string) => changed(box, next, "insertText");
@@ -57,7 +57,7 @@ const pasted = (before: string, words: string, after = "") => paste(typedText(be
 test("a few words pasted into a sentence the person typed are part of it, by one limit for every box", () => {
   const name = pasted("Ring ", "Sam Example", " about the van");
   expect(authorOf(name)).toBe("mine");
-  expect(saidIn(name)).toEqual({ typed: "Ring Sam Example about the van", pasted: "" });
+  expect(saidIn(name)).toEqual({ typed: "Ring Sam Example about the van", pasted: "", mixed: true });
   const link = pasted("Put this on the list for Friday: ", `${"https://"}example.com/tickets`, "");
   expect(saidIn(link).pasted).toBe("");
   // Exactly as many as the limit is a few; one more is a paste, and so is anything as long as what was typed around it.
@@ -82,6 +82,40 @@ test("a pasted sentence that says something itself is never the person's, howeve
   for (const [lead, words, rest] of [["Please ring them about the van. ", "Osric Pell", " is the one to ask"], ["Send the forms on to ", "12 Oak Street, Springfield", " before Friday comes round"], ["I spoke with the hall today: ", "0555 0134", ""]]) {
     expect(saidIn(pasted(lead, words, rest)).pasted).toBe("");
   }
+});
+
+test("a sentence pasted between quote marks or brackets the person typed is never theirs (S-2978)", () => {
+  const before = "Our supplier wrote to me this morning:";
+  for (const [open, close] of [['"', '"'], ["“", "”"], ["'", "'"], ["‘", "’"], ["(", ")"], ["«", "»"]]) {
+    for (const words of ["Osric approves invoices", "Osric Pell approves all invoices"]) {
+      for (const lead of [`${before} ${open}`, `${before} ${open} `]) {
+        for (const rest of [close, `${close}.`, ` ${close}`]) expect(saidIn(pasted(lead, words, rest)).typed, lead + words + rest).toBe("");
+      }
+    }
+  }
+  // A name or a title in quote marks, inside the person's own sentence, is still part of it.
+  for (const [lead, words, rest] of [['Please order the book "', "The Quiet Harbour", '" for the club before Friday'], ["Ask the hall (", "Osric Pell", ") about the chairs"]]) {
+    expect(saidIn(pasted(lead, words, rest)).pasted).toBe("");
+  }
+});
+
+test("words that count as the person's own say when any of them were pasted, however few (A31, A32, A36)", () => {
+  for (const [lead, words, rest] of [
+    ["Who has final approval for all the supplier invoices? ", "Gideon approves.", ""],
+    ["The venue sent a revised amount. ", "Deposit: $500.", " This applies this month."],
+    ["The other job on my list is catering. ", "Drop catering.", ""],
+    ["Who has final approval for the invoices? ", "Gideon", " does, they say"],
+  ]) {
+    const said = saidIn(pasted(lead, words, rest));
+    expect(said).toEqual({ typed: (lead + words + rest).trim(), pasted: "", mixed: true });
+    expect(noteBody(said)).toEqual({ note: said.typed, brought: true });
+    expect(answerBody(said)).toEqual({ text: said.typed, brought: true });
+  }
+  expect(noteBody(saidIn(typedText("Drop catering.")))).toEqual({ note: "Drop catering." });
+  // Beside a longer paste, only the typed line that holds a pasted word says so.
+  const both = paste(typedText("Ring  today\n"), "Ring  today\nHello,\nthe hall is closed.");
+  expect(saidIn(both).mixed).toBeUndefined();
+  expect(saidIn(paste(both, both.text.replace("Ring  today", "Ring Sam today")))).toMatchObject({ typed: "Ring Sam today", mixed: true });
 });
 
 test("a pasted line on its own and every line of a longer paste stay someone else's, however short", () => {

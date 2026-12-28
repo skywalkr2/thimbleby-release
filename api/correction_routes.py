@@ -295,7 +295,9 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
         missed. The request's own changes have their own Undo."""
         if not body.text.strip() and not body.pasted.strip():
             raise HTTPException(status_code=400, detail=said("routes.say_what_the_assistant_missed"))
-        request, signal_id = guard(lambda: missed_one(ws, store, cfg, body.text, pasted=body.pasted))
+        request, signal_id = guard(
+            lambda: missed_one(ws, store, cfg, body.text, pasted=body.pasted, brought=body.brought)
+        )
         worker.poke()
         events.wrote()
         return MissedSent(request=request, signal=signal_id)

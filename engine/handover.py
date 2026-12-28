@@ -30,6 +30,7 @@ import socket
 import sqlite3
 import tempfile
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -46,8 +47,7 @@ from engine.sync import (
     _write_atomic,
     folder_problem,
     placement_problem,
-    saw_whole,
-    seen_whole,
+    still_writing,
 )
 
 LEASE = f"{MACHINE}/lease.json"
@@ -108,7 +108,7 @@ def install_id(ws: Any) -> str:
         return value
 
 
-def _folder(cfg: Any) -> Path:
+def folder_of(cfg: Any) -> Path:
     return Path(cfg.storage.sync.folder).expanduser().resolve()
 
 
@@ -127,7 +127,7 @@ def write_lease(folder: Path, lease: FolderLease) -> None:
 def take(ws: Any, cfg: Any, *, ledger: int, released: bool = False, now: datetime | None = None) -> None:
     """Write this install's lease into the folder (a heartbeat, or the release when it closes)."""
     stamp = (now or datetime.now(UTC)).isoformat()
-    write_lease(_folder(cfg), FolderLease(install_id(ws), socket.gethostname(), stamp, released, ledger))
+    write_lease(folder_of(cfg), FolderLease(install_id(ws), socket.gethostname(), stamp, released, ledger))
 
 
 def release(ws: Any, cfg: Any) -> None:
@@ -137,7 +137,7 @@ def release(ws: Any, cfg: Any) -> None:
 
 def held_elsewhere(ws: Any, cfg: Any, now: datetime | None = None) -> FolderLease | None:
     """The folder's lease when another install holds it and it is fresh, else None."""
-    lease = read_lease(_folder(cfg))
+    lease = read_lease(folder_of(cfg))
     if lease is None or lease.holder == install_id(ws) or lease.released:
         return None
     try:
@@ -182,6 +182,10 @@ def _manifest(folder: Path) -> dict[str, str]:
 
 
 STILL_COMING = "The synced folder is still bringing in changes from the other computer. Try again in a minute."
+NEWER_THERE = (
+    "The synced folder has changes from the other computer, so this copy wrote nothing to it. Quit Thimbleby here and "
+    "open it again in a minute to load them."
+)
 APART = (
     "This computer and the synced folder both have changes the other lacks, made while they couldn't sync. Nothing was "
     "loaded. Choose which to keep with `thimbleby sync keep --here` or `thimbleby sync keep --folder`; the other is "
@@ -420,14 +424,21 @@ def compare(local: list[str], folder: list[str]) -> str:
 
 def _holds_another_copy(ws: Any, folder: Path) -> bool:
     """Whether another computer keeps this workspace in the folder, though its list isn't there or names no history:
-    files of its copy are there, or its lease says how much it holds. A first copy this computer was still writing is
-    its own to write again. Once this computer has seen the folder whole, files without their list are a newer copy
-    still coming, even while the lease there is this computer's own: that file can come last too."""
+    files of its copy are there, or its lease says how much it holds. A copy this computer was still writing is its own
+    to write again. Any other files without their list are a newer copy still coming, even while the lease there is
+    this computer's own (that file can come last too) and wherever the folder was moved to."""
     there = any(path.is_file() for path in (folder / MACHINE / "export").rglob("*"))
     lease = read_lease(folder)
     if lease is not None and lease.holder == install_id(ws):
-        return there and seen_whole(ws, folder)
+        return there and not still_writing(ws, folder)
     return there or (lease is not None and lease.ledger > 0)
+
+
+def more_is_coming(ws: Any, folder: Path, known: Callable[[], int]) -> bool:
+    """Whether another computer's lease says the folder holds more history than the entries `known` counts: its lease
+    came first, and the rest is still on its way."""
+    lease = read_lease(folder)
+    return lease is not None and lease.holder != install_id(ws) and lease.ledger > known()
 
 
 def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
@@ -441,7 +452,7 @@ def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
     problem = folder_problem(ws, cfg)
     if problem:
         return Opened("unavailable", f"Working on this computer only: {problem}.")
-    folder = _folder(cfg)
+    folder = folder_of(cfg)
     other = held_elsewhere(ws, cfg, now)
     if other is not None:
         minutes = cfg.storage.sync.lease_stale_after_minutes
@@ -460,7 +471,8 @@ def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
             raise Unreadable(STILL_COMING)
         take(ws, cfg, ledger=len(mine), now=now)
         return Opened("first", conflict_copies=copies)
-    saw_whole(ws, folder)
+    if more_is_coming(ws, folder, lambda: len(theirs)):
+        raise Unreadable(STILL_COMING)
     verdict = compare(mine, theirs)
     if verdict == "diverged":
         raise Diverged(APART)
@@ -468,7 +480,8 @@ def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
     if verdict == "folder_newer":
         opened.backup = load_from_folder(ws, cfg, mine)
         mine = _local_ledger(ws)  # what came, which may be more than was compared
-    take(ws, cfg, ledger=len(mine), now=now)
+    # The lease says what the folder holds: what this computer has beyond it is counted once it is written.
+    take(ws, cfg, ledger=len(theirs) if verdict == "newer_here" else len(mine), now=now)
     return opened
 
 
@@ -500,7 +513,7 @@ def load_from_folder(ws: Any, cfg: Any, mine: list[str] | None = None) -> str | 
     from engine.storage import Store, StoreError
     from engine.storage.export import LEDGER_FILE, import_data, names_records
 
-    folder = _folder(cfg)
+    folder = folder_of(cfg)
     manifest = _manifest(folder)  # one version of the folder: what is loaded is what this list names
     listed = {
         part: _listed(folder, manifest, f"{MACHINE}/{part}/")
@@ -605,7 +618,7 @@ def keep(ws: Any, cfg: Any, which: str, *, now: datetime | None = None) -> str:
     backup. Returns where the backup went."""
     if held_elsewhere(ws, cfg, now) is not None:
         raise Refused("The workspace is open on the other computer. Close it there first.")
-    folder = _folder(cfg)
+    folder = folder_of(cfg)
     if which == "folder":
         backup = load_from_folder(ws, cfg)
         take(ws, cfg, ledger=len(_local_ledger(ws)), released=True, now=now)
@@ -624,7 +637,7 @@ def keep(ws: Any, cfg: Any, which: str, *, now: datetime | None = None) -> str:
 
     store = Store(ws.db_path, cfg=cfg)
     try:
-        write_folder(store, ws, cfg)
+        write_folder(store, ws, cfg, replace_theirs=True)  # the person chose this computer's copy
     finally:
         store.close()
     take(ws, cfg, ledger=len(_local_ledger(ws)), released=True, now=now)
@@ -702,7 +715,7 @@ def _side(entries: list[str], computer: str) -> Side:
 
 def other_computer(cfg: Any) -> str:
     """The computer the folder's lease names, or an empty string."""
-    lease = read_lease(_folder(cfg))
+    lease = read_lease(folder_of(cfg))
     return lease.computer if lease else ""
 
 
@@ -710,7 +723,7 @@ def situation(ws: Any, cfg: Any, now: datetime | None = None) -> Situation | Non
     """Why the folder can't be used right now, or None. Only reads."""
     if not cfg.storage.sync.folder.strip() or folder_problem(ws, cfg):
         return None
-    folder = _folder(cfg)
+    folder = folder_of(cfg)
     when = now or datetime.now(UTC)
     other = held_elsewhere(ws, cfg, when)
     if other is not None:

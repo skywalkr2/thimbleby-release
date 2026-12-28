@@ -24,7 +24,7 @@ import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toas
 import type { HandInAbout } from "../lib/open-hand-in";
 import type { PasteIt } from "../lib/paste-it";
 import { dropSheet, keepSheet, newestSheet, newKey, sentOf, sheetHanded, sheetNotSent, sheetOpened, sheetSent, type KeptSheet, type Left, type OpenSheet } from "../lib/kept-sheet";
-import { apart, authorOf, broughtText, typedText, useOwnWords, type Author } from "../lib/own-words";
+import { apart, authorOf, broughtText, holdsPasted, typedText, useOwnWords } from "../lib/own-words";
 import { sentBySomebody, type PastedThing } from "../lib/paste";
 import { useStagedFiles } from "../lib/staged-files";
 import { useToasts } from "../lib/toasts";
@@ -212,8 +212,8 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
     sheetSent(now);
     const sheet: HandInSheet = { ...words(), key };
     if (picked === "mine") sheet.mine = true;
-    const pastedIn = (author: Author) => author === "others" || author === "mixed";
-    if ((whose === "mine" && pastedIn(author)) || (lineShown && pastedIn(authorOf(line)))) sheet.brought = true;
+    // Any pasted words sent as theirs say so, however few, so that what reaches further than the work asks first.
+    if ((split ? split.mixed : whose === "mine" && holdsPasted(box)) || (lineShown && holdsPasted(line))) sheet.brought = true;
     if (sensitivity) sheet.data_level = sensitivity;
     if (project) sheet.project = project;
     let waits: Waits = false;

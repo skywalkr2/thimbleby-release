@@ -573,6 +573,35 @@ def test_a_pasted_correction_asks_before_it_ends_another_to_do(opened, step, bro
         assert store.read().get("action", other).data["status"] != "open"
 
 
+@pytest.mark.parametrize("typed", ["", "See what they wrote."], ids=["mail alone", "below a typed line"])
+@pytest.mark.parametrize("step", ["action.close", "action.drop"])
+def test_a_message_pasted_into_a_correction_asks_before_it_ends_another_to_do(opened, step, typed):
+    """A correction made by pasting somebody's message ends the to-do it is about at once, and asks before it ends
+    another one, also one that was itself made from a message."""
+    ws, cfg, store = opened
+    mine = [{"person": cfg.workspace.user.person}]
+    with store.transaction() as tx:
+        by = WriteContext(actor="assistant", trust="untrusted", op="test")
+        texts = ("Pay the hall deposit", "Pay the spring room deposit")
+        this, other = (tx.create("action", {"text": t, "owners": mine}, by).id for t in texts)
+    closing = step == "action.close"
+    now = "is paid, thank you" if closing else "is no longer needed, so please drop it"
+    said = (f"The hall deposit {now}.", f"The spring room deposit {now}.")
+    mail = f"From: Osric Pell <osric@elsewhere.example>\nSubject: Rooms\n\n{said[0]}\n{said[1]}\n\nOsric"
+    why = {} if closing else {"reason": "No longer needed"}
+    ends = [{"op": step, "id": i, **why, "evidence": {"quote": q}} for i, q in zip((this, other), said, strict=True)]
+    set_responder(lambda task: json.dumps({"summary": "Done.", "ops": ends}))
+    request, _ = request_change(ws, store, cfg, "action", this, typed, mail)
+    run(opened, request)
+    view = store.read()
+    [cs] = [c for c in view.list("changeset") if c.data.get("request") == request]
+    assert [o["status"] for o in cs.data["ops"]] == ["applied", "held"]
+    assert reason_of(cs.data["ops"][1]) == PASTED_ENDING_WAITS
+    assert view.get("action", other).data["status"] == "open"
+    release(store, cfg, cs.id, 1)
+    assert store.read().get("action", other).data["status"] != "open"
+
+
 #: What the words say (of the person `{who}`), and the step they become.
 WAITS = {
     "a paid account": ("We changed banks, so Northgate is now paid to account 5512", "fact"),
@@ -620,7 +649,9 @@ def test_pasted_words_never_change_who_is_paid_reached_or_in_charge_by_themselve
 TAUGHT = {
     "who approves": ("routing.add", "approves invoices.", True),
     "a lesson about who is in charge": ("lesson.add", "is now in charge of invoices.", True),
+    "a lesson about what somebody does": ("lesson.add", "reviews all the supplier invoices.", True),
     "what mail is about": ("lesson.add", "", False),
+    "what a thing does": ("lesson.add", "The east door leads to the lobby.", False),
 }
 
 
@@ -641,7 +672,7 @@ def test_what_a_pasted_correction_teaches_never_puts_somebody_in_charge_by_itsel
     them = next(p for p in store.read().list("person") if p.id != cfg.workspace.user.person)
     name, rest, waits = TAUGHT[case]
     who = them.data["full_name"]
-    words = f"{who} {rest}" if rest else "Hall mail is about the spring move."
+    words = (rest if rest.startswith("The ") else f"{who} {rest}") if rest else "Hall mail is about the spring move."
     _request, signal = request_change(ws, store, cfg, "action", todo, words, brought=brought)
     assert bool(store.read().get("signal", signal).data.get("pasted")) is brought
     op = {"op": name, "text": words, "evidence": {"quote": words}}

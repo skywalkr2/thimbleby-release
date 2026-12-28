@@ -621,10 +621,13 @@ def capture(
     now: datetime,
     pasted: str = "",
     occurrence: str | None = None,
+    *,
+    brought: bool = False,
 ) -> Captured:
     """Write down what happened at an entry, as the person's own words typed on it: handed in like any note, so what
     they promised, asked and learned comes out through the usual extraction with its evidence, tied to the entry. What
-    they `pasted` with it is outside content beside their words. No words means there is nothing to note. Either way
+    they `pasted` with it is outside content beside their words, and `brought` says that some of the words sent as
+    theirs were pasted. No words means there is nothing to note. Either way
     the entry is marked, and its line on Today goes. Of the person's own repeating entry one date is marked: the
     `occurrence` named (as its rule had it), else the one that ended last."""
     from engine.intake import note_as_input
@@ -634,7 +637,9 @@ def capture(
     if entry is None:
         raise StoreError(f"There is no calendar entry {entry_id}.")
     words, item = (text or "").strip(), ("event", entry_id)
-    request = note_as_input(ws, store, cfg, item=item, text=words, pasted=pasted, route="meeting_capture", now=now)
+    request = note_as_input(
+        ws, store, cfg, item=item, text=words, pasted=pasted, route="meeting_capture", now=now, brought=brought
+    )
     with store.transaction() as tx:
         current_entry = tx.get("event", entry_id)
         if current_entry is not None:

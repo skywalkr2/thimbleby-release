@@ -238,6 +238,10 @@ class Answer(BaseModel):
         description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
         "beside their own words.",
     )
+    brought: bool = Field(
+        False,
+        description="Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
+    )
     person: str | None = Field(None, description="The person chosen, for questions that ask who.")
     business: bool | None = Field(
         None, description="For a question asking who a name is: true when the name is a business, not a person."
@@ -264,6 +268,10 @@ class ActionState(BaseModel):
         description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
         "beside their own words.",
     )
+    brought: bool = Field(
+        False,
+        description="Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
+    )
 
 
 class NoteIn(BaseModel):
@@ -277,6 +285,10 @@ class NoteIn(BaseModel):
         description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
         "beside their own words.",
     )
+    brought: bool = Field(
+        False,
+        description="Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
+    )
 
 
 class OwnerPick(BaseModel):
@@ -288,6 +300,10 @@ class OwnerPick(BaseModel):
         "",
         description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
         "beside their own words.",
+    )
+    brought: bool = Field(
+        False,
+        description="Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
     )
 
 
@@ -577,13 +593,14 @@ class ChangeIn(BaseModel):
         description="What to change about it, in the person's own words; the assistant reads it. A change with no "
         "words here and nothing pasted is refused.",
     )
-    brought: bool = Field(
-        False, description="The note, or part of it, was pasted: it goes in as theirs, and a far-reaching step asks."
-    )
     pasted: str = Field(
         "",
         description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
         "beside their own words.",
+    )
+    brought: bool = Field(
+        False,
+        description="Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
     )
 
     @model_validator(mode="after")
@@ -601,6 +618,10 @@ class MissedIn(BaseModel):
         "",
         description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
         "beside their own words.",
+    )
+    brought: bool = Field(
+        False,
+        description="Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
     )
 
 
@@ -13732,6 +13753,10 @@ class MeetingCaptureIn(BaseModel):
         "",
         description="What they brought into the box from somewhere else (pasted or dropped): read as outside content "
         "beside their own words.",
+    )
+    brought: bool = Field(
+        False,
+        description="Some of the words sent as their own were pasted, however few: a far-reaching step asks first.",
     )
     occurrence: str | None = Field(
         None, description="For the person's own repeating entry: the date it is about, as when its rule had it."
