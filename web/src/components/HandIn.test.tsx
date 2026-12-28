@@ -521,6 +521,13 @@ test("a pasted greeting counts as somebody's message until the person's own name
   known({ full_name: "Ana Example" });
 });
 
+test("a pasted greeting counts as somebody's message when the person's own name can't be read (A35)", async () => {
+  const { user, calls } = await setup({ "GET me": () => new Refuse(500, "down") });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET me")).toBe(true));
+  await paste(user, "Hi Ana,\nthe rent is due on Friday.");
+  await waitFor(() => expect(screen.getByRole("radio", { name: "Someone else" })).toBeChecked());
+});
+
 test("handing in while Today waits for Start says it waits for Start, with a way to Today, and does not say the assistant is on it", async () => {
   const user = userEvent.setup();
   const firstGo = { key: "first_go", group: "decide", kind: "first_go", count: 2, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {} };

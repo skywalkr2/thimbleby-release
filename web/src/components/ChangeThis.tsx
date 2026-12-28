@@ -58,7 +58,7 @@ export function useChangeThis(
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, enabled: open });
   // A correction is the person's own however it got into the box, so pasted words are theirs, as in Hand something in: unless they are
   // plainly a message somebody sent, which goes beside their note as outside content.
-  const theirs = (note: Said) => note.pasted !== "" && !sentBySomebody(note.pasted, me.isPending ? null : me.data?.full_name);
+  const theirs = (note: Said) => note.pasted !== "" && !sentBySomebody(note.pasted, me.data ? me.data.full_name : null);
   const send = (note: Said & { text: string }) =>
     act(
       () => (theirs(note) ? api.changeThis(target.kind, target.id, { typed: note.text, pasted: "" }, true) : api.changeThis(target.kind, target.id, note)),

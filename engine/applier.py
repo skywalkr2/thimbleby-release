@@ -1292,6 +1292,8 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         ):
             # An ending or a move is asked about when only a match suggests it (design 6.33).
             problems.append(Problem("ending-confirm", "hold", i, ENDING_WAITS))
+        elif not ctx.confirmed_by_pm and _pasted_ends_another(view, ctx, op):
+            problems.append(Problem("pasted-ending", "hold", i, PASTED_ENDING_WAITS))
         if (said_not := _note_says_not_to(view, ctx, op)) is not None:
             # The person's own "not" beside the ending word: nothing is ended, and what could mean either is asked.
             part, either = said_not
@@ -2662,12 +2664,17 @@ def _last_set_by_person(view: Any, kind: str, record_id: str, field: str) -> boo
     name, _, part = field.partition(".")
     rows = view.ledger(kind=kind, record_id=record_id, fields=[name])
     if part:
-        theirs = False
+        theirs = [False]
         for row in rows:
             if row.get("version", 1) > 1 and part in deliveries.parts_changed(row["before"], row["after"]):
-                # Undo of their own change leaves the part as it was before they touched it: nobody set it by hand.
-                theirs = not theirs if row.get("op") == "undo" else _persons_write(view, row)
-        return theirs
+                if row.get("op") != "undo":
+                    theirs.append(_persons_write(view, row))
+                elif not theirs.pop():
+                    theirs = [*theirs[:-1], True]  # undoing what somebody else wrote there is their word on it
+                elif not theirs:
+                    theirs = [False]
+                # Undo of their own change leaves the part as it was before it: theirs only if they had set it then.
+        return theirs[-1]
     return bool(rows) and _persons_write(view, rows[-1]) and rows[-1].get("version", 1) > 1
 
 
@@ -2678,7 +2685,9 @@ def _set_since(view: Any, kind: str, record_id: str, field: str, source: dict[st
         return False
     from engine.connectors import moment
 
-    at = view.ledger(kind=kind, record_id=record_id, fields=[field])[-1].get("at")
+    name, _, part = field.partition(".")
+    rows = view.ledger(kind=kind, record_id=record_id, fields=[name])
+    at = [r for r in rows if not part or part in deliveries.parts_changed(r["before"], r["after"])][-1].get("at")
     return bool(at) and moment(str(at)) > moment(str(sent))
 
 
@@ -3212,6 +3221,7 @@ def _shares_words(a: str, b: str) -> bool:
 ENDING_OPS = (ActionCloseOp, ActionDropOp, ActionMoveOp, ActionPartOp, ActionUnholdOp)
 ENDING_WAITS = "Something that came in says this ended or moved."
 REPEAT_WAITS = "Something that came in says this repeats."
+PASTED_ENDING_WAITS = "Your correction was about another item, and words you pasted into it would end this one."
 #: Why an item stays as it is when the person's own note says not to end it, and why one waits that says both.
 SAID_NOT_TO = "Your note says not to: “{part}”."
 EITHER_WAY_WAITS = "Your note could mean this either way, so it waits for your yes."
@@ -9487,6 +9497,18 @@ def _noted_record(view: Any, ctx: Context) -> tuple[str, str] | None:
     request = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
     about = (request.data.get("about") or {}) if request is not None else {}
     return (about["kind"], about["id"]) if about.get("kind") and about.get("id") else None
+
+
+def _pasted_ends_another(view: Any, ctx: Context, op: Any) -> bool:
+    """Whether an op finishes or drops another to-do than the one the person's correction is about, or ends a project
+    with what is open in it, from words they pasted into that correction. Pasted words may be somebody else's, and the
+    person was looking at one item when they put them in."""
+    about = _noted_record(view, ctx)
+    if about is None or not _note_brought(view, ctx):
+        return False
+    if isinstance(op, (ActionCloseOp, ActionDropOp)):
+        return about != ("action", op.id)
+    return endings.ends_project(view, op) and about != ("project", op.id)
 
 
 def _resumes_what_it_corrects(view: Any, ctx: Context, op: Any) -> bool:

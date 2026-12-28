@@ -38,7 +38,17 @@ from typing import Any
 from engine import sync_lock
 from engine.legacy_names import DB_NAME, OLD_TEMP_SUFFIX
 from engine.state_file import changing, put_in_place, write_whole
-from engine.sync import INDEX, MACHINE, MANIFEST, TEMP_SUFFIX, _write_atomic, folder_problem, placement_problem
+from engine.sync import (
+    INDEX,
+    MACHINE,
+    MANIFEST,
+    TEMP_SUFFIX,
+    _write_atomic,
+    folder_problem,
+    placement_problem,
+    saw_whole,
+    seen_whole,
+)
 
 LEASE = f"{MACHINE}/lease.json"
 #: The person's choice between diverged histories, kept on this computer until the next start carries it out.
@@ -410,13 +420,14 @@ def compare(local: list[str], folder: list[str]) -> str:
 
 def _holds_another_copy(ws: Any, folder: Path) -> bool:
     """Whether another computer keeps this workspace in the folder, though its list isn't there or names no history:
-    files of its copy are there, or its lease says how much it holds. A copy this computer was still writing is its own
-    to write again."""
+    files of its copy are there, or its lease says how much it holds. A first copy this computer was still writing is
+    its own to write again. Once this computer has seen the folder whole, files without their list are a newer copy
+    still coming, even while the lease there is this computer's own: that file can come last too."""
+    there = any(path.is_file() for path in (folder / MACHINE / "export").rglob("*"))
     lease = read_lease(folder)
     if lease is not None and lease.holder == install_id(ws):
-        return False
-    export = folder / MACHINE / "export"
-    return (lease is not None and lease.ledger > 0) or any(path.is_file() for path in export.rglob("*"))
+        return there and seen_whole(ws, folder)
+    return there or (lease is not None and lease.ledger > 0)
 
 
 def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
@@ -449,6 +460,7 @@ def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
             raise Unreadable(STILL_COMING)
         take(ws, cfg, ledger=len(mine), now=now)
         return Opened("first", conflict_copies=copies)
+    saw_whole(ws, folder)
     verdict = compare(mine, theirs)
     if verdict == "diverged":
         raise Diverged(APART)

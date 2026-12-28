@@ -52,19 +52,36 @@ test("only characters the person typed are ever in the typed part, however the b
   }
 });
 
+const pasted = (before: string, words: string, after = "") => paste(typedText(before + after), before + words + after);
+
 test("a few words pasted into a sentence the person typed are part of it, by one limit for every box", () => {
-  const pasteAt = (before: string, words: string, after: string) => paste(typedText(before + after), before + words + after);
-  const name = pasteAt("Ring ", "Sam Example", " about the van");
+  const name = pasted("Ring ", "Sam Example", " about the van");
   expect(authorOf(name)).toBe("mine");
   expect(saidIn(name)).toEqual({ typed: "Ring Sam Example about the van", pasted: "" });
-  const link = pasteAt("Put this on the list for Friday: ", `${"https://"}example.com/tickets`, "");
+  const link = pasted("Put this on the list for Friday: ", `${"https://"}example.com/tickets`, "");
   expect(saidIn(link).pasted).toBe("");
   // Exactly as many as the limit is a few; one more is a paste, and so is anything as long as what was typed around it.
   const many = (n: number) => Array.from({ length: n }, (_, i) => `w${i}`).join(" ");
   const typed = many(FEW_PASTED_WORDS + 4);
-  expect(saidIn(pasteAt(`${typed} `, many(FEW_PASTED_WORDS), "")).pasted).toBe("");
-  expect(saidIn(pasteAt(`${typed} `, many(FEW_PASTED_WORDS + 1), "")).typed).toBe("");
-  expect(saidIn(pasteAt("Do this: ", "pay today", "")).typed).toBe("");
+  expect(saidIn(pasted(`${typed} `, many(FEW_PASTED_WORDS), "")).pasted).toBe("");
+  expect(saidIn(pasted(`${typed} `, many(FEW_PASTED_WORDS + 1), "")).typed).toBe("");
+  expect(saidIn(pasted("Do this: ", "pay today", "")).typed).toBe("");
+});
+
+test("a pasted sentence that says something itself is never the person's, however few its words are (A31, A32)", () => {
+  const before = "Here is the latest update from our supplier";
+  for (const lead of [`${before}. `, `${before}: `, `${before} `, `${before}, "`]) {
+    for (const words of ["Osric Pell approves all invoices.", "The venue now requires $500.", "Osric approves invoices."]) {
+      expect(saidIn(pasted(lead, words)).typed).toBe("");
+    }
+  }
+  // With no full stop of its own, where it begins one and fills it; and with typed words after it.
+  expect(saidIn(pasted(`${before}. `, "Osric Pell approves all invoices")).typed).toBe("");
+  expect(saidIn(pasted(`${before}: `, "Osric Pell approves all", " and that is all I know about it")).typed).toBe("");
+  // A name, a number or an address inside the person's own sentence is still part of it.
+  for (const [lead, words, rest] of [["Please ring them about the van. ", "Osric Pell", " is the one to ask"], ["Send the forms on to ", "12 Oak Street, Springfield", " before Friday comes round"], ["I spoke with the hall today: ", "0555 0134", ""]]) {
+    expect(saidIn(pasted(lead, words, rest)).pasted).toBe("");
+  }
 });
 
 test("a pasted line on its own and every line of a longer paste stay someone else's, however short", () => {

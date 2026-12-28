@@ -67,11 +67,12 @@ test("Correct on an opened to-do is a button that takes a note, posts it, and sa
 
 const OWN = "They said yes, so stop waiting on them. What is left is mine to do by the 5th.";
 const MAIL = "From: Robin Sample <robin@example.com>\nSubject: The proof\n\nPlease move it to Friday.";
+const KNOWN: Routes = { "GET me": () => ({ id: "P-1", name: "Quinn Sample", full_name: "Quinn Sample" }) };
 /** Pastes `words` into the to-do's correction box, sends them, and checks what goes. */
-async function pastes(words: string, body: { note: string; pasted?: string; brought?: boolean }) {
+async function pastes(words: string, body: { note: string; pasted?: string; brought?: boolean }, me: Routes = KNOWN) {
   const user = userEvent.setup();
   const calls = fakeApi(todoPage({
-    "GET me": () => ({ id: "P-1", name: "Quinn Sample", full_name: "Quinn Sample" }),
+    ...me,
     "POST items/action/ACT-9/change": () => ({ ok: "ACT-9", request: "REQ-5", signal: "SIG-1" }),
   }));
   renderApp(<RecordPage kind="action" id="ACT-9" onBack={() => {}} />);
@@ -87,6 +88,9 @@ async function pastes(words: string, body: { note: string; pasted?: string; brou
 test("a pasted correction is sent as the person's own words", () => pastes(OWN, { note: OWN, brought: true }));
 
 test("a pasted message somebody sent goes beside the correction as outside content", () => pastes(MAIL, { note: "", pasted: MAIL }));
+
+const GREETING = "Hi Ana,\nplease move it to Friday.";
+test("a pasted greeting is somebody's message when the person's own name can't be read (A35)", () => pastes(GREETING, { note: "", pasted: GREETING }, {}));
 
 // The server answers a put-off with the day it holds the question to; the screen says that day, never "Answered.", with Undo.
 const PUT_OFF = { request: null, held_until: "2099-01-09", held_before: { on: "2099-01-06", since: "2099-01-02", words: "Follow up on Tuesday" } };

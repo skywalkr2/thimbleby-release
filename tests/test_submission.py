@@ -14,10 +14,11 @@ from engine import submission
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.ai.task import AiError
-from engine.applier import undo
+from engine.applier import PASTED_ENDING_WAITS, release, undo
 from engine.corrections import request_change
 from engine.dispatcher import process, retry
 from engine.extract import fixtures
+from engine.held_ask import reason_of
 from engine.intake import IntakeError, source_text, waiting_hand_ins
 from engine.project_knows import knows
 from engine.stages import approve_stage_request
@@ -542,6 +543,34 @@ def test_a_pasted_correction_changes_the_to_do_at_once_teaches_and_asks_before_a
         assert not now.get("on_hold") and now["text"] == "Finish the licence paperwork"
     else:
         assert statuses[-1] == "held", statuses
+
+
+@pytest.mark.parametrize("brought", [True, False], ids=["pasted", "typed"])
+@pytest.mark.parametrize("step", ["action.close", "action.drop"])
+def test_a_pasted_correction_asks_before_it_ends_another_to_do(opened, step, brought):
+    """The to-do the correction is about is finished or dropped at once, and another one waits for a yes when the words
+    were pasted. A change to another one that ends nothing is made at once, and typed words end both."""
+    ws, cfg, store = opened
+    mine = [{"person": cfg.workspace.user.person}]
+    with store.transaction() as tx:
+        by = WriteContext(actor="pm", trust="trusted", op="test")
+        texts = ("Move the licence over", "Book the hall", "Order the chairs")
+        this, other, third = (tx.create("action", {"text": t, "owners": mine}, by).id for t in texts)
+    words = "The licence and the hall are both settled, and we need forty chairs."
+    evidence = {"evidence": {"quote": words}}
+    chairs = {"op": "record.set", "kind": "action", "id": third, "field": "text", "value": "Order forty chairs"}
+    ends = [{"op": step, "id": i, **({"reason": "Settled"} if step == "action.drop" else {})} for i in (this, other)]
+    set_responder(lambda task: json.dumps({"summary": "Done.", "ops": [{**o, **evidence} for o in (*ends, chairs)]}))
+    request, _ = request_change(ws, store, cfg, "action", this, words, "", brought=brought)
+    run(opened, request)
+    view = store.read()
+    [cs] = [c for c in view.list("changeset") if c.data.get("request") == request]
+    assert [o["status"] for o in cs.data["ops"]] == ["applied", "held" if brought else "applied", "applied"]
+    assert (view.get("action", other).data["status"] == "open") is brought
+    if brought:
+        assert reason_of(cs.data["ops"][1]) == PASTED_ENDING_WAITS
+        release(store, cfg, cs.id, 1)
+        assert store.read().get("action", other).data["status"] != "open"
 
 
 #: What the words say (of the person `{who}`), and the step they become.

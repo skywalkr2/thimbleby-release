@@ -43,9 +43,27 @@ export const FEW_PASTED_WORDS = 6;
 const wordsIn = (box: Marked, mark: string): number =>
   Array.from(box.text, (char, i) => (box.marks[i] === mark ? char : " ")).join("").split(/\s+/).filter(Boolean).length;
 
+/** The fewest words that can say something on their own ("Osric approves invoices"); fewer are a name, a number or a link. */
+const SAYS_SOMETHING = 3;
+
+/** Whether words brought into a line are a sentence of their own there, however few: they end as one, or they begin one that they fill
+ * or that is longer than a name. Such words say something themselves, so the typed ones around them never make them the person's. */
+function ownSentence(line: Marked): boolean {
+  for (const run of line.marks.matchAll(new RegExp(`${BROUGHT}+`, "g"))) {
+    const words = line.text.slice(run.index, run.index + run[0].length);
+    const many = words.split(/\s+/).filter(Boolean).length;
+    if (many < SAYS_SOMETHING) continue;
+    const begins = /(^|[.!?…:;–—-]["'”’)]*)\s*$/.test(line.text.slice(0, run.index));
+    const ends = /[.!?…]["'”’)]*\s*$/.test(words);
+    const stops = /^\s*($|[.!?…])/.test(line.text.slice(run.index + run[0].length));
+    if (ends || (begins && (stops || many > SAYS_SOMETHING))) return true;
+  }
+  return false;
+}
+
 /** The box with a few pasted words inside a sentence the person typed counted as part of that sentence. Only words pasted into one
- * line, no more than the limit and fewer than the words typed around them: a pasted line on its own, and any line of a longer paste,
- * stay what they are. */
+ * line, no more than the limit, fewer than the words typed around them and no sentence of their own: a pasted line on its own, and any
+ * line of a longer paste, stay what they are. */
 function settled(box: Marked): Marked {
   let marks = "";
   let start = 0;
@@ -55,7 +73,7 @@ function settled(box: Marked): Marked {
     const part = { text: line, marks: own };
     const pasted = wordsIn(part, BROUGHT);
     const ofLonger = box.marks[start - 1] === BROUGHT || box.marks[end] === BROUGHT;
-    const few = !ofLonger && pasted <= FEW_PASTED_WORDS && pasted < wordsIn(part, TYPED);
+    const few = !ofLonger && pasted <= FEW_PASTED_WORDS && pasted < wordsIn(part, TYPED) && !ownSentence(part);
     marks += (few ? TYPED.repeat(line.length) : own) + (box.marks[end] ?? "");
     start = end + 1;
   }

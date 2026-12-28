@@ -34,7 +34,7 @@ import yaml
 
 from engine import secrets_readable, sync_lock
 from engine.secrets_readable import Cover
-from engine.state_file import put_in_place
+from engine.state_file import put_in_place, write_whole
 from engine.yaml_load import COMPILED_SAFE_LOADER, load_with
 
 MACHINE = ".cockpit"
@@ -822,7 +822,27 @@ def write_folder(
     _write_atomic(folder / MANIFEST, (json.dumps(manifest, sort_keys=True, indent=1) + "\n").encode())
     if sealer is not None:
         sync_lock.write_known(ws.private_dir, salt, sealed_now)
+    saw_whole(ws, folder)
     return result
+
+
+#: Kept on this computer: the synced folder it has once written, or read, with its list.
+SEEN_WHOLE = "sync-seen.json"
+
+
+def seen_whole(ws: Any, folder: Path) -> bool:
+    """Whether this computer has written or read the synced folder whole before."""
+    try:
+        return bool(json.loads((ws.private_dir / SEEN_WHOLE).read_text(encoding="utf-8"))["folder"] == str(folder))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def saw_whole(ws: Any, folder: Path) -> None:
+    """Remember that this computer has written or read the synced folder whole."""
+    if not seen_whole(ws, folder):
+        ws.private_dir.mkdir(parents=True, exist_ok=True)
+        write_whole(ws.private_dir / SEEN_WHOLE, json.dumps({"folder": str(folder)}) + "\n")
 
 
 ARRIVING = "It may still be arriving from the other computer. Nothing was loaded; try again in a minute."

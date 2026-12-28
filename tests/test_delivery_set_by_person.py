@@ -9,10 +9,23 @@ import pytest
 
 from engine import held_ask
 from engine.ai.adapters.stub import set_responder
-from engine.applier import apply_as_person, release
+from engine.applier import Context, Inputs, apply_as_person, apply_changeset, release
 from engine.dispatcher import undo_changeset
 from engine.names import People
-from tests.test_deliveries import CARRIER, ORDER_A, TRACKING_A, TRACKING_B, apply, delivery_op, env, only, statuses
+from tests.test_deliveries import (
+    _ENGINE,
+    CARRIER,
+    CHANGESET,
+    ORDER_A,
+    TRACKING_A,
+    TRACKING_B,
+    apply,
+    delivery_op,
+    env,
+    mail,
+    only,
+    statuses,
+)
 from tests.test_delivery_arrival import DAY, NAME, STATES, answer, make_env, pages, run
 
 __all__ = ["env", "pages"]
@@ -125,6 +138,31 @@ def test_another_carrier_asks_and_one_the_person_cleared_is_not_filled_again_wit
     by_hand(store, cfg, carrier=None)
     again = apply(numbered, [delivery_op("With Example Freight", carrier=CARRIER)], received="2026-10-30")
     assert statuses(store, again) == ["held"] and only(store).data["delivery"]["carrier"] is None
+
+
+def test_a_carrier_the_person_set_twice_stays_theirs_when_the_second_is_undone(numbered):
+    _, cfg, store = numbered
+    undo_changeset(store, by_hand(store, cfg, carrier="Parish Couriers"))
+    assert only(store).data["delivery"]["carrier"] == CARRIER
+    other = apply(numbered, [delivery_op("With Sample Parcels", carrier="Sample Parcels")], received="2026-10-29")
+    assert statuses(store, other) == ["held"] and only(store).data["delivery"]["carrier"] == CARRIER
+
+
+def test_mail_the_person_sent_that_names_another_carrier_than_they_set_later_asks(numbered):
+    """What the person sent is theirs, except where they set the carrier by hand after it."""
+    _, cfg, store = numbered
+    request, source = mail(store, "2026-10-29")
+    with store.transaction() as tx:
+        found = tx.get("source", source)
+        watched = {"source": "sent", "key": "k", "change": "new", "by_you": True}
+        tx.update("source", source, {"watched": watched}, _ENGINE, read_version=found.version)
+    words = "With Sample Parcels"
+    cs = CHANGESET.validate_python(
+        {"ops": [delivery_op(words, carrier="Sample Parcels")]}, context={"op_models": store.plugins.ops}
+    )
+    inputs = Inputs(request, source, words, "", "untrusted")
+    cs_id = apply_changeset(cs, [], Context(store, cfg, People(store, cfg), tuple(store.plugins.ops), inputs), run=None)
+    assert statuses(store, cs_id) == ["held"] and only(store).data["delivery"]["carrier"] == CARRIER
 
 
 def test_a_day_the_person_set_is_asked_as_a_move_and_never_as_something_to_add(env):

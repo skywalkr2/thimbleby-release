@@ -220,14 +220,61 @@ def test_a_folder_whose_list_has_not_come_whole_is_never_loaded_or_written_over(
     assert projects(b, cfg_b) == projects(a, cfg_a)
 
 
-def test_a_first_copy_this_computer_was_still_writing_is_finished_by_it(two):
+def test_a_first_copy_this_computer_was_still_writing_is_finished_by_it(two, monkeypatch):
+    from engine import sync
     from engine.handover import open_workspace
 
     a, cfg_a, _, _, folder = two
     open_workspace(a, cfg_a)
-    write(a, cfg_a)
-    (folder / ".cockpit" / "manifest.json").unlink()
+    real = sync._write_atomic
+
+    def stops_before_the_list(path, *args, **kwargs):
+        if path.name == "manifest.json":
+            raise OSError("the computer went off")
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_write_atomic", stops_before_the_list)
+        with pytest.raises(OSError, match="went off"):
+            write(a, cfg_a)
+    assert list((folder / ".cockpit" / "export").rglob("*.jsonl"))
     assert open_workspace(a, cfg_a).action == "first"
+    write(a, cfg_a)
+    assert (folder / ".cockpit" / "manifest.json").is_file()
+
+
+@pytest.mark.parametrize("wrote", [False, True])
+def test_newer_files_that_come_before_their_list_and_lease_are_never_written_over(two, wrote):
+    """A computer that comes back finds its own lease from last time, the other one's newer files, and no list yet."""
+    from engine.handover import Unreadable, open_workspace, release
+
+    a, cfg_a, b, cfg_b, folder = two
+    change(a, cfg_a, "Harbor survey")
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+    release(a, cfg_a)
+    open_workspace(b, cfg_b)
+    if wrote:
+        write(b, cfg_b)
+    release(b, cfg_b)
+    lease, listed = folder / ".cockpit" / "lease.json", folder / ".cockpit" / "manifest.json"
+    own = lease.read_bytes()
+    open_workspace(a, cfg_a)
+    change(a, cfg_a, "Later work")
+    write(a, cfg_a)
+    release(a, cfg_a)
+    theirs, whole = lease.read_bytes(), listed.read_bytes()
+    lease.write_bytes(own)
+    listed.unlink()
+    export = {p: p.read_bytes() for p in (folder / ".cockpit" / "export").rglob("*") if p.is_file()}
+    for _ in range(2):
+        with pytest.raises(Unreadable, match="still bringing in changes"):
+            open_workspace(b, cfg_b)
+    assert {p: p.read_bytes() for p in (folder / ".cockpit" / "export").rglob("*") if p.is_file()} == export
+    listed.write_bytes(whole)
+    lease.write_bytes(theirs)
+    assert open_workspace(b, cfg_b).action == "loaded"
+    assert "Later work" in projects(b, cfg_b)
 
 
 def test_another_history_that_arrives_after_the_two_were_compared_is_asked_about(two, monkeypatch):

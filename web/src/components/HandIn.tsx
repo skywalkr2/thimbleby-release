@@ -85,8 +85,8 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
   const author = authorOf(box);
   const mixed = author === "mixed" && !fixed;
   const me = useQuery({ queryKey: ["me"], queryFn: api.me, retry: false });
-  // Until the person's own name is here, a greeting to anybody by name counts as one to them.
-  const myName = me.isPending ? null : me.data?.full_name;
+  // Until the person's own name is here, or when it can't be read, a greeting to anybody by name counts as one to them.
+  const myName = me.data ? me.data.full_name : null;
   const sent = author === "others" ? sentBySomebody(text, myName) : null;
   const whose: Whose = picked ?? (mixed || sent ? "others" : "mine");
   // A box that holds both, with nothing said about it: the lines they typed are theirs, the rest is what they brought in.
