@@ -3958,6 +3958,11 @@ class Signal(Record):
         None, description="The id of the changeset the correction is about, when there is one."
     )
     note: str | None = Field(None, description="What the person said or changed, if anything.")
+    pasted: bool = Field(
+        False,
+        description="Whether the note holds words the person pasted and sent as theirs. They may be somebody else's, "
+        "so what they teach about who does or approves a kind of work waits for the person's yes.",
+    )
     person: Annotated[str | None, RefTo("person")] = Field(
         None, description="The person who made the correction, when it is counted for them (a missed one)."
     )

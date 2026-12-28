@@ -9329,6 +9329,7 @@ def _record_owner_correction(tx: Tx, ctx: Context, cur: Any, owners: list[dict[s
             "changeset": changeset,
             "run": run,
             "note": " ".join(words.split()),
+            **({"pasted": True} if _note_brought(tx, ctx) else {}),
             "at": ctx.store.clock(),
         },
         WriteContext(actor="pm", trust="trusted", op="change_requested"),
@@ -9605,6 +9606,8 @@ def _describing_update_from_learning(view: Any, ctx: Context, op: Any) -> bool:
     if current is None:
         return False
     after = {**current.data, **op.changes()}
+    if learn.from_pasted(view, request.data) and learning_effects.puts_in_charge(current.kind, after):
+        return False
     return not any(learning_effects.needs_yes(current.kind, d, corrected=True) for d in (current.data, after))
 
 
@@ -9632,7 +9635,7 @@ def _standing(tx: Tx, ctx: Context, op: Any = None) -> knowledge.Standing:
     reported = request is not None and request.data["origin"] in ("input", "pm")
     if not person and request is not None and learn.is_learning(request.data["task"]):
         # Learning from a correction restates it in the assistant's own words, and is in use at once; the person takes
-        # out what is wrong.
+        # out what is wrong. Words they pasted may be somebody else's, so who is in charge waits.
         return knowledge.Standing(
             False,
             ctx.people.pm,
@@ -9644,6 +9647,7 @@ def _standing(tx: Tx, ctx: Context, op: Any = None) -> knowledge.Standing:
             hold_days=ctx.cfg.dispatch.knowledge.discards_hold_days,
             alike=ctx.cfg.dispatch.knowledge.discard_similarity,
             corrected=True,
+            pasted=learn.from_pasted(tx, request.data),
             cfg=ctx.cfg,
         )
     if (

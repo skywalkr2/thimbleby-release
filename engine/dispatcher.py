@@ -2764,11 +2764,12 @@ def signal(
     person: str | None = None,
     learned: list[str] | None = None,
     corrected: list[str] | None = None,
+    pasted: bool = False,
 ) -> str:
     """Record a correction. `changeset` is the changeset it corrects, and `run` the AI run whose work that was; given
     a changeset, the run is the one that produced it. Both stay empty for a correction of something no run made.
     `person` is who it is counted for, for a kind that is counted for each person. `learned` names the knowledge the
-    correction already made (so no learning run is queued for it)."""
+    correction already made (so no learning run is queued for it). `pasted`: the note holds words they pasted."""
     with store.transaction() as tx:
         return signal_in(
             tx,
@@ -2782,6 +2783,7 @@ def signal(
             person=person,
             learned=learned,
             corrected=corrected,
+            pasted=pasted,
         )
 
 
@@ -2799,6 +2801,7 @@ def signal_in(
     learned: list[str] | None = None,
     corrected: list[str] | None = None,
     from_entry: int | None = None,
+    pasted: bool = False,
 ) -> str:
     """`signal` inside a transaction the caller already holds, so a correction and the change that goes with it are
     written together or not at all. `from_entry` is where the ledger stood before that change (`tx.ledger_position()`
@@ -2808,6 +2811,8 @@ def signal_in(
         made = tx.get("changeset", changeset)
         run = made.data.get("run") if made is not None else None
     data = {"kind": kind, "refs": refs, "changeset": changeset, "run": run, "note": note, "at": now.isoformat()}
+    if pasted:
+        data["pasted"] = True
     if person is not None:
         data["person"] = person
     if learned:

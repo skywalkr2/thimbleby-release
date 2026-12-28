@@ -202,6 +202,12 @@ def _names_set_aside(reader: Any, signal: Mapping[str, Any]) -> bool:
 
 
 #: The answer a "who is this?" question keeps when the person left the name as it is written.
+def from_pasted(reader: Any, request: Mapping[str, Any]) -> bool:
+    """Whether a learning request learns from words the person pasted and sent as theirs."""
+    found = reader.get("signal", signal_of(request) or "")
+    return found is not None and bool(found.data.get("pasted"))
+
+
 NAME_LEFT = "left as written"
 
 

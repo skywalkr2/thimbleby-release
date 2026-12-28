@@ -585,3 +585,70 @@ def test_pasted_words_never_change_who_is_paid_reached_or_in_charge_by_themselve
     leads = any(r.data.get("status") == "active" and "invoices" in r.data["topic"] for r in view.list("routing_entry"))
     done = {"a paid account": replaced, "a first address": reached, "who approves": leads}
     assert done == {name: name == case and not brought for name in done}, done
+
+
+#: What a pasted correction may teach, and whether it waits: who is in charge does, what something is about doesn't.
+TAUGHT = {
+    "who approves": ("routing.add", "approves invoices.", True),
+    "a lesson about who is in charge": ("lesson.add", "is now in charge of invoices.", True),
+    "what mail is about": ("lesson.add", "", False),
+}
+
+
+@pytest.mark.parametrize("brought", [True, False], ids=["pasted", "typed"])
+@pytest.mark.parametrize("case", TAUGHT)
+def test_what_a_pasted_correction_teaches_never_puts_somebody_in_charge_by_itself(opened, case, brought):
+    """The learning after a pasted correction reads the same pasted words: who does or approves a kind of work waits
+    for a yes there too, and an ordinary lesson is in use at once. Typed, each is in use at once."""
+    from engine import learn
+
+    ws, cfg, store = opened
+    with store.transaction() as tx:
+        todo = tx.create(
+            "action",
+            {"text": "Pay the hall invoice", "owners": [{"person": cfg.workspace.user.person}]},
+            WriteContext(actor="pm", trust="trusted", op="test"),
+        ).id
+    them = next(p for p in store.read().list("person") if p.id != cfg.workspace.user.person)
+    name, rest, waits = TAUGHT[case]
+    who = them.data["full_name"]
+    words = f"{who} {rest}" if rest else "Hall mail is about the spring move."
+    _request, signal = request_change(ws, store, cfg, "action", todo, words, brought=brought)
+    assert bool(store.read().get("signal", signal).data.get("pasted")) is brought
+    op = {"op": name, "text": words, "evidence": {"quote": words}}
+    if name == "routing.add":
+        op.update(topic="approving invoices", person=them.id)
+    (queued,) = [r for r in store.read().list("request") if r.data["task"] == learn.TASK]
+    set_responder(lambda task: json.dumps({"summary": "Learned.", "topic": "invoices", "ops": [op]}))
+    run(opened, queued.id)
+    (ended,) = [c for c in store.read().list("changeset") if c.data.get("request") == queued.id]
+    expected = "held" if waits and brought else "applied"
+    assert [o["status"] for o in ended.data["ops"]] == [expected], ended.data["ops"]
+    kind = "routing_entry" if name == "routing.add" else "lesson"
+    active = [r for r in store.read().list(kind) if r.data["status"] == "active" and r.data["text"] == words]
+    assert bool(active) is (expected == "applied")
+
+
+@pytest.mark.parametrize("brought", [True, False], ids=["pasted", "typed"])
+def test_a_new_owner_said_in_pasted_words_marks_the_correction_as_pasted(opened, brought):
+    """Handed-in words that give a to-do the assistant made to somebody else are a correction to learn from; pasted
+    ones say so, and the learning after them reads that."""
+    from engine import learn
+
+    ws, cfg, store = opened
+    with store.transaction() as tx:
+        todo = tx.create(
+            "action",
+            {"text": "Pay the hall deposit", "owners": [{"person": cfg.workspace.user.person}]},
+            WriteContext(actor="assistant", trust="trusted", op="test"),
+        ).id
+    them = next(p for p in store.read().list("person") if p.id != cfg.workspace.user.person)
+    words = f"{them.data['full_name']} pays the hall deposit from now on."
+    op = {"op": "action.owners", "id": todo, "owners": [them.id], "evidence": {"quote": words}}
+    set_responder(lambda task: json.dumps({"summary": "Done.", "ops": [op]}))
+    run(opened, handed(opened, note=words, brought=brought).request)
+    assert [o["person"] for o in store.read().get("action", todo).data["owners"]] == [them.id]
+    (signal,) = [s for s in store.read().list("signal") if s.data["kind"] == "change_requested"]
+    assert bool(signal.data.get("pasted")) is brought
+    (queued,) = [r for r in store.read().list("request") if r.data["task"] == learn.TASK]
+    assert learn.from_pasted(store.read(), queued.data) is brought

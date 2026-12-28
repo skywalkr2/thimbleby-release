@@ -47,12 +47,15 @@ GUESS_KINDS = ("lesson", "routing_entry")
 _ANY_POWER = "This could decide who gets something, who is trusted, what is paid, or what is deleted or closed."
 #: Why a step that would teach the assistant something waits, by the check that holds it.
 GIVES_POWER, CANT_TELL, KNOWN_OTHERWISE = "gives-power", "cant-tell", "known-otherwise"
+IN_CHARGE = "in-charge"
 WAITS = {
     GIVES_POWER: f"{_ANY_POWER} It isn't used unless you say yes.",
     CANT_TELL: "More than one message says this, and it isn't clear that it only says what something is. It isn't used "
     "unless you say yes.",
     KNOWN_OTHERWISE: "This says something else than what is in use for the same word. That stays in use until you say "
     "yes to this.",
+    IN_CHARGE: "This says who does or approves a kind of work, and it comes from words you pasted. It isn't used "
+    "unless you say yes.",
 }
 #: What in a piece of learning gives power (`learning_effects.power_in`), as the person is told why it waits.
 _NAMES = {
@@ -191,6 +194,9 @@ class Standing:
     #: True for a restatement the assistant makes from one of the person's corrections: their act, so what it only
     #: describes is active at once.
     corrected: bool = False
+    #: True for a correction that holds words the person pasted: they may be somebody else's, so what they teach about
+    #: who is in charge of a kind of work waits.
+    pasted: bool = False
     #: True when the app wrote the words itself from what the person pressed, with only a sender's address put in: the
     #: address says which mail the entry is about, and gives nobody anything.
     app_worded: bool = False
@@ -426,6 +432,8 @@ def _would_wait(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str
             return None
         if not corrected or twin.data.get("kept_by") is not None:
             return KNOWN_OTHERWISE
+    if st.pasted and learning_effects.puts_in_charge(kind, data):
+        return IN_CHARGE
     reads = {"assistant": _assistant(st.cfg), "postal": postal_patterns(st.cfg)}
     if st.app_worded or not learning_effects.needs_yes(
         kind, data, corrected=corrected, own=st.origin == "person", **reads

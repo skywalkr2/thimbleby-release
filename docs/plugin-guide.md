@@ -2444,6 +2444,7 @@ A correction by the person, the measure of how well the assistant does. The engi
 | `run` | str \| None | `None` | The id of the AI run whose work was corrected, when there was one. |
 | `changeset` | str \| None | `None` | The id of the changeset the correction is about, when there is one. |
 | `note` | str \| None | `None` | What the person said or changed, if anything. |
+| `pasted` | bool | `False` | Whether the note holds words the person pasted and sent as theirs. They may be somebody else's, so what they teach about who does or approves a kind of work waits for the person's yes. |
 | `person` | str \| None | `None` | The person who made the correction, when it is counted for them (a missed one). |
 | `corrected` | list[str] | `[]` | The ids of the questions or other records a send back of chosen items sent back, or an Undo took back, when the items made or changed records. |
 | `resolved_by` | str \| None | `None` | Set when the redo that answered this correction added nothing and instead named a question that was already open as covering what was corrected: that question's id. |

@@ -135,6 +135,20 @@ def needs_yes(
     return any(plain_wording.tells_to_act(_HELD_BACK.sub(" ", said)) for said in fields)
 
 
+#: Wording that says who does, decides or answers for a kind of work.
+_IN_CHARGE = re.compile(
+    r"\b(?:in charge|responsible|accountable|(?:contact|owner|lead|boss|approver) (?:for|of)|takes? (?:over|care of)"
+    r"|looks? after|signs? off|signs for|answers|approves?|decides?|handles|manages|leads|owns|owes|pays"
+    r"|zuständig|verantwortlich|kümmert|entscheidet|genehmigt|unterschreibt|übernimmt|leitet|bezahlt|zahlt)\b",
+    re.IGNORECASE,
+)
+
+
+def puts_in_charge(kind: str, data: Mapping[str, Any]) -> bool:
+    """Whether a piece of learning says who does, decides or answers for a kind of work. Every routing entry does."""
+    return kind == "routing_entry" or bool(_IN_CHARGE.search(_wording(kind, data)))
+
+
 def effect(kind: str, data: Mapping[str, Any], *, assistant: str | None = None, postal: Sequence[str] = ()) -> str:
     """`describes`, `power` or `unsure` for a piece of learning of this kind with this content. A kind that is not one
     of the describing kinds, a lesson that reaches a whole kind of work, content that names a destination, an account,
