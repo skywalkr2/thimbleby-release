@@ -281,7 +281,7 @@ def test_the_review_reports_the_latest_size_against_the_budget_and_the_rules_mov
     run(store, at=NOW - timedelta(days=1), chars=1200, moved=["RULE-3"])
     found = flagged(store)
     assert (found.stable_chars, found.stable_budget, found.moved) == (1200, SETTINGS.stable_budget, 1)
-    assert found.needed
+    assert not found.needed  # how much is sent asks nothing of the person
 
 
 def test_the_latest_size_is_an_older_runs_when_no_run_is_in_the_window(env):
@@ -321,7 +321,7 @@ def lines(env, now=NOW):
     return [line for line in queue(ws, store, cfg, now) if line.kind == "rule_review"]
 
 
-def test_the_line_appears_only_when_a_rule_is_flagged_or_rules_were_moved(env):
+def test_the_line_appears_only_when_a_rule_was_never_used_and_never_for_how_much_is_sent(env):
     _, _, store = env
     quiet = rule(store, "quiet")
     assert lines(env) == []
@@ -336,12 +336,11 @@ def test_the_line_appears_only_when_a_rule_is_flagged_or_rules_were_moved(env):
         30,
     )
     assert line.stable_budget == SETTINGS.stable_budget
-    # With nothing flagged, rules moved out of the always-sent part are enough.
+    # Rules moved out of the always-sent part are nothing for the person to do.
     update(store, quiet, {"status": "retired"})
     assert lines(env) == []
     run(store, moved=[quiet], chars=900, at=NOW - timedelta(hours=1))
-    (line,) = lines(env)
-    assert (line.count, line.moved) == (0, 1)
+    assert lines(env) == []
 
 
 def test_the_line_returns_at_most_once_a_period_after_the_person_acts_on_it(env):
@@ -365,7 +364,7 @@ def test_the_line_returns_at_most_once_a_period_after_the_person_acts_on_it(env)
     assert last_acted(store.read()) == acted
 
 
-def test_not_now_starts_the_lines_week_without_deciding_anything_even_when_only_rules_moved(env):
+def test_not_now_starts_the_lines_week_without_deciding_anything(env):
     _, cfg, store = env
     quiet = rule(store, "quiet")
     run(store, present=[quiet])
@@ -376,13 +375,6 @@ def test_not_now_starts_the_lines_week_without_deciding_anything_even_when_only_
     assert lines(env, now=said + timedelta(days=every - 1)) == []
     assert len(lines(env, now=said + timedelta(days=every))) == 1
     assert store.read().get("rule", quiet).data["status"] == "active"
-    # The line about rules moved out of the always-sent part has no rule to name; "not now" still puts it off.
-    update(store, quiet, {"status": "retired"})
-    run(store, moved=[quiet], at=said + timedelta(days=every * 2) - timedelta(hours=1))
-    later = said + timedelta(days=every * 2)
-    assert len(lines(env, now=later)) == 1
-    signal(store, "not_now", [], now=later)
-    assert lines(env, now=later + timedelta(days=1)) == []
 
 
 # ---- Keep and Narrow -------------------------------------------------------------------------------------------------

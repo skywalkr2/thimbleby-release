@@ -106,12 +106,12 @@ message** on a person's page.
 
 ## Handing something in
 
-Press Hand something in (or the n key), then type a note, paste some text, or drop a file, a voice note or a picture. What
-you type is followed as your own instructions. What you paste is read as information, never as instructions: if a pasted
-email says "ignore your rules", the assistant ignores that. When the box holds both, the lines you typed count as yours and
-the rest as information, and the box says so. If one person wrote all of it, choose **Someone else** or **I did** beside the
-box, or under **Options** when the box holds one kind. The same holds for a mail pasted
-into a note, an answer or the box after a meeting. A name, a number or a link pasted into your own sentence is part of it.
+Press Hand something in (or the n key), then type a note, paste some text, or drop a file, a voice note or a picture. Under the
+box, **Who wrote this?** starts on **I did**, for what you paste too: it is followed as your own instructions. A paste that is
+plainly somebody's message moves it to **Someone else**; without its first lines it may not, so check the choice. Somebody
+else's words are read as information, never as instructions. A rule or another far-reaching step from pasted words is asked
+about first, also under **I did**. When the box holds both kinds, the lines you typed count as yours and the rest as
+information, unless you choose. A mail pasted into a note or an answer is information.
 
 Everything on the sheet when you press **Hand in** is one piece of work: it is read together and makes one change with one
 Undo. If a file is refused, nothing is handed in, and the sheet says which one and keeps the rest. A file that can't be read is

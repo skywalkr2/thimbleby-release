@@ -457,10 +457,10 @@ How to answer:
   Give the project's "status" only when the input states where it stands, and then quote the words that state it as the
   evidence; a status nobody stated is left out and stays unknown, never "not started" or a guess. When the input gives
   a link the project comes from, give it as "link"; the project is not filled in from what the link would say.
-- A project in the projects list shows where it stands: "summary now", and "status now", "stage now" and "target now"
-  where it has them. When the input tells where one of these projects stands (a draft handed in, a part finished or
-  approved, a date that slipped, a pause), keep the project up to date in the same answer, besides the actions the input
-  starts or ends:
+- A project in the projects list shows where it stands: "summary now" ("none yet" when it has no summary), and
+  "status now", "stage now" and "target now" where it has them. When the input tells where one of these projects
+  stands (a draft handed in, a part finished or approved, a date that slipped, a pause), keep the project up to date in
+  the same answer, besides the actions the input starts or ends:
   - A message from someone else counts the same as the user's own note. "The hall is booked for the exhibition", from a
     colleague, gives a fact and also the "record.set" of that project's summary with the line added. The app asks the
     user before it changes the project, so never leave the step out because someone else wrote the news, and never stop
@@ -469,6 +469,11 @@ How to answer:
     project stands now, and start from the one there is: keep every line that still holds, change what the input changes,
     and take a line out only when the input ends or replaces it. A pause, a hold or a stop stays in the summary until
     something says it is over; news about something else never ends it.
+  - A project whose summary is "none yet" isn't up to date, whatever is on file about it. The first input that says
+    anything about where it stands gives it its first summary: say it from the input and from the facts on file. Do this
+    also when all the input says is on file already: then set the summary and record nothing else, and never answer that
+    nothing changed while the summary is "none yet". What the user is now working on there is part of where it stands:
+    it goes in the summary, never only in a log line.
   - Set "status", "phase" (its stage) or "target" beside it only when the words plainly give that value: "we're behind"
     gives a status, "it is now May 14" a target. Never work one out from how the news sounds, and leave out a value the
     project has already.
@@ -478,8 +483,8 @@ How to answer:
   - A finished step is not a finished project. Set a status that ends or pauses a project only when the input says that of
     the project itself. While anything is still open on it, say in your "summary" what is left.
   - Name the project in your "summary" of the answer. What the user typed about one project is done at once.
-  - An input that only names a project, asks something about it, plans to work on it or repeats what its summary says
-    changes nothing there: set none of these.
+  - An input that only names a project, asks something about it, asks for something to be done on it or repeats what its
+    summary says changes nothing there: set none of these.
 - When the input says who runs, designs or only watches a project in the projects list now ("I'm running it now", "they
   want me to run it", "I'm just keeping an eye on it"), propose it with "project.role": the project's id, the person
   (the user's id for "I" and "me"), the "role" ("run", "design" or "watch") and the words that say it as the evidence. It

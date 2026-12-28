@@ -112,16 +112,14 @@ async function handIn(page: Page, c: Case) {
   await page.getByRole("button", { name: "Hand something in" }).first().click();
   const box = page.getByLabel("Paste or type it here");
   if (c.pasted) {
-    // Words brought in are someone else's; what to do with them is the optional line.
+    // Somebody else's words: said under the box, and what to do with them is the optional line.
     await pasteIn(box, c.pasted);
+    await page.getByRole("radio", { name: "Someone else" }).click();
     if (c.note) {
-      // What to do with it is one of the choices under Options.
-      await page.getByText("Options", { exact: true }).click();
       await page.getByLabel(/Anything to do with it/).fill(c.note);
     }
   } else {
-    await page.getByText("Options", { exact: true }).click();
-    await page.getByRole("radio", { name: "I did" }).click();
+    await expect(page.getByRole("radio", { name: "I did" })).toBeChecked();
     await box.fill(c.note ?? "");
   }
   await page.getByRole("button", { name: "Hand in", exact: true }).click();

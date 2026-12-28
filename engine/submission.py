@@ -102,6 +102,7 @@ def hand_in(
     pasted: str = "",
     files: Sequence[GivenFile] = (),
     mine: bool = False,
+    brought: bool = False,
     project: str | None = None,
     data_level: str | None = None,
     from_person: str | None = None,
@@ -109,15 +110,16 @@ def hand_in(
     now: datetime | None = None,
 ) -> Submitted:
     """Hand in everything one press sent. Anything that can't be taken refuses all of it, naming the file, before
-    anything is saved. `mine`: the person said they wrote the documents. `key` marks the press: the same things sent
-    again under the same key give back what the first became, so a second press never makes a second request."""
+    anything is saved. `mine`: the person said they wrote the documents. `brought`: the note holds words they pasted and
+    handed in as theirs, so a step that reaches further than the work asks first. `key` marks the press: the same things
+    sent again under the same key give back what the first became, so a second press never makes a second request."""
     note, pasted = note.strip(), as_text(pasted).strip()
     if not note and not pasted and not files:
         raise IntakeError("Nothing to hand in: add a note, paste something or add a file.")
     view = store.read()
     if project is not None and view.get("project", project) is None:
         raise IntakeError(f"There is no project {project}.")
-    press = _press(key, note, pasted, files, [mine, project, data_level, from_person])
+    press = _press(key, note, pasted, files, [mine, brought, project, data_level, from_person])
     if (before := _already(view, press)) is not None:
         return before
     note, pasted = one_line_ending(note), one_line_ending(pasted)
@@ -192,6 +194,7 @@ def hand_in(
                 **({"pointed": pointed} if pointed else {}),
                 **({"parts": kept} if parts else {}),
                 **({"press": press} if press else {}),
+                **({"note_brought": True} if brought and note else {}),
             },
             _PM,
         ).id

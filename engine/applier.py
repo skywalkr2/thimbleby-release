@@ -1896,9 +1896,9 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         # waits for the person like any input. What is added to what the assistant learned has its own rule below.
         if (
             ctx.store.plugins.tiers.get(name) == "system"
-            and name not in KNOWLEDGE_ADD_OPS
+            and (name not in KNOWLEDGE_ADD_OPS or (name == "rule.add" and _note_brought(view, ctx)))
             and not _describing_update_from_learning(view, ctx, op)
-            and not _from_pm(view, ctx)
+            and (not _from_pm(view, ctx) or (_note_brought(view, ctx) and name not in _WITHIN_THE_WORK))
             and not ctx.confirmed_by_pm
         ):
             request = view.get("request", ctx.inputs.request)
@@ -1912,7 +1912,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         # What the assistant learned is in use at once. Only learning that grants power, or that says something else
         # than what is in use for the same word, waits for the person's yes. A rule typed beside outside words is asked
         # about below, for its own reason.
-        if name in KNOWLEDGE_ADD_OPS and not ctx.confirmed_by_pm and _rule_beside_note(view, ctx, op) is not False:
+        elif name in KNOWLEDGE_ADD_OPS and not ctx.confirmed_by_pm and _rule_beside_note(view, ctx, op) is not False:
             taught = knowledge.held_step(view, op, _standing(view, ctx, op))
             if taught is not None:
                 problems.append(Problem(taught[0], "hold", i, taught[1]))
@@ -2740,6 +2740,17 @@ def _from_pm(view: Any, ctx: Context) -> bool:
         and ctx.inputs.trust == "trusted"
         and not is_reported(_source_data(view, request))
     )
+
+
+#: Steps with a tier of their own that stay inside the work the person hands in: a project, who runs it, an agenda.
+_WITHIN_THE_WORK = frozenset({"project.add", "project.role", "agenda.add"})
+
+
+def _note_brought(view: Any, ctx: Context) -> bool:
+    """Whether the person's note holds words they pasted and handed in as theirs. It is their note for the work itself;
+    a step that reaches further, or learning that grants power, waits for their yes all the same."""
+    request = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
+    return request is not None and bool(request.data.get("note_brought"))
 
 
 def _asked_by_pm(view: Any, ctx: Context) -> bool:
@@ -6914,8 +6925,23 @@ def _own_note_kept_nothing(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     level = ctx.cfg.checks.lints.get(name, "off")
     if level == "off" or ctx.actor == "pm" or ctx.confirmed_by_pm or cs.ops:
         return []
-    if not own_note_text(ctx.store.read(), ctx):
+    view = ctx.store.read()
+    typed = own_note_text(view, ctx)
+    if not typed:
         return []
+    if (project := project_news.without_summary(view, ctx.cfg, typed)) is not None:
+        return [
+            Problem(
+                name,
+                level,
+                None,
+                f"This answer changes nothing, and the project {project.id} has no summary yet. If the person's "
+                "note says anything of where it stands, set its first summary (record.set, kind project, field "
+                "summary) from the note and what is on file about it, quoting the note, and add nothing that is on "
+                "file already. If the note says nothing of the kind, answer again as you did: your answer stands "
+                "either way.",
+            )
+        ]
     return [
         Problem(
             name,
@@ -9527,7 +9553,11 @@ def _standing(tx: Tx, ctx: Context, op: Any = None) -> knowledge.Standing:
         ctx.actor == "pm"
         or ctx.confirmed_by_pm
         or typed
-        or ((_from_pm(tx, ctx) or _own_note_op(tx, ctx, op)) and _words_are_theirs(ctx, op))
+        or (
+            (_from_pm(tx, ctx) or _own_note_op(tx, ctx, op))
+            and _words_are_theirs(ctx, op)
+            and not _note_brought(tx, ctx)
+        )
     )
     request = tx.get("request", ctx.inputs.request) if ctx.inputs.request else None
     reported = request is not None and request.data["origin"] in ("input", "pm")

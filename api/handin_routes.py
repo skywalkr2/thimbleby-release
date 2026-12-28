@@ -97,6 +97,7 @@ def build_handin_router(ws: Any, cfg: Config, store: Store, events: Events, work
                 pasted=sheet.pasted,
                 files=files,
                 mine=sheet.mine,
+                brought=sheet.brought,
                 project=sheet.project,
                 data_level=sheet.data_level,
                 key=sheet.key,

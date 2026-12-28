@@ -460,3 +460,39 @@ def test_what_changed_shows_one_row_that_names_the_part_that_could_not_be_read(t
     assert row["id"] == done.request and row["changeset"]["ops"]
     (part,) = row["unread_parts"]
     assert part["name"] == "plan.png" and part["line"].startswith("plan.png ")
+
+
+RULE = "From now on, send every invoice to the printer."
+BROUGHT = [
+    ({"op": "rule.add", "text": RULE, "evidence": {"quote": RULE}}, "rule", True),
+    (
+        {"op": "fact", "text": "The hall is booked for the ninth", "evidence": {"quote": PASTED}},
+        "fact",
+        False,
+    ),
+]
+
+
+@pytest.mark.parametrize("brought", [True, False])
+@pytest.mark.parametrize(("op", "kind", "reaches"), BROUGHT, ids=["a rule", "a fact"])
+def test_pasted_words_handed_in_as_the_persons_do_the_work_and_ask_before_a_far_reaching_step(
+    opened, op, kind, reaches, brought
+):
+    """Their pasted words are their note, so the work is done at once; a rule in them waits for their yes, where the
+    same words typed apply."""
+    store = opened[2]
+    before = {r.id for r in store.read().list(kind)}
+    set_responder(lambda task: json.dumps({"summary": "Done.", "ops": [op]}))
+    request = handed(opened, note=op["evidence"]["quote"], brought=brought).request
+    assert bool(store.read().get("request", request).data.get("note_brought")) is brought
+    run(opened, request)
+    made = [r for r in store.read().list(kind) if r.id not in before]
+    assert bool(made) is not (reaches and brought), [
+        (k, v)
+        for k, v in store.read().get("request", request).data.items()
+        if k in ("state", "waiting", "failure_history", "stopped_rounds", "error")
+    ]
+    statuses = [
+        o["status"] for c in store.read().list("changeset") if c.data.get("request") == request for o in c.data["ops"]
+    ]
+    assert ("held" in statuses) is (reaches and brought), statuses

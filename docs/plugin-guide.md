@@ -1865,6 +1865,7 @@ A unit of work for the assistant. The engine creates it when something is handed
 | `range_account` | str \| None | `None` | The AI account the estimate was priced on: the first one that may see the material and whose model's context window holds the packet and its answer. |
 | `spend_cap_usd` | float \| None | `None` | The most the request may spend in all under the person's go: what it had spent before the go plus the high figure; none until the first dispatch after a go. |
 | `note` | str \| None | `None` | The person's own words that came with the request. |
+| `note_brought` | bool | `False` | The note holds words the person pasted and handed in as their own. It is their note, and a step from it that reaches further than the work (a rule, trust, money, deleting) waits for their yes. |
 | `person_note` | str \| None | `None` | The person's own words added to work an outside input started (bringing a set-aside mail in): theirs, so trusted, while the input stays outside. |
 | `earlier_note` | str \| None | `None` | For work done again that the person didn't start (an add-on, a schedule or an outside input did): the note that work had. It isn't the person's words, so it is always shown as from outside; `note` holds only what the person said. |
 | `about_items` | list[str] | `[]` | For work sent back over single items: the titles of those items, so the new run knows which ones the person's note is about. The person didn't write them, so they are shown as data beside the note, never in it. |

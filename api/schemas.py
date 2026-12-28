@@ -44,6 +44,9 @@ class HandInSheet(BaseModel):
     pasted: str = Field("", description="What they brought in: outside content.")
     files: list[HandInFile] = Field(default_factory=list)
     mine: bool = Field(False, description="The person said they wrote what they handed in.")
+    brought: bool = Field(
+        False, description="The note, or part of it, was pasted: it goes in as theirs, and a far-reaching step asks."
+    )
     data_level: Literal["open", "internal", "restricted"] | None = None
     project: str | None = None
     key: str | None = Field(

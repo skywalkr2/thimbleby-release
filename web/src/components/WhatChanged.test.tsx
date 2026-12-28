@@ -605,6 +605,9 @@ test("a request that ended well after return rounds says how many rounds it took
   });
   renderApp(<WhatChanged />);
   expect(await screen.findByText("Sent back 2 times before it was right")).toBeInTheDocument();
+  // What was said to the assistant stands behind its own name, closed, never among the words for the person.
+  expect(screen.queryByText(/The quote isn't in the input\./)).toBeNull();
+  await userEvent.setup().click(screen.getByRole("button", { name: "What the app said to Helper" }));
   expect(screen.getByText(/The quote isn't in the input\./)).toBeInTheDocument();
   expect(screen.getByText(/A date was left out\./)).toBeInTheDocument();
   expect(screen.queryByText("The last answer it gave")).toBeNull();

@@ -406,11 +406,9 @@ test("what was handed in with no AI account is counted on the line with the true
   await waitFor(() => expect(calls.find((c) => c.route === "POST requests/req-1/undismiss")?.body).toEqual({ read_version: 2 }));
 });
 
-test("one rule is singular, and rules only moved out of the always-sent part have their own words", async () => {
-  show([line("rule_review", { key: "one", group: "review", count: 1, days: 14 }), line("rule_review", { key: "moved", group: "review", count: 0, moved: 2 })]);
-  const rows = await screen.findAllByRole("region", { name: "Rules" });
-  expect(rows[0]).toHaveTextContent("Review 1 rule unused in the last 14 days");
-  expect(rows[1]).toHaveTextContent("Review rules now sent only when relevant");
+test("one rule to look over is singular", async () => {
+  show([line("rule_review", { key: "one", group: "review", count: 1, days: 14 })]);
+  expect(await screen.findByRole("region", { name: "Rules" })).toHaveTextContent("Review 1 rule unused in the last 14 days");
 });
 
 test("the catch-up learning runs are one line with the count and the total, and Go starts them all", async () => {

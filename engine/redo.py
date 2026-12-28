@@ -19,6 +19,7 @@ from engine.storage import WriteContext
 CARRIED = (
     "task",
     "person_note",
+    "note_brought",
     "earlier_note",
     "about_items",
     "answers",

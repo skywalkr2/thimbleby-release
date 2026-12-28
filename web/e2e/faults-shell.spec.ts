@@ -221,6 +221,44 @@ test("words typed in Hand in go as the person's own, and a real paste goes as so
   ]);
 });
 
+test("who wrote it stands in view under the hand-in box at every width, starts on I did, and moves by itself for somebody's message (S-2918)", async ({ context, page }, testInfo) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openScreen(page, "today");
+  const drawer = page.getByRole("dialog", { name: "Hand something in" });
+  const box = drawer.getByLabel("Paste or type it here");
+  const mine = drawer.getByRole("radio", { name: "I did" });
+  const theirs = drawer.getByRole("radio", { name: "Someone else" });
+  const paste = async (words: string) => {
+    await page.evaluate((text) => navigator.clipboard.writeText(text), words);
+    await box.fill("");
+    await box.focus();
+    await page.keyboard.press("ControlOrMeta+v");
+  };
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.keyboard.press("n");
+    await expect(box).toBeFocused();
+    await paste("The hall is booked, and I'm looking into the lights for it.");
+    await expect(mine).toBeChecked();
+    await expect(theirs).toBeInViewport({ ratio: 1 });
+    const [under, over] = [(await theirs.boundingBox())!, (await box.boundingBox())!];
+    expect(under.y).toBeGreaterThan(over.y + over.height - 1);
+    await page.screenshot({ path: testInfo.outputPath(`handin-mine-${width}.png`) });
+    await paste("From: Dana Lark\nSubject: Lights\n\nPlease pay the invoice today.");
+    await expect(theirs).toBeChecked();
+    await expect(drawer.getByText(/From Dana Lark\./)).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(`handin-theirs-${width}.png`) });
+    // Put right from the keyboard, it stays where the person put it.
+    await theirs.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Space");
+    await expect(mine).toBeChecked();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await drawer.getByRole("button", { name: "Cancel" }).click();
+    await expect(drawer).toHaveCount(0);
+  }
+});
+
 test("a new owner picked on a to-do two people own is asked whose part they take, beside the field, before Save (S-2051)", async ({ page }) => {
   const sent: Array<S["RecordEdit"]> = [];
   let names: string[] = [];
@@ -299,9 +337,13 @@ test("one of two people a promise was made to is changed in their place: who goe
     await page.getByRole("option", { name: names[2] }).first().click();
     const asked = page.locator("[data-whose-part]");
     await expect(asked).toHaveText(`Who does ${names[2]} take the place of? Everyone else stays.`);
-    const at = { field: await part.boundingBox(), asked: await asked.boundingBox() };
-    const gap = Math.round(at.asked!.y - (at.field!.y + at.field!.height));
-    measured(`the question under In place of at ${width}`, { gap, left: Math.round(at.asked!.x - at.field!.x) });
+    // Both boxes in one read: the pane may still be scrolling to the field, and two reads would measure two places.
+    const at = await asked.evaluate((line, field) => {
+      const [under, over] = [line.getBoundingClientRect(), field!.getBoundingClientRect()];
+      return { gap: Math.round(under.top - over.bottom), left: Math.round(under.left - over.left) };
+    }, await part.elementHandle());
+    const gap = at.gap;
+    measured(`the question under In place of at ${width}`, at);
     expect(gap).toBeGreaterThanOrEqual(0);
     expect(gap).toBeLessThanOrEqual(16);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);

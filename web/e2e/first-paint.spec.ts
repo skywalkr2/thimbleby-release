@@ -48,3 +48,13 @@ test("a fresh workspace's first screen is the welcome, with no start screen draw
   expect(first, JSON.stringify(frames)).toBeGreaterThanOrEqual(0);
   expect(frames.slice(0, first + 1).filter((f) => f.shell), JSON.stringify(frames)).toEqual([]);
 });
+
+test("a resize is over only when the page has heard of it, however slow the machine", async ({ page }) => {
+  await page.setContent("<main></main><script>new ResizeObserver(() => (document.body.dataset.heard = String(innerWidth))).observe(document.body)</script>");
+  const devtools = await page.context().newCDPSession(page);
+  await devtools.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  for (const width of [1440, 390, 1024, 320, 768, 480, 1280, 360]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await page.evaluate(() => document.body.dataset.heard)).toBe(String(width));
+  }
+});

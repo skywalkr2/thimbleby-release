@@ -309,6 +309,7 @@ test.describe.serial("journeys", () => {
       await page.getByRole("button", { name: "Hand something in" }).first().click();
       // What came in from someone else, so it is brought in as a paste is, not typed.
       await pasteIn(page.getByLabel("Paste or type it here"), text);
+      await page.getByRole("radio", { name: "Someone else" }).click();
       await page.getByRole("button", { name: "Hand in", exact: true }).click();
       // The change is Handled's when it needs no decision (design 7.7), so it is waited for by what the server lists.
       await expect

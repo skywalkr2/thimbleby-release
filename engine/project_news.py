@@ -99,6 +99,17 @@ def names_only(view: Any, cfg: Any, typed: str, project: str, *, given: bool = F
     return named <= {p.id for p in chain(view, project)}
 
 
+def without_summary(view: Any, cfg: Any, typed: str) -> Any | None:
+    """The one project the person's note is about, when nobody has summed it up yet; None otherwise."""
+    from engine.knowledge_section import projects_named_in
+
+    for project in projects_named_in(view, typed, cfg):
+        stored = view.get("project", project)
+        if not str(stored.data.get("summary") or "").strip() and names_only(view, cfg, typed, project):
+            return stored
+    return None
+
+
 def _names(view: Any, project: str) -> list[str]:
     data = view.get("project", project).data
     return [n.casefold() for n in (data.get("name"), *(data.get("aliases") or [])) if n and n.strip()]

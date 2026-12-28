@@ -92,6 +92,7 @@ test("S-1136, S-1137: a command-line account added in setup is ready on every sc
   const drawer = page.getByRole("dialog", { name: "Hand something in" });
   const note = `Ask the printer for the proof copies by Friday (${Date.now()})`;
   await pasteIn(drawer.getByLabel("Paste or type it here"), note);
+  await drawer.getByRole("radio", { name: "Someone else" }).click();
   // S-1196: the form says private, and why, in the same word and the same reason the stopped line then gives.
   await expect(drawer).toContainText("isn't allowed to see private material yet", LOADED);
   await expect(drawer).toContainText("It counts as private because it is on the Personal side.", LOADED);

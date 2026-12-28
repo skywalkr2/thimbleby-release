@@ -67,7 +67,7 @@ class RuleReview:
 
     @property
     def needed(self) -> bool:
-        return bool(self.flagged) or self.moved > 0
+        return bool(self.flagged)
 
 
 def _at(stamp: Any) -> datetime | None:
@@ -155,8 +155,8 @@ def last_acted(view: Any) -> datetime | None:
 
 
 def due(view: Any, settings: KnowledgeSettings, now: datetime, found: RuleReview | None = None) -> bool:
-    """Whether the review is offered now: something is flagged or rules were moved, and the person hasn't acted on
-    it (or said "not now") within `rule_review_every_days`."""
+    """Whether the review is offered now: a rule is flagged, and the person hasn't acted on it (or said "not now")
+    within `rule_review_every_days`. Rules moved out of the always-sent part are nothing for the person to do."""
     found = found if found is not None else review(view, settings, now)
     if not found.needed:
         return False

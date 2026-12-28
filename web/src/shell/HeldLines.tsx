@@ -1468,7 +1468,7 @@ function RuleReviewLine(props: { line: Line; onOpen?: () => void; onOpenKnowledg
   const { t, tn } = useWords();
   const act = useAct();
   const { line } = props;
-  const text = line.count > 0 ? tn("queue.rule_review", line.count, { days: line.days ?? "" }) : t("queue.rule_review.moved");
+  const text = tn("queue.rule_review", line.count, { days: line.days ?? "" });
   // Not now puts the line off; it doesn't answer it, so it is in the menu with what it does, not a button beside the answer.
   const notNow = () =>
     void act(api.ruleReviewNotNow, (put) => ({

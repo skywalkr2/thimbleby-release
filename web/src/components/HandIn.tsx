@@ -1,7 +1,8 @@
-// Handing something in (design 7.6): one box, and whose words are in it. What the person types is their own note (trusted); what they
-// paste, drop or hand in is material, never instructions, with an optional line of their own saying what to do with it. In a box that
-// holds both, the lines they typed are their note and the rest is material, which the box says beside itself; otherwise the choice is
-// under Options. One press sends the words, the paste and every file in one call: one piece of work, or none of it. It opens as a drawer from the right (a full-screen sheet on a phone), so the screen
+// Handing something in (design 7.6): one box, and right under it whose words are in it. It starts on theirs, for pasted words too, and
+// moves to someone else's by itself when a paste is plainly a message somebody sent (`sentBySomebody`), until the person says which. Their
+// own words are their note (trusted; pasted ones are marked so, and a far-reaching step asks first); someone else's are material, never
+// instructions, with an optional line of their own saying what to do with it. In a box that holds both, the lines they typed are their note
+// and the rest is material, which the box says beside itself. One press sends the words, the paste and every file in one call: one piece of work, or none of it. It opens as a drawer from the right (a full-screen sheet on a phone), so the screen
 // it was opened from stays in view. The X, Esc, a click outside and Back close it at once: what was in it is kept (`lib/kept-sheet.ts`)
 // and is there when it is opened again. Cancel lets it go.
 import { useQuery } from "@tanstack/react-query";
@@ -24,7 +25,7 @@ import type { HandInAbout } from "../lib/open-hand-in";
 import type { PasteIt } from "../lib/paste-it";
 import { dropSheet, keepSheet, newestSheet, newKey, sentOf, sheetHanded, sheetNotSent, sheetOpened, sheetSent, type KeptSheet, type Left, type OpenSheet } from "../lib/kept-sheet";
 import { apart, authorOf, broughtText, useOwnWords } from "../lib/own-words";
-import { speakerOf, type PastedThing } from "../lib/paste";
+import { sentBySomebody, type PastedThing } from "../lib/paste";
 import { useStagedFiles } from "../lib/staged-files";
 import { useToasts } from "../lib/toasts";
 import { StagedFileList } from "../ui/StagedFileList";
@@ -83,7 +84,9 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
   const [picked, setPicked] = useState<Whose | null>(kept?.picked ?? null);
   const author = authorOf(box);
   const mixed = author === "mixed" && !fixed;
-  const whose: Whose = picked ?? (author === "mine" ? "mine" : "others");
+  const me = useQuery({ queryKey: ["me"], queryFn: api.me, retry: false });
+  const sent = author === "others" ? sentBySomebody(text, me.data?.full_name) : null;
+  const whose: Whose = picked ?? (mixed || sent ? "others" : "mine");
   // A box that holds both, with nothing said about it: the lines they typed are theirs, the rest is what they brought in.
   const split = mixed && picked === null ? apart(box) : null;
   const brought = split ? split.brought : text;
@@ -142,7 +145,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
     const both = (...parts: string[]) => parts.filter((part) => part.trim() !== "").join("\n\n");
     if (split) return { note: both(split.typed, todo), pasted: split.brought };
     if (whose === "others") return { note: todo, pasted: text };
-    return { note: picked === null ? both(text, todo) : text, pasted: "" };
+    return { note: picked === null || fixed ? both(text, todo) : text, pasted: "" };
   };
   const contents = (): KeptSheet => ({ key, box, fixed, todo, picked, sensitivity, project, about: about && { project: about.project, name: about.name }, explain, files: staged.map((row) => row.file), left });
   /** What becomes of the sheet once it was handed in: what went leaves it, and what the person added since stays, with nothing moved under
@@ -205,6 +208,7 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
     sheetSent(now);
     const sheet: HandInSheet = { ...words(), key };
     if (picked === "mine") sheet.mine = true;
+    if (whose === "mine" && (author === "others" || author === "mixed")) sheet.brought = true;
     if (sensitivity) sheet.data_level = sensitivity;
     if (project) sheet.project = project;
     let waits: Waits = false;
@@ -259,8 +263,11 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
   // A file handed in is done as it is: with nothing typed, the way out says Done, and the Hand in beside it says why it waits.
   const finished = staged.length === 0 && fileRows.some((row) => row.sent) && !text.trim();
   // Their own line: for someone else's words, for a file, and as long as it holds words they typed there before the box showed whose it is.
-  const lineShown = whose === "others" || (picked === null && (staged.length > 0 || todo.trim() !== ""));
-  const speaker = whose === "others" ? speakerOf(brought) : null;
+  const lineShown = whose === "others" || fixed || (picked === null && (staged.length > 0 || todo.trim() !== ""));
+  const message = whose === "others" ? sentBySomebody(brought, me.data?.full_name) : null;
+  const speaker = message?.speaker ?? null;
+  // Nothing is said of who wrote a file until the person says it: a document's own author decides, or they are asked.
+  const onlyFiles = picked === null && !text.trim() && staged.length > 0;
   const dirty = text.trim() !== "" || todo.trim() !== "" || staged.length > 0;
   const choice = (
     <>
@@ -272,10 +279,10 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
           { value: "others", label: t("handin.whose.others") },
           { value: "mine", label: t("handin.whose.mine") },
         ]}
-        value={split ? null : whose}
+        value={split || onlyFiles ? null : whose}
         onChange={setPicked}
       />
-      {whose === "mine" && <p className="hint">{t("handin.whose_hint.mine")}</p>}
+      {whose === "mine" && !onlyFiles && <p className="hint">{t("handin.whose_hint.mine")}</p>}
     </>
   );
   return (
@@ -339,11 +346,11 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
             </Button>
           </span>
         </FormField>
-        {mixed && <FormBlock className="choice">{choice}</FormBlock>}
+        <FormBlock className="choice">{choice}</FormBlock>
         {whose === "others" && (split ? speaker !== null : text.trim() !== "") && (
           <FormBlock>
             <p className="hint" data-handin-source="">
-              {speaker ? `${t(speaker.from ? "handin.source.from" : "handin.source.speaker", { speaker: speaker.name })} ` : ""}
+              {speaker ? `${t(speaker.from ? "handin.source.from" : "handin.source.speaker", { speaker: speaker.name })} ` : message ? `${t("handin.source.message")} ` : ""}
               {split ? "" : t("handin.source.line")}
             </p>
           </FormBlock>
@@ -394,7 +401,6 @@ export function HandIn(props: { onClose: () => void; preset?: PasteIt | null; pa
         <details className="more-options" data-handin-options="">
           <summary>{t("handin.options")}</summary>
           <div className={styles.options}>
-        {!fixed && !mixed && <FormBlock className="choice">{choice}</FormBlock>}
           {severalAccounts && (
           <FormField id="handin-sensitivity" label={t("handin.sensitivity")}>
             <Select

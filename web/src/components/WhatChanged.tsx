@@ -1040,19 +1040,23 @@ function StoppedRounds(props: { item: S["ChangeItem"] }) {
   const tries = new Set(rounds.map((r) => r.attempt)).size;
   // A request that ended well says how many rounds it took; a stopped one says why each was turned down.
   const endedWell = item.state !== "needs_you" && item.state !== "failed";
+  // Those words are written for the assistant, so on a request that ended well they stand behind their own name.
+  const why = (
+    <ul>
+      {rounds.map((r) => (
+        <li key={`${r.attempt}-${r.round}`}>
+          <strong>{tries > 1 ? t("changes.stopped.try_round", { attempt: r.attempt, round: r.round }) : t("changes.stopped.round", { round: r.round })}</strong>{" "}
+          {r.reasons.join(" ")}
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <div data-stopped-rounds="">
       {rounds.length > 0 && (
         <>
           <p className="hint">{endedWell ? tn("changes.rounds.count", rounds.length) : t("changes.stopped.rounds")}</p>
-          <ul>
-            {rounds.map((r) => (
-              <li key={`${r.attempt}-${r.round}`}>
-                <strong>{tries > 1 ? t("changes.stopped.try_round", { attempt: r.attempt, round: r.round }) : t("changes.stopped.round", { round: r.round })}</strong>{" "}
-                {r.reasons.join(" ")}
-              </li>
-            ))}
-          </ul>
+          {endedWell ? <Fold label={t("changes.rounds.why")}>{why}</Fold> : why}
         </>
       )}
       {item.stopped_answer && (

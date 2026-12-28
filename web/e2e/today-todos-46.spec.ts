@@ -306,7 +306,9 @@ test.describe("Today", () => {
     const row = page.locator("[data-handled-work] [data-standing]").first();
     await expect(row).toBeVisible(LOADED);
     await row.getByRole("button", { name: /^What .+ did \(\d+\)/ }).click();
-    await expect(row.locator("[data-handled-result] [data-item]").first()).toBeVisible(LOADED);
+    // The row that was opened, wherever it stands: work handed in meanwhile comes in above it.
+    const opened = page.locator("[data-handled-work] [data-standing]").filter({ has: page.locator("[data-handled-result]") });
+    await expect(opened.locator("[data-handled-result] [data-item]").first()).toBeVisible(LOADED);
     await expect(page.getByRole("main").getByRole("button", { name: /^(Keep|Looks good)/ })).toHaveCount(0);
   });
 

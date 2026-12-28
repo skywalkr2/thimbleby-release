@@ -2006,6 +2006,8 @@ def _projects(
             + (part if role != DEFAULT_ROLE else "")
             + (_stands(view, p) if summaries else "")
             + (f" | summary now: {_marked_if_outside(view, p, now, 'summary')}" if now else "")
+            # Said, so that a run sees there is none and gives the project its first.
+            + (" | summary now: none yet" if summaries and not now else "")
         )
     shown = "\n".join(lines) or "(none)"
     kept = [

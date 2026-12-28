@@ -29,6 +29,11 @@ const HEADER_WORDS = new Set(
 const FROM_LINE = new RegExp(`^(?:${FROM_WORDS.join("|")}):\\s*(.*)$`, "iu");
 const FIELD = /^([\p{L}][\p{L}-]*(?: \p{L}+)?):/u;
 
+/** Words that head a line of somebody's own notes: a line they open names nobody. */
+const NOTE_WORDS = new Set(
+  ["Note", "Notes", "Todo", "To do", "To Do", "Reminder", "Agenda", "Summary", "Update", "Action", "Actions", "Next", "Next steps", "Idea", "Ideas", "Question", "Questions", "Decision", "Decisions", "Meeting", "Project", "Title", "Status", "Goal", "Goals", "Plan", "Today", "Tomorrow", "Yesterday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "Important", "Warning", "Also", "Where", "When", "Who", "What", "Why"].map((word) => word.toLowerCase()),
+);
+
 /** Who a From line names: the name as written, or the address when it gives no name. */
 function namedOn(value: string): string | null {
   const address = /<([^<>]*)>/.exec(value)?.[1] ?? "";
@@ -52,7 +57,36 @@ export function speakerOf(text: string): { name: string; from: boolean } | null 
     return null;
   }
   const match = /^(\p{Lu}[\p{L}'’.-]*(?: \p{Lu}[\p{L}'’.-]*){0,3}):(?:\s|$)/u.exec(lines[start]);
-  return match ? { name: match[1], from: false } : null;
+  return match && !NOTE_WORDS.has(match[1].toLowerCase()) ? { name: match[1], from: false } : null;
+}
+
+/** The line a mail program writes above a message it passes on. */
+const PASSED_ON = /^(?:-{2,}\s*\S.*\S\s*-{2,}|begin forwarded message:)$/i;
+const ADDRESSED = /^(\S.*?)?\s*<[^<>\s]+@[^<>\s]+>/;
+const CLOCK = "\\[?\\d{1,2}[:.]\\d{2}(?:\\s?[AP]M)?\\]?";
+const NAME = "\\p{Lu}[\\p{L}'’.-]*(?: \\p{Lu}[\\p{L}'’.-]*){0,3}";
+/** A chat's line over a message: the name and the time, either one first. */
+const SAID_AT = new RegExp(`^(?:${NAME},?\\s+${CLOCK}|${CLOCK},?\\s+${NAME}:?)$`, "u");
+
+/** Whether a text is plainly a message somebody else sent, by how it begins, and who it names (`speakerOf`): a mail's header lines, a
+ * line that passes a message on, a sender's address, a name and what they said, a chat, or a greeting to the person (`me`, their own
+ * name). Null when nothing says so. The text itself is never changed. */
+export function sentBySomebody(text: string, me = ""): { speaker: { name: string; from: boolean } | null } | null {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return null;
+  const speaker = speakerOf(text);
+  if (speaker || HEADER_WORDS.has(FIELD.exec(lines[0])?.[1].toLowerCase() ?? "")) return { speaker };
+  if (PASSED_ON.test(lines[0]) && lines.length > 1) return { speaker: speakerOf(lines.slice(1).join("\n")) };
+  const sender = lines.slice(0, 3).find((line) => ADDRESSED.test(line));
+  if (sender && lines.length > 1) {
+    const name = namedOn(ADDRESSED.exec(sender)?.[0] ?? "");
+    return { speaker: name ? { name, from: true } : null };
+  }
+  const said = lines.filter((line, n) => SAID_AT.test(line) && lines[n + 1] !== undefined && !SAID_AT.test(lines[n + 1]));
+  if (SAID_AT.test(lines[0]) && said.length > 1) return { speaker: null };
+  const first = me.trim().split(/\s+/)[0]?.toLowerCase();
+  const greeting = /^((?:\S+\s+){0,3})([\p{L}'’-]+)\s*[,!:]?$/u.exec(lines[0]);
+  return first && lines.length > 1 && greeting?.[2].toLowerCase() === first && /[,!:]$/.test(lines[0]) ? { speaker: null } : null;
 }
 
 /** Takes a page-wide paste while `active`, when the cursor is in no field; calls `onPaste` with what was pasted. */

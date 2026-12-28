@@ -102,7 +102,7 @@ function Part(props: { view: Routing; accounts: Account[]; kinds: Kind[] }) {
 const SKIP_WHY = ["no_accounts", "no_cases"];
 
 function Kinds(props: { view: Routing; model: (tier: string) => string }) {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const save = useRoutingSave();
   const tierName = useTierName();
   const label = useKindName();
@@ -149,7 +149,7 @@ function Kinds(props: { view: Routing; model: (tier: string) => string }) {
         const measured = g.kinds.some((k) => tested(k) || k.suggested_tier || whyNot(k));
         return (
           <details key={g.tier} className="more-options" data-kind-group={g.tier}>
-            <summary>{t(changed ? "ai_routing.group_changed" : "ai_routing.group", { work: tierName(g.tier), n: g.kinds.length, changed })}</summary>
+            <summary>{tn(changed ? "ai_routing.group_changed" : "ai_routing.group", g.kinds.length, { work: tierName(g.tier), changed })}</summary>
             <table className={styles.kinds} aria-label={tierName(g.tier)}>
               <thead>
                 <tr>

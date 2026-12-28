@@ -16,7 +16,11 @@ export async function screenReady(page: Page): Promise<void> {
     },
     undefined,
     PAGE_LOAD,
-  );
+  ).catch(async (error: unknown) => {
+    // Which screen it was, and what its mark said: a walk of many screens fails on one of them.
+    const stands = await page.evaluate(() => `${location.hash}, marked ready at ${document.getElementById("main")?.getAttribute("data-ready") ?? "nothing"}`).catch(() => "gone");
+    throw new Error(`The page never came: ${stands}. ${String(error)}`);
+  });
 }
 
 /** Opens a screen by the address after the `#` (none for the first screen) and waits for its ready mark. The token signs the page in,

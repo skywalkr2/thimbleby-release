@@ -3,8 +3,9 @@
 // difference from the machine's clock, so a page reads the day and hour its server reads however long the run has been going; then
 // both tick in real time. (A clock held still would give two reads of `Date.now()` the same value, which the app uses to tell one
 // request from the next and to age a toast; a shift fixed at the start of the run drifts from each server's, which starts when it does.)
-// A spec that makes its own context calls `followServer`.
-import { test as base, type BrowserContext } from "@playwright/test";
+// A spec that makes its own context calls `followServer`. It also makes every resize wait for the new layout (`settleResizes`).
+import { test as base, type BrowserContext, type Page } from "@playwright/test";
+import { laidOut } from "./overflow";
 
 export { expect } from "@playwright/test";
 
@@ -26,8 +27,28 @@ export async function serverDay(baseURL: string | undefined): Promise<string> {
  * from the server (`serverDay`, `momentAt`). */
 export const wallClockStamp = (): string => new Date().toISOString();
 
+const waits = new WeakSet<Page>();
+
+/** Every resize of a context's pages is over only once the page has laid itself out for its new size. The page hears of the size a
+ * frame later than the test does, so on a slow machine a width or a box read at once is of the layout before. */
+export function settleResizes(context: BrowserContext): void {
+  const settle = (page: Page) => {
+    if (waits.has(page)) return;
+    waits.add(page);
+    const resize = page.setViewportSize.bind(page);
+    page.setViewportSize = async (size) => {
+      await resize(size);
+      // A page that is just going elsewhere lays itself out there, at the new size from the start.
+      await laidOut(page).catch(() => undefined);
+    };
+  };
+  context.pages().forEach(settle);
+  context.on("page", settle);
+}
+
 /** Sets the context's pages to the moment of the server at `baseURL`, then lets the page's clock run at its own speed. */
 export async function followServer(context: BrowserContext, baseURL: string | undefined): Promise<void> {
+  settleResizes(context);
   if (!baseURL) return;
   const asked = Date.now();
   const shift = (await serverNow(baseURL)) - asked;

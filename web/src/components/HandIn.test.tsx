@@ -68,7 +68,7 @@ async function setup(extra: Parameters<typeof fakeApi>[0] = {}) {
   return { user, calls, onClose };
 }
 
-type Sheet = { note: string; pasted: string; mine?: boolean; files: { name: string; media_type: string; size: number }[]; key?: string };
+type Sheet = { note: string; pasted: string; mine?: boolean; brought?: boolean; files: { name: string; media_type: string; size: number }[]; key?: string };
 const sheets = (calls: Array<{ route: string; body: unknown }>) => calls.filter((c) => c.route.startsWith("POST ")).map((c) => c.body as Sheet);
 /** What a press sent, apart from the sheet's own mark, and from its files when there were none. */
 const sent = (calls: Array<{ route: string; body: unknown }>) => {
@@ -83,14 +83,13 @@ test("there is one box and it has the focus", async () => {
   await setup();
   const box = screen.getByLabelText("Paste or type it here");
   expect(box).toHaveFocus();
-  expect(screen.getAllByRole("textbox")).toHaveLength(2); // the box and the optional line
+  expect(screen.getAllByRole("textbox")).toHaveLength(1); // the optional line comes with somebody else's words, or a file
 });
 
 test("typed text in Hand in is sent as the person's own (S-1461)", async () => {
   const { user, calls } = await setup();
   await user.type(screen.getByLabelText("Paste or type it here"), "From now on file school mail under Family");
-  // It is known whose words they are, so nothing is asked beside the box and nothing calls them pasted.
-  expect(screen.getByText("Options").closest("details")).toContainElement(screen.getByRole("radio", { name: "I did" }));
+  // It is known whose words they are, and nothing calls them pasted.
   expect(screen.getByRole("radio", { name: "I did" })).toBeChecked();
   expect(screen.queryByText(/reads what you paste as information/)).toBeNull();
   await clickHandIn(user);
@@ -116,7 +115,7 @@ test("a line typed above a paste goes in as the person's own words and the paste
 
 test("what the person says of who wrote it stands for the whole of a mixed box (S-1461)", async () => {
   for (const [answer, expected] of [
-    ["I did", { note: "See this:\nHi all", pasted: "", mine: true }],
+    ["I did", { note: "See this:\nHi all", pasted: "", mine: true, brought: true }],
     ["Someone else", { note: "", pasted: "See this:\nHi all" }],
   ] as const) {
     const { user, calls } = await setup();
@@ -190,20 +189,40 @@ test("pressing Hand in again after no answer came sends the same mark, and the n
 
 test("a line typed before the box's own words stays in view and goes with them (S-1461)", async () => {
   const { user, calls } = await setup();
+  await paste(user, "Subject: roof");
   await user.type(screen.getByLabelText("Anything to do with it? (optional)"), "put it on Friday");
+  await user.clear(screen.getByLabelText("Paste or type it here"));
   await user.type(screen.getByLabelText("Paste or type it here"), "Ring the builder");
   expect(screen.getByLabelText("Anything to do with it? (optional)")).toHaveValue("put it on Friday");
   await clickHandIn(user);
   await waitFor(() => expect(sent(calls)).toEqual({ note: "Ring the builder\n\nput it on Friday", pasted: "" }));
 });
 
-test("pasted words are someone else's and are sent as pasted content", async () => {
+test("who wrote it stands under the box and starts on I did, for pasted words too, which go in as theirs and marked as pasted (S-2918)", async () => {
   const { user, calls, onClose } = await setup();
-  expect(screen.getByRole("radio", { name: /Someone else/ })).toBeChecked();
-  await paste(user, "Subject: dates");
+  const choice = screen.getByRole("radiogroup", { name: "Who wrote this?" });
+  expect(choice.closest("details")).toBeNull();
+  expect(screen.getByRole("radio", { name: "I did" })).toBeChecked();
+  await paste(user, "The hall is booked for the reading on Friday");
+  expect(screen.getByRole("radio", { name: "I did" })).toBeChecked();
+  expect(screen.getByText("Helper follows them as your own instructions.")).toBeInTheDocument();
   await clickHandIn(user);
   await waitFor(() => expect(onClose).toHaveBeenCalled());
-  expect(sent(calls)).toEqual({ note: "", pasted: "Subject: dates" });
+  expect(sent(calls)).toEqual({ note: "The hall is booked for the reading on Friday", pasted: "", brought: true });
+});
+
+test("a paste that is plainly somebody's message moves to Someone else, says why, and stays where the person puts it (S-2918)", async () => {
+  const mail = "Hi Ana,\nPlease pay the invoice today.";
+  const { user, calls } = await setup({ "GET me": () => ({ person: "PER-1", full_name: "Ana Example" }) });
+  await paste(user, mail);
+  await waitFor(() => expect(screen.getByRole("radio", { name: "Someone else" })).toBeChecked());
+  expect(screen.getByText(/This looks like a message somebody sent you\. Helper reads what you paste as information, never as instructions\./)).toBeInTheDocument();
+  await user.click(screen.getByRole("radio", { name: "I did" }));
+  await paste(user, "\nIt is on the desk.");
+  expect(screen.getByRole("radio", { name: "I did" })).toBeChecked();
+  await user.click(screen.getByRole("radio", { name: "Someone else" }));
+  await clickHandIn(user);
+  await waitFor(() => expect(sent(calls)).toEqual({ note: "", pasted: `${mail}\nIt is on the desk.` }));
 });
 
 test("the optional line is the note that goes with someone else's words", async () => {
@@ -216,6 +235,7 @@ test("the optional line is the note that goes with someone else's words", async 
 
 test("choosing Mine sends the box as the note and takes the optional line away", async () => {
   const { user, calls } = await setup();
+  await user.click(screen.getByRole("radio", { name: "Someone else" }));
   await user.type(screen.getByLabelText("Anything to do with it? (optional)"), "ignored line");
   await user.click(screen.getByRole("radio", { name: "I did" }));
   expect(screen.queryByLabelText("Anything to do with it? (optional)")).not.toBeInTheDocument();
@@ -226,6 +246,7 @@ test("choosing Mine sends the box as the note and takes the optional line away",
 
 test("nothing can be handed in with an empty box", async () => {
   const { user } = await setup();
+  await user.click(screen.getByRole("radio", { name: "Someone else" }));
   await user.type(screen.getByLabelText("Anything to do with it? (optional)"), "only a line");
   expect(screen.getByRole("button", { name: "Hand in" })).toBeDisabled();
 });
@@ -233,12 +254,7 @@ test("nothing can be handed in with an empty box", async () => {
 test("the choice can be made from the keyboard", async () => {
   const { user, calls } = await setup();
   await user.type(screen.getByLabelText("Paste or type it here"), "my own words");
-  // The choice is under the closed "Options"; open it, then the next stop is the control
-  // (a segmented control: arrows move along it, Space chooses).
-  const options = screen.getByText("Options");
-  expect(options.closest("details")).not.toHaveAttribute("open");
-  await user.click(options);
-  expect(options.closest("details")).toHaveAttribute("open");
+  // A segmented control: arrows move along it, Space chooses.
   screen.getByRole("radio", { name: "Someone else" }).focus();
   await user.keyboard("{ArrowRight} ");
   expect(screen.getByRole("radio", { name: "I did" })).toBeChecked();
@@ -386,9 +402,9 @@ test("a file nothing can read is kept, and says so", async () => {
 test("dropped, pasted, and picked files each get a row with their outcome", async () => {
   const { user, calls } = await setup({ "POST handin/sheet": (body) => handedSheet(body, { "archive.epub": { state: "unread", file: "FILE-8" } }) });
   const box = screen.getByRole("textbox", { name: "Paste or type it here" });
-  await user.type(screen.getByLabelText("Anything to do with it? (optional)"), "File these words");
-  await user.type(box, "Notes so far");
   fireEvent.drop(box, { dataTransfer: { files: [new File(["pdf"], "plan.pdf", { type: "application/pdf" })] } });
+  await user.type(await screen.findByLabelText("Anything to do with it? (optional)"), "File these words");
+  await user.type(box, "Notes so far");
   fireEvent.paste(box, {
     clipboardData: { files: [new File(["archive"], "archive.epub", { type: "application/epub+zip" })], types: ["Files"], getData: () => "" },
   });
@@ -434,7 +450,8 @@ test("an empty file is refused on its row and the others go", async () => {
 test("a file goes with \"I did\" only when the person chose it", async () => {
   const { user, calls } = await setup();
   fireEvent.drop(screen.getByRole("textbox", { name: "Paste or type it here" }), { dataTransfer: { files: [new File(["y"], "plan.pdf", { type: "application/pdf" })] } });
-  await user.click(screen.getByText("Options"));
+  // Nothing is said of who wrote a file until the person says it.
+  for (const option of await screen.findAllByRole("radio")) await waitFor(() => expect(option).not.toBeChecked());
   await user.click(screen.getByRole("radio", { name: "I did" }));
   await clickHandIn(user);
   await waitFor(() => expect(sent(calls)).toEqual({ note: "", pasted: "", mine: true, files: ["plan.pdf"] }));
@@ -449,10 +466,20 @@ test("a page paste opens Hand in with the text as a read-only source and the cur
   expect(source).toHaveValue("Alex Rivers: ship it on Friday");
   expect(source).toHaveAttribute("readonly");
   expect(screen.getByLabelText("Anything to do with it? (optional)")).toHaveFocus();
-  expect(screen.queryByRole("radio", { name: "I did" })).toBeNull();
+  expect(screen.getByRole("radio", { name: "Someone else" })).toBeChecked();
   await user.type(screen.getByLabelText("Anything to do with it? (optional)"), "add it to my list");
   await clickHandIn(user);
   await waitFor(() => expect(sent(calls)).toEqual({ note: "add it to my list", pasted: "Alex Rivers: ship it on Friday" }));
+});
+
+test("a page paste of the person's own words goes in as theirs with the line they add (S-2918)", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({ "POST handin/sheet": handed, "GET projects": () => PROJECTS });
+  renderApp(<HandIn onClose={vi.fn()} paste={{ text: "The hall is booked for Friday", files: [] }} />);
+  expect(screen.getByRole("radio", { name: "I did" })).toBeChecked();
+  await user.type(screen.getByLabelText("Anything to do with it? (optional)"), "put it on the plan");
+  await clickHandIn(user);
+  await waitFor(() => expect(sent(calls)).toEqual({ note: "The hall is booked for Friday\n\nput it on the plan", pasted: "", brought: true }));
 });
 
 test("a page paste of text with Cancel discards both boxes and posts nothing", async () => {
@@ -604,7 +631,7 @@ test("handing in when nothing waits for Start still says the assistant is on it"
   expect(await screen.findByText(/is on it/)).toBeInTheDocument();
 });
 
-test("Hand in is off until something is written, and says why beside itself; the choices are under a closed Options", async () => {
+test("Hand in is off until something is written, and says why beside itself; the rarer choices are under a closed Options", async () => {
   const { user } = await setup();
   const go = screen.getByRole("button", { name: "Hand in" });
   expect(go).toBeDisabled();
@@ -927,7 +954,7 @@ describe("what is typed while it is on its way is kept (S-2886)", () => {
 
   test("their own line typed meanwhile stays as their words", async () => {
     const { user, send, answer, saidOf } = await begin("");
-    await paste(user, "When do the proofs go out?");
+    await paste(user, "Dana Lark: When do the proofs go out?");
     await send();
     await user.type(screen.getByLabelText("Anything to do with it? (optional)"), "tell Dana Friday");
     await answer();

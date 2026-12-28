@@ -7,12 +7,15 @@ Everything here is made up."""
 from __future__ import annotations
 
 import hashlib
+import json
 
 import pytest
 
 from api.routes import _op_view
+from engine.ai.adapters.stub import set_responder
+from engine.ai.router import Router
 from engine.applier import SET_BY_YOU_WAITS, apply_as_person, decline_held, release, undecline_held, undo
-from engine.dispatcher import send_back
+from engine.dispatcher import process, send_back
 from engine.endings import PROJECT_ENDED, finish_ending, held_endings
 from engine.held_ask import of_outcome
 from engine.intake import hand_in, note_as_input
@@ -359,6 +362,55 @@ def test_the_run_is_shown_where_the_project_stands_now(walk):
     apply_as_person(store, cfg, [{**theirs, "field": f, "value": v} for f, v in values.items()], "Edit")
     line = next(x for x in _projects(store, cfg, pm_of(cfg), summaries=True).splitlines() if NAME in x)
     assert f"status now: {late}" in line and "target now: 2027-05-14" in line and SUMMARY in line
+
+
+def test_the_run_is_told_that_a_project_has_no_summary_yet(walk):
+    """A project from setup is only a name: the run sees that its first summary is missing, then the one it has."""
+    env, project = walk  # noqa: F811
+    _, cfg, store = env
+
+    def line() -> str:
+        return next(x for x in _projects(store, cfg, pm_of(cfg), summaries=True).splitlines() if NAME in x)
+
+    assert line().endswith("| summary now: none yet")
+    first = {"op": "record.set", "kind": "project", "id": project, "field": "summary", "value": SUMMARY}
+    apply_as_person(store, cfg, [first], "Edit")
+    assert "none yet" not in line() and SUMMARY in line()
+    assert "summary now" not in _projects(store, cfg, pm_of(cfg))
+
+
+@pytest.mark.parametrize(
+    ("text", "summed_up", "asks_for_it"),
+    [
+        ("The Lantern Walk is out, and I'm looking into a map of it.", False, True),
+        ("The Lantern Walk is out, and I'm looking into a map of it.", True, False),
+        ("Buy stamps on Friday.", False, False),
+    ],
+)
+def test_an_answer_that_changes_nothing_is_asked_for_the_projects_first_summary(walk, text, summed_up, asks_for_it):
+    """What the note says may be on file already: a project it is about that has no summary still gets its first."""
+    env, project = walk  # noqa: F811
+    ws, cfg, store = env
+    if summed_up:
+        first = {"op": "record.set", "kind": "project", "id": project, "field": "summary", "value": SUMMARY}
+        apply_as_person(store, cfg, [first], "Edit")
+    asked = []
+
+    def answer(task):
+        asked.append(task)
+        ops = [put(project, "summary", "It is out.", text, "project")] if len(asked) > 1 and asks_for_it else []
+        return json.dumps({"summary": f"Nothing new about {NAME}.", "ops": ops})
+
+    request = hand_in(ws, store, note=text, now=NOW, cfg=cfg).request
+    set_responder(answer)
+    try:
+        process(ws, store, cfg, Router(cfg, store, env={}), request, now=NOW)
+    finally:
+        set_responder(None)
+    rounds = store.read().get("request", request).data.get("stopped_rounds") or []
+    said = " ".join(reason for r in rounds for reason in r["reasons"])
+    assert (f"the project {project} has no summary yet" in said) is asks_for_it, said
+    assert (store.read().get("project", project).data.get("summary") == "It is out.") is asks_for_it
 
 
 def test_what_was_said_is_one_fact_of_the_project_and_each_change_is_told_by_the_projects_name(walk):

@@ -58,18 +58,18 @@ test("Send correction's submit says why it is off until there is a note, and is 
   expect(within(form).queryByText("Write what to do differently first.")).toBeNull();
 });
 
-test("Whose words is the segmented control: two choices in one group, the first chosen, and choosing the other changes what the box says", async () => {
+test("Whose words is the segmented control: two choices in one group, I did chosen, and choosing the other changes what the box says", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET projects": () => [] });
   renderApp(<HandIn onClose={() => undefined} />);
   const group = screen.getByRole("radiogroup", { name: "Who wrote this?" });
   const choices = within(group).getAllByRole("radio");
   expect(choices.map((c) => c.textContent)).toEqual(["Someone else", "I did"]);
-  expect(choices[0]).toBeChecked();
+  expect(choices[1]).toBeChecked();
   // No stacked radio rows with their own dots.
   expect(group.querySelector(".radio-dot")).toBeNull();
-  expect(screen.queryByText("Helper follows them as your own instructions.")).toBeNull();
-  await user.click(choices[1]);
-  expect(choices[1]).toBeChecked();
   expect(screen.getByText("Helper follows them as your own instructions.")).toBeInTheDocument();
+  await user.click(choices[0]);
+  expect(choices[0]).toBeChecked();
+  expect(screen.queryByText("Helper follows them as your own instructions.")).toBeNull();
 });

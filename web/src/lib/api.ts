@@ -15,6 +15,8 @@ export interface HandInSheet {
   note: string;
   pasted: string;
   mine?: boolean;
+  /** The note holds words they pasted and handed in as theirs. */
+  brought?: boolean;
   data_level?: "open" | "internal" | "restricted";
   project?: string;
   key?: string;

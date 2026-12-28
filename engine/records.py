@@ -2486,6 +2486,11 @@ class Request(Record):
         "plus the high figure; none until the first dispatch after a go.",
     )
     note: str | None = Field(None, description="The person's own words that came with the request.")
+    note_brought: bool = Field(
+        False,
+        description="The note holds words the person pasted and handed in as their own. It is their note, and a step "
+        "from it that reaches further than the work (a rule, trust, money, deleting) waits for their yes.",
+    )
     person_note: str | None = Field(
         None,
         description="The person's own words added to work an outside input started (bringing a set-aside mail in): "
