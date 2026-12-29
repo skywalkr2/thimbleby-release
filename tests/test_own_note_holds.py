@@ -11,7 +11,7 @@ from engine.names import People
 from engine.storage import Store
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
-from tests.test_knowledge_records import apply, source
+from tests.test_knowledge_records import NOW, apply, source
 
 
 def _persons_day(store, cfg):
@@ -450,7 +450,7 @@ def test_a_project_whose_day_the_note_gives_with_no_year_comes_in_with_the_next_
     assert done == ["applied"]
     record = store.read().get("changeset", cs).data["ops"][0]["records"][0]
     target = date.fromisoformat(store.read().get("project", record["id"]).data["target"])
-    received = _persons_day(store, cfg)
+    received = date.fromisoformat(NOW[:10])  # the day the note came, whenever this runs
     assert (target.month, target.day) == (2, 6) and received <= target < received.replace(year=received.year + 1)
 
 
@@ -570,7 +570,7 @@ def test_a_year_less_day_works_in_record_set_and_in_days_away(env):
     from datetime import date
 
     ws, cfg, store = env
-    received = _persons_day(store, cfg)
+    received = date.fromisoformat(NOW[:10])  # the day the notes came, whenever this runs
     project = next(p for p in store.read().list("project") if p.data.get("status", "active") != "done")
     note = f"{project.data['name']} now opens March 14."
     moved = {
