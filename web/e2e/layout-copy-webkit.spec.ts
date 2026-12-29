@@ -131,17 +131,18 @@ test("a to-do's owner and day are each on one line with Change beside the value,
   await held("with the menu open again");
 });
 
-/** What scrolls down the page beside the menu: the page itself, and any part of it with a bar of its own. */
+/** What scrolls down the page beside the menu: the page itself, and any part of it with a bar of its own but the panel
+ * beside a list, whose details scroll inside it so that it stays in view (S-2949). */
 const bars = (page: Page) =>
   page.evaluate(() => {
     const root = document.documentElement;
     const parts = [...document.querySelectorAll<HTMLElement>("main *")]
-      .filter((el) => ["auto", "scroll"].includes(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1 && el.getBoundingClientRect().height > 0)
+      .filter((el) => ["auto", "scroll"].includes(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1 && el.getBoundingClientRect().height > 0 && !el.parentElement?.matches("[data-detail-pane]"))
       .map((el) => `${el.tagName.toLowerCase()}.${el.className}`);
     return { page: root.scrollHeight > root.clientHeight + 1, parts, sideways: root.scrollWidth - window.innerWidth };
   });
 
-test("a to-do whose words are a long sentence is readable open beside its list: its title is three lines at most and one link, its owner and day keep Change by the value, and only the page scrolls", async ({ page, baseURL }) => {
+test("a to-do whose words are a long sentence is readable open beside its list: its title is three lines at most and one link, its owner and day keep Change by the value, and only the page and that panel scroll", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   const headers = { Authorization: "Bearer e2e-token" };
   const items = await (await page.request.get(new URL("api/open-items", baseURL).href, { headers })).json();

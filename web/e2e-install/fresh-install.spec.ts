@@ -63,13 +63,13 @@ test("a fresh install opens on the walkthrough and skipping it reaches Today, an
     // The first step needs a name. Continue saves it before the screen moves on, so the walk waits for the step to
     // change before it reads the next one; reading it sooner presses the next step's button a step late.
     const heading = () => main.getByRole("heading", { level: 2 }).first().textContent();
+    // The field is waited for: looked for once, it is sometimes not drawn yet, and the name would be left out unseen.
     const name = main.getByLabel("Your full name");
-    if (await name.isVisible()) {
-      const before = await heading();
-      await name.fill("Sam Example");
-      await main.getByRole("button", { name: said("walkthrough.next") }).click();
-      await expect.poll(heading, { timeout: 60_000 }).not.toBe(before);
-    }
+    await expect(name).toBeVisible({ timeout: 60_000 });
+    const before = await heading();
+    await name.fill("Sam Example");
+    await main.getByRole("button", { name: said("walkthrough.next") }).click();
+    await expect.poll(heading, { timeout: 60_000 }).not.toBe(before);
     // Each step's own way on: "Skip for now" where a step offers it (confirmed with "Leave it out"), else its
     // Continue, and on the last step "Go to Today". Setup has no way out as a whole. A button is pressed only once it is
     // enabled and the step is still the one it was found on, and each press waits for the next step's heading rather than
@@ -102,6 +102,7 @@ test("a fresh install opens on the walkthrough and skipping it reaches Today, an
     window.location.hash = "#today";
   });
   await expect(today(page)).toBeVisible({ timeout: 60_000 });
+  await expect(today(page)).toContainText("Sam"); // the name given on the first visit was kept
   await page.screenshot({ path: info.outputPath(`today-${visit}.png`), fullPage: false });
   expect(problems).toEqual([]);
 });
