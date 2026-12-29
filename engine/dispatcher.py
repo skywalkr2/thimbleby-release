@@ -865,7 +865,7 @@ def _apply_outcome(
         changeset = guess_fit.with_marks(changeset, req.data)  # every hand-over is a marked guess
     if kind.name == "notes" and ctx.actor != "pm":
         # A delivery's number that still stands nowhere in the input is left out, never kept as the assistant wrote it.
-        changeset = order_numbers.with_written_numbers(changeset, ctx.inputs.texts())
+        changeset = order_numbers.with_written_numbers(changeset, ctx.inputs.texts(), store.read())
         problems = [p for p in problems if p.check != "number-as-written"]
     if kind.name == "notes":
         # A booking the input carries as structured data becomes the app's own calendar entry, by rules.

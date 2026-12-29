@@ -186,11 +186,13 @@ def agenda(
             found.append(item)
     found.sort(key=lambda a: (a.days[0], a.held, not a.all_day, _sort_key(a, here), a.title))
     return _one_entry_when_same(
-        view, [*_one_invitation_each(found, uids), *_own_entries(store, days, here, today, undated, cfg, every_date)]
+        view,
+        [*_one_invitation_each(found, uids), *_own_entries(store, days, here, today, undated, cfg, every_date)],
+        cfg.steward.clashes.same_words_percent,
     )
 
 
-def _one_entry_when_same(view: Any, items: list[AgendaItem]) -> list[AgendaItem]:
+def _one_entry_when_same(view: Any, items: list[AgendaItem], percent: int) -> list[AgendaItem]:
     """An own entry the person said is the same appointment as a calendar event is listed once, as that event, which
     keeps the entry's source in `also_in`. An entry whose event isn't in the list stays. An own entry that was read from
     a calendar event's own text and stands at that event's own moment is that event, with nothing to ask."""
@@ -205,7 +207,7 @@ def _one_entry_when_same(view: Any, items: list[AgendaItem]) -> list[AgendaItem]
         twin = events.get(item.same_as) if item.own and item.same_as else None
         if twin is None and item.own and item.source and not item.delivery:
             beside = at.get(_instant(item), ())
-            twin = next((e for e in beside if entry_same.is_copy(view, item.title, item.source, e)), None)
+            twin = next((e for e in beside if entry_same.is_copy(view, item.title, item.source, e, percent)), None)
             if twin is not None:
                 continue
         if twin is None:

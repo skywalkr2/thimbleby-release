@@ -1158,7 +1158,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         if isinstance(op, EventAddOp) and op.start is not None and (why := entry_problem(op.start, op.end)) is not None:
             refuse(i, "targets", f"calendar entry {op.title!r}: {why}")
         if isinstance(op, EventAddOp) and op.delivery is not None and ctx.actor != "pm":
-            for number in order_numbers.not_written(op.delivery, ctx.inputs.texts()):
+            for number in order_numbers.not_written(op.delivery, ctx.inputs.texts(), view):
                 lint(
                     i,
                     "number-as-written",

@@ -56,8 +56,9 @@ def _words(text: str) -> set[str]:
 
 def page_for(cfg: Any, carrier: str | None, tracking: str | None, added: Any = ()) -> str | None:
     """The carrier's tracking page for this parcel, or None when the carrier is unknown or there is no number. The
-    number is trimmed and made safe for a web address. `added` are the carriers running add-ons ship."""
-    number = (tracking or "").strip()
+    number is written in one run, whatever spaces the mail puts in it, and made safe for a web address. `added` are
+    the carriers running add-ons ship."""
+    number = "".join((tracking or "").split())
     if not carrier or not number:
         return None
     spoken = _words(carrier)

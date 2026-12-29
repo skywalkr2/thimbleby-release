@@ -614,7 +614,7 @@ def test_a_delivery_the_screens_read_has_the_carriers_page_and_never_the_trackin
     shown = list(by_order.values())
     assert all("tracking" not in d for d in shown)
     tracks = sorted(d["track"] or "" for d in shown)
-    assert tracks == ["", "", f"{WEB}tracking.example.com/track?number=TRK%200001%2F2"]
+    assert tracks == ["", "", f"{WEB}tracking.example.com/track?number=TRK0001%2F2"]
 
 
 def test_a_workspaces_own_carrier_page_is_used_and_one_that_is_not_a_plain_web_address_is_refused(env):

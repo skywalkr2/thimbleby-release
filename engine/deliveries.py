@@ -1,7 +1,7 @@
 """Deliveries on the app's own calendar: one entry for a parcel or order, kept up to date by every mail about it.
 
 An `event.add` with a `delivery` finds the entry for that order or tracking number and updates it, never adding a
-second one. Matching is exact on the order number or the tracking number (trimmed, capitals ignored), never on wording.
+second one. Matching is exact on the letters and digits of the order number or the tracking number, never on wording.
 These are plain functions: the applier passes the records in and writes what they return.
 """
 
@@ -16,8 +16,9 @@ from engine.records import DELIVERY_STATUSES, Delivery
 
 
 def _key(value: str | None) -> str | None:
-    """A number as compared: trimmed, capitals ignored; None for nothing."""
-    text = (value or "").strip().casefold()
+    """A number as compared: its letters and digits, capitals ignored, since one mail spaces or dashes a number another
+    writes in one run; None for nothing."""
+    text = "".join(c for c in (value or "").casefold() if c.isalnum())
     return text or None
 
 

@@ -113,3 +113,44 @@ def test_a_copy_kept_by_an_earlier_version_is_listed_as_the_event_and_not_asked_
     with store.transaction() as tx:
         tx.create("event", {"title": "Phone the printer", **kept}, ctx)
     assert sorted(on_the_day(store, cfg)) == ["Leave for st Alder", "Phone the printer"]
+
+
+def test_what_stands_on_the_first_day_of_an_all_day_event_is_never_taken_for_the_event(tmp_path):
+    """The check-in on the day a trip begins shares a word and the day with the trip, and is something else."""
+    path = tmp_path / "personal.ics"
+    ws, cfg, store = make(tmp_path, [_source({"file": str(path)})])
+    whole = (
+        "BEGIN:VEVENT\nUID:t\nSUMMARY:Trip to St Alder\nDTSTART;VALUE=DATE:{0:%Y%m%d}\nDTEND;VALUE=DATE:{1:%Y%m%d}\n"
+    )
+    whole = whole.format(DAY, DAY + timedelta(days=3)) + f"DESCRIPTION:{NOTE}\nEND:VEVENT\n"
+    first = event("a", "Planning session", NEXT_WEEK, "")
+    for text, at in ((calendar(first), NOW - timedelta(hours=2)), (calendar(first, whole), NOW)):
+        path.write_text(text, encoding="utf-8")
+        os.utime(path, (at.timestamp(), at.timestamp()))
+        got = refresh(ws, store, cfg, "s", at)
+    day, quote = f"{DAY:%Y-%m-%d}", "Call the printer about the keys before we go"
+    kept = ["Check in at the Alder Inn", "Trip form due", "Trip dinner"]
+    ops = [add(title, day, quote) for title in (*kept, "St Alder trip")]
+    set_responder(lambda _task: json.dumps({"summary": "A trip.", "ops": ops}))
+    try:
+        for r in [*got.new, *got.changed]:
+            process(ws, store, cfg, Router(cfg, store, env={}), r, now=NOW)
+        assert sorted(own(store)) == sorted(kept)  # the trip under its own name again is the only copy
+        assert sorted(on_the_day(store, cfg)) == sorted([*kept, "Trip to St Alder"])
+    finally:
+        set_responder(None)
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "title, event_title, same",
+    [
+        ("Leave for St Alder", "Leave for st Alder", True),
+        ("Dentist appointment", "Dentist", True),
+        ("Lunch with Mira", "Swimming with Ada for Tom", False),
+        ("Budget meeting", "Board meeting", False),
+        ("Dentist for Tom Vane", "Optician for Anna Vane", False),
+    ],
+)
+def test_two_things_at_one_moment_are_one_only_when_named_nearly_the_same(title, event_title, same):
+    assert entry_same._named_alike(title, event_title, False, 60) is same

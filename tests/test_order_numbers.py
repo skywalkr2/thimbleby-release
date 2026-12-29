@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from engine import order_numbers
+from engine import delivery_tracking, order_numbers
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.dispatcher import process
@@ -160,6 +160,65 @@ def test_a_number_is_kept_the_way_the_mail_writes_it(env):
     assert len(asked) == 1
     (entry,) = [e for e in env[2].read().list("event") if e.data.get("delivery")]
     assert entry.data["delivery"]["order"] == OTHER
+
+
+def came(**numbers) -> dict:
+    return {
+        "op": "event.add",
+        "title": "Corner shop delivery: The Glass Orchard",
+        "delivery": {"status": "arrived", **numbers},
+        "evidence": {"quote": "Your package was delivered."},
+    }
+
+
+SPACED = "9334 6110 4740 0032 5000 09"
+
+
+@pytest.mark.parametrize(
+    "first, second, given",
+    [
+        (MINE, SPACED, MINE),
+        (SPACED, MINE, MINE),
+        ("9334 6110 4740\n0032 5000 09", MINE, MINE),
+        ("GO-1002-7755", "GO 1002 7755", "GO-1002-7755"),
+    ],
+)
+def test_one_number_spelled_two_ways_is_one_parcel(env, first, second, given):
+    read(env, f"Arriving December 30. Tracking {first}", [parcel(tracking=given)])
+    read(env, f"Your package was delivered. Tracking number {second}", [came(tracking=given)])
+    (entry,) = [e for e in env[2].read().list("event") if e.data.get("delivery")]
+    assert entry.data["delivery"]["status"] == "arrived"
+    assert "\n" not in entry.data["delivery"]["tracking"]
+
+
+def test_a_mail_with_no_number_may_be_about_a_parcel_on_file(env):
+    read(env, SHIPPED, [parcel(order=OTHER, tracking=MINE)])
+    asked, _ = read(env, "Your package was delivered. Enjoy it!", [came(tracking=MINE)])
+    (entry,) = [e for e in env[2].read().list("event") if e.data.get("delivery")]
+    assert len(asked) == 1 and entry.data["delivery"]["status"] == "arrived"
+
+
+def test_a_number_on_file_is_never_put_on_a_mail_that_names_its_own_order(env):
+    read(env, SHIPPED, [parcel(order=OTHER)])
+    mail = "Your package was delivered. Order number: 01-15600-83058"
+    asked, _ = read(env, mail, [came(order=OTHER)], [came(order="01-15600-83058")])
+    assert len(asked) == 2
+    held = {
+        e.data["delivery"]["order"]: e.data["delivery"]["status"]
+        for e in env[2].read().list("event")
+        if e.data.get("delivery")
+    }
+    assert held == {OTHER: "on_its_way", "01-15600-83058": "arrived"}
+
+
+def test_the_carriers_page_is_opened_with_the_number_in_one_run(env):
+    known = next(c for c in delivery_tracking.known(env[1]) if c.page and c.words)
+    page = delivery_tracking.page_for(env[1], " ".join(known.words), SPACED)
+    assert page is not None and MINE in page
+
+
+def test_a_number_copied_short_from_a_longer_one_is_not_written():
+    assert order_numbers.as_written(MINE[:-1], [f"Tracking {MINE}"], set()) is None
 
 
 @pytest.mark.parametrize(

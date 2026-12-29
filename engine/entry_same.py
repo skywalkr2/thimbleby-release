@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from engine.day_calendar import Timed, timed
+from engine.records import entry_time
 from engine.same_entry import normalized, same_start, shares_identity
 from engine.storage import StoreError
 from engine.today import event_dates, zone
@@ -69,12 +70,14 @@ def near_title(a: str | None, b: str | None, percent: int) -> bool:
     return len(one & two) * 100 >= percent * max(len(one), len(two))
 
 
-def _named_alike(a: str | None, b: str | None) -> bool:
-    """Whether two titles for one moment of one calendar event name the same thing: one holds the other, or they share
-    a word of four or more letters."""
-    if near_title(a, b, 100):
-        return True
-    return any(len(w) >= 4 for w in set(normalized(a).split()) & set(normalized(b).split()))
+def _named_alike(title: str | None, event: str | None, whole_day: bool, percent: int) -> bool:
+    """Whether an entry's title only names the event it was read from. At one moment, nearly the same title is enough
+    (`near_title`). On a day with no time it isn't, since the check-in stands on the day the trip begins: there the
+    entry's title may add no word of its own (three letters or more, or a number) to the event's."""
+    if not whole_day:
+        return near_title(title, event, percent)
+    words, there = set(normalized(title).split()), set(normalized(event).split())
+    return bool(words & there) and not any(len(w) >= 3 or w.isdigit() for w in words - there)
 
 
 def _read_from(view: Any, source_id: str | None) -> tuple[str, str] | None:
@@ -84,7 +87,7 @@ def _read_from(view: Any, source_id: str | None) -> tuple[str, str] | None:
     return (watched["source"], watched["key"]) if watched.get("source") and watched.get("key") else None
 
 
-def is_copy(view: Any, title: str | None, source_id: str | None, event: Any) -> bool:
+def is_copy(view: Any, title: str | None, source_id: str | None, event: Any, percent: int) -> bool:
     """Whether an entry made from a saved input is only a copy of a calendar event (its item in the agenda) that starts
     at the same moment: the input is that very event's own text, and the two are named alike."""
     found = _read_from(view, source_id)
@@ -94,14 +97,15 @@ def is_copy(view: Any, title: str | None, source_id: str | None, event: Any) -> 
     return (
         snapshot is not None
         and (snapshot.data["source"], snapshot.data["key"]) == found
-        and _named_alike(title, event.title)
+        and _named_alike(title, event.title, event.all_day, percent)
     )
 
 
 def without_copies(changeset: Any, cfg: Any, view: Any, source_id: str | None) -> Any:
     """The changeset without an `event.add` that only repeats the calendar event it was read from: the event is on the
-    schedule already, and a copy would stay behind when it moves. An entry for another moment in the event's notes is
-    kept, and so is every step when a later one names a record an earlier step makes."""
+    schedule already, and a copy would stay behind when it moves. An entry for another moment in the event's notes, or
+    for something else on an all-day event's first day, is kept, and so is every step when a later one
+    names a record an earlier step makes."""
     found = _read_from(view, source_id)
     if found is None or not any(getattr(op, "op", None) == "event.add" for op in changeset.ops):
         return changeset
@@ -111,12 +115,16 @@ def without_copies(changeset: Any, cfg: Any, view: Any, source_id: str | None) -
         if snap.data.get("event") and not snap.data.get("gone")
         for date in event_dates(snap.data["event"], snap.data["title"], snap.data["key"])
     ]
-    here = zone(cfg)
+    here, percent = zone(cfg), cfg.steward.clashes.same_words_percent
 
     def copy(op: Any) -> bool:
         if getattr(op, "op", None) != "event.add" or op.delivery is not None or not isinstance(op.start, str):
             return False
-        return any(same_start(op.start, d["start"], here) and _named_alike(op.title, d["title"]) for d in dates)
+        return any(
+            same_start(op.start, d["start"], here)
+            and _named_alike(op.title, d["title"], not isinstance(entry_time(op.start), datetime), percent)
+            for d in dates
+        )
 
     ops = [op for op in changeset.ops if not copy(op)]
     if len(ops) == len(changeset.ops) or any("$new:" in op.model_dump_json() for op in ops):
