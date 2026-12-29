@@ -1,0 +1,115 @@
+"""An event of a connected calendar stands once on the schedule (S-2991): the assistant's reading of the event's own
+text never makes a second entry for it, whatever the calendar says or leaves out about its notes. The calendars are made
+up; the AI is the stub."""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import timedelta
+
+import pytest
+
+from engine import entry_same
+from engine.ai.adapters.stub import set_responder
+from engine.ai.router import Router
+from engine.connectors import calendar as calendar_connector
+from engine.dispatcher import process
+from engine.storage import WriteContext
+from engine.today import agenda
+from engine.watch import refresh
+from tests.test_calendar_edit_news import NEXT_WEEK, _source, calendar, event
+from tests.test_watch import NOW, make
+
+DAY = NEXT_WEEK + timedelta(days=1)
+NOTE = "Call the printer about the keys before we go, and be at the ferry on the day after at 9:00."
+
+
+def add(title: str, start: str, quote: str) -> dict:
+    return {"op": "event.add", "title": title, "start": start, "evidence": {"quote": quote}}
+
+
+@pytest.fixture
+def trip(tmp_path, monkeypatch):
+    """A calendar read once already; `trip(note, *ops, told=...)` puts a new event in it, reads it and lets the
+    assistant answer with `ops`. `told=False` is an add-on's calendar that doesn't say whether an event has notes."""
+    path = tmp_path / "personal.ics"
+    ws, cfg, store = make(tmp_path, [_source({"file": str(path)})])
+    real = calendar_connector.EventDetails
+
+    def put(text, at):
+        path.write_text(text, encoding="utf-8")
+        os.utime(path, (at.timestamp(), at.timestamp()))
+        return refresh(ws, store, cfg, "s", at)
+
+    def go(note, *ops, told=True, moved=False):
+        if not told:
+            silent = {"described": None, "entries": False}
+            monkeypatch.setattr(calendar_connector, "EventDetails", lambda **k: real(**{**k, **silent}))
+        first = event("a", "Planning session", NEXT_WEEK, "")
+        put(calendar(first), NOW - timedelta(hours=2))
+        got = put(calendar(first, event("b", "Leave for st Alder", DAY, note)), NOW)
+        if moved:
+            got = put(calendar(first, event("b", "Leave for st Alder", DAY + timedelta(days=1), note)), NOW)
+        set_responder(lambda _task: json.dumps({"summary": "A trip.", "ops": list(ops)}))
+        handed = [*got.new, *got.changed]
+        return store, cfg, [process(ws, store, cfg, Router(cfg, store, env={}), r, now=NOW) for r in handed]
+
+    yield go
+    set_responder(None)
+    store.close()
+
+
+def own(store) -> list[str]:
+    """The entries the app holds of its own, with no calendar's key."""
+    return [e.data["title"] for e in store.read().list("event") if not e.data.get("key")]
+
+
+def on_the_day(store, cfg, day=DAY) -> list[str]:
+    return [i.title for i in agenda(store, cfg, NOW, day.date(), day.date())]
+
+
+@pytest.mark.parametrize("told, note", [(False, ""), (False, NOTE), (True, NOTE)])
+def test_a_new_calendar_event_is_never_entered_a_second_time_from_its_own_text(trip, told, note):
+    at = f"{DAY:%Y-%m-%d}T15:00:00+00:00"
+    store, cfg, done = trip(note, add("Leave for St Alder", at, "Leave for st Alder"), told=told)
+    assert len(done) == 1  # the event reached the assistant, or this proves nothing
+    assert own(store) == []
+    assert on_the_day(store, cfg) == ["Leave for st Alder"]
+    assert entry_same.proposals(store, cfg, NOW) == []
+
+
+def test_a_moved_event_leaves_no_copy_at_its_new_time(trip):
+    at = f"{DAY + timedelta(days=1):%Y-%m-%d}T15:00:00+00:00"
+    store, _, done = trip(NOTE, add("Leave for St Alder", at, "Leave for st Alder"), moved=True)
+    assert len(done) == 1 and own(store) == []
+
+
+def test_another_time_in_the_events_notes_and_the_to_do_beside_the_copy_are_kept(trip):
+    at = f"{DAY:%Y-%m-%d}T15:00:00+00:00"
+    ferry = f"{DAY + timedelta(days=1):%Y-%m-%d}T09:00:00+00:00"
+    store, _, _ = trip(
+        NOTE,
+        add("Leave for St Alder", at, "Leave for st Alder"),
+        add("Be at the ferry", ferry, "be at the ferry on the day after at 9:00"),
+        {"op": "note", "text": "The keys are with the printer."},
+    )
+    assert own(store) == ["Be at the ferry"]
+    assert store.read().list("note")
+
+
+def test_a_copy_kept_by_an_earlier_version_is_listed_as_the_event_and_not_asked_about(trip):
+    """The doubled entry an earlier version made: the same record, made from the event's own saved text."""
+    store, cfg, _ = trip(NOTE)
+    read_from = next(s.id for s in store.read().list("source") if (s.data.get("watched") or {}).get("key"))
+    kept = {"start": f"{DAY:%Y-%m-%d}T15:00:00+00:00", "source": read_from, "trust": "untrusted"}
+    with store.transaction() as tx:
+        ctx = WriteContext("engine", "untrusted", "event.add")
+        tx.create("event", {"title": "Leave for St Alder", **kept}, ctx)
+    assert own(store) == ["Leave for St Alder"]
+    assert on_the_day(store, cfg) == ["Leave for st Alder"]
+    assert entry_same.proposals(store, cfg, NOW) == []
+    # An entry about something else at that moment, read from the same text, stays an entry of its own.
+    with store.transaction() as tx:
+        tx.create("event", {"title": "Phone the printer", **kept}, ctx)
+    assert sorted(on_the_day(store, cfg)) == ["Leave for st Alder", "Phone the printer"]

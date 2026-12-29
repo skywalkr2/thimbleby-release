@@ -58,6 +58,7 @@ from engine import (
     meeting_prep,
     merged_todo,
     message_copies,
+    order_numbers,
     outward,
     own_repeats,
     person_facts,
@@ -1156,6 +1157,21 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         problems += cross_side.problems(view, ctx.cfg, ctx, i, op)
         if isinstance(op, EventAddOp) and op.start is not None and (why := entry_problem(op.start, op.end)) is not None:
             refuse(i, "targets", f"calendar entry {op.title!r}: {why}")
+        if isinstance(op, EventAddOp) and op.delivery is not None and ctx.actor != "pm":
+            for number in order_numbers.not_written(op.delivery, ctx.inputs.texts()):
+                lint(
+                    i,
+                    "number-as-written",
+                    f"the number {number} stands nowhere in the input, not in its words and not in a link address: "
+                    "copy it digit for digit, or leave it out",
+                )
+        on_a_todo = isinstance(op, (ActionCloseOp, ActionMoveOp, ActionPartOp, ActionNewsOp))
+        if on_a_todo and not _persons_own(view, ctx, op):
+            about = view.get("action", op.id)
+            step = [*_texts(op), evidence.quote if evidence is not None else None]
+            if about is not None and (apart := order_numbers.another_order(about.data["text"], step)) is not None:
+                said = sides.word(ctx.cfg, "hold.another_order")
+                lint(i, ANOTHER_ORDER, said.format(theirs=apart[0], mine=apart[1]))
         if isinstance(op, SCHEDULE_OPS) and ctx.actor != "pm" and _request_data(ctx).get("source_invitation"):
             refuse(
                 i,
@@ -5262,6 +5278,8 @@ JUDGMENT_LINTS = frozenset(
         "summary-first-person",
         "summary-loses-stop",
         "holds-secret",
+        "another-order",
+        "number-as-written",
     }
 )
 #: Wording lints on an action, which reach whoever owns it: they are told it, in a message worded from its text.
@@ -5480,6 +5498,8 @@ def _changed_meanwhile(ctx: Context) -> str:
 
 #: The check on a question the person said not to ask, asked again in other words.
 REJECTED_ASK = "rejected-ask"
+#: A step on a to-do that names other order, parcel or case numbers than the to-do's: asked about, never added.
+ANOTHER_ORDER = "another-order"
 
 
 def _left_out_after_return(mine: list[Problem]) -> bool:
@@ -5490,13 +5510,15 @@ def _left_out_after_return(mine: list[Problem]) -> bool:
 
 def _held_after_return(op: OpModel, mine: list[Problem], ctx: Context) -> bool:
     """Whether a lint still returned after the fix round holds the op: one of the scope checks, a rule's check, an ask
-    the person said not to make, or any on a message to someone else, which waits for the person's yes on its exact
-    words as it is. The wording of what stays in the workspace (a question to someone, a to-do they own) never stops
-    it: it is made, and the person reads the words before any of them go out."""
-    returned = [p for p in mine if p.severity == "return" and p.check not in JUDGMENT_LINTS]
+    the person said not to make, a step that names another order than its to-do's, or any on a message to someone else,
+    which waits for the person's yes on its exact words as it is. The wording of what stays in the workspace (a question
+    to someone, a to-do they own) never stops it: it is made, and the person reads the words before any go out."""
+    returned = [
+        p for p in mine if p.severity == "return" and (p.check not in JUDGMENT_LINTS or p.check == ANOTHER_ORDER)
+    ]
     goes_out = isinstance(op, ActDraftOp) and _reaches_someone_else(op, ctx)
     return bool(returned) and (
-        goes_out or any(p.check in scope.HELD_LINTS | {RULE_CHECK, REJECTED_ASK} for p in returned)
+        goes_out or any(p.check in scope.HELD_LINTS | {RULE_CHECK, REJECTED_ASK, ANOTHER_ORDER} for p in returned)
     )
 
 

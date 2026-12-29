@@ -25,11 +25,13 @@ from engine import (
     content_log,
     delivery_arrival,
     document_author,
+    entry_same,
     follow_on,
     guess_fit,
     learn,
     new_terms,
     offer_mail,
+    order_numbers,
     pack_tiers,
     person_look,
     provenance,
@@ -861,10 +863,16 @@ def _apply_outcome(
         changeset, problems = follow_on.without_lone_notes(changeset, problems)
     if kind.name == guess_fit.TASK:
         changeset = guess_fit.with_marks(changeset, req.data)  # every hand-over is a marked guess
+    if kind.name == "notes" and ctx.actor != "pm":
+        # A delivery's number that still stands nowhere in the input is left out, never kept as the assistant wrote it.
+        changeset = order_numbers.with_written_numbers(changeset, ctx.inputs.texts())
+        problems = [p for p in problems if p.check != "number-as-written"]
     if kind.name == "notes":
         # A booking the input carries as structured data becomes the app's own calendar entry, by rules.
         read = changeset.ops
         changeset = booking_entries.add_to(changeset, cfg, store.read(), ctx.inputs.raw_input)
+        # A calendar event the input is the text of stands on the schedule already: a copy of it is never made.
+        changeset = entry_same.without_copies(changeset, cfg, store.read(), ctx.inputs.source)
         problems = moved_with(problems, read, changeset.ops)
         if not changeset.ops and (words := own_note_text(store.read(), ctx)):
             # The person's own note is never dropped: an answer that still keeps nothing keeps the note itself.

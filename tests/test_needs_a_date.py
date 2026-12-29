@@ -119,6 +119,19 @@ def test_today_has_one_line_for_the_undated_to_dos_added_lately_and_none_for_old
     assert set(new) <= own_new and set(line.actions) == own_new and line.count == len(own_new)
 
 
+def test_the_line_names_the_to_do_when_there_is_only_one(env):
+    ws, cfg, store = env
+    for each in undated_new_actions(store, cfg, NOW):
+        with store.transaction() as tx:
+            tx.update("action", each.id, {"due": "2027-01-04"}, _PM, read_version=tx.get("action", each.id).version)
+    todo = add(store, "Tidy the style sheet", age_days=1)
+    (line,) = [line for line in queue(ws, store, cfg, NOW) if line.kind == "needs_date"]
+    assert (line.count, line.actions, line.subject) == (1, [todo], "Tidy the style sheet")
+    add(store, "Sort the old proofs", age_days=1)
+    (line,) = [line for line in queue(ws, store, cfg, NOW) if line.kind == "needs_date"]
+    assert line.count == 2 and line.subject is None
+
+
 def test_the_line_goes_once_the_to_dos_have_dates_or_are_old_and_zero_days_turns_it_off(env):
     ws, cfg, store = env
     todo = add(store, "Tidy the style sheet", age_days=1)

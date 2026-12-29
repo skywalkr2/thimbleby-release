@@ -341,6 +341,7 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
         <ListDetail
           title={selected ? (folded(selected) ? editsTitle(selected, t, tn) : changeTitle(selected, t, has)) : ""}
           titleHref={selected?.mail_item && selected.source ? viewHref(recordView("source", selected.source)) : undefined}
+          detailKey={selected?.id}
           onClose={choice.close}
           onRoom={setRoom}
           detail={

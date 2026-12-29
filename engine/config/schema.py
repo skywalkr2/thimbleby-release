@@ -2263,6 +2263,8 @@ def _default_lints() -> dict[str, Severity]:
         "stale-fact": "return",
         "project-unfiled": "return",
         "evidence-fit": "return",
+        "another-order": "return",
+        "number-as-written": "return",
         "already-known": "return",
         "near-duplicate-question": "warn",
         "question-reworded-before": "return",

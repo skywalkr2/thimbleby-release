@@ -6,7 +6,10 @@ never merges on a near match. Today asks "Are these the same?"; until the person
 a clash. "Same" links the entry to the event (`same_as` on the entry, the person's own change with Undo), so the two
 are one entry on the schedule and in the clash rules, and the entry's source stays on it. "Different" records that
 this pair is two entries, so it may clash, and `engine.suggestions.take_back` undoes it. An entry the person typed, or
-one that shares an id or an input with the event (`engine.same_entry`), is never a candidate."""
+one that shares an id or an input with the event (`engine.same_entry`), is never a candidate.
+
+An entry the assistant would make from a calendar event's own text, at that event's own time and under its name, is that
+event and never a second entry (`without_copies`); one already kept is listed as the event (`is_copy`)."""
 
 from __future__ import annotations
 
@@ -15,9 +18,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from engine.day_calendar import Timed, timed
-from engine.same_entry import normalized, shares_identity
+from engine.same_entry import normalized, same_start, shares_identity
 from engine.storage import StoreError
-from engine.today import zone
+from engine.today import event_dates, zone
 
 KIND = "same"
 
@@ -64,6 +67,61 @@ def near_title(a: str | None, b: str | None, percent: int) -> bool:
         return True
     one, two = set(first.split()), set(second.split())
     return len(one & two) * 100 >= percent * max(len(one), len(two))
+
+
+def _named_alike(a: str | None, b: str | None) -> bool:
+    """Whether two titles for one moment of one calendar event name the same thing: one holds the other, or they share
+    a word of four or more letters."""
+    if near_title(a, b, 100):
+        return True
+    return any(len(w) >= 4 for w in set(normalized(a).split()) & set(normalized(b).split()))
+
+
+def _read_from(view: Any, source_id: str | None) -> tuple[str, str] | None:
+    """The watched item a saved input holds the text of, as its source and its key there; none for any other input."""
+    saved = view.get("source", source_id) if source_id else None
+    watched = (saved.data.get("watched") or {}) if saved is not None else {}
+    return (watched["source"], watched["key"]) if watched.get("source") and watched.get("key") else None
+
+
+def is_copy(view: Any, title: str | None, source_id: str | None, event: Any) -> bool:
+    """Whether an entry made from a saved input is only a copy of a calendar event (its item in the agenda) that starts
+    at the same moment: the input is that very event's own text, and the two are named alike."""
+    found = _read_from(view, source_id)
+    if found is None:
+        return False
+    snapshot = view.get("snapshot", event.snapshot)
+    return (
+        snapshot is not None
+        and (snapshot.data["source"], snapshot.data["key"]) == found
+        and _named_alike(title, event.title)
+    )
+
+
+def without_copies(changeset: Any, cfg: Any, view: Any, source_id: str | None) -> Any:
+    """The changeset without an `event.add` that only repeats the calendar event it was read from: the event is on the
+    schedule already, and a copy would stay behind when it moves. An entry for another moment in the event's notes is
+    kept, and so is every step when a later one names a record an earlier step makes."""
+    found = _read_from(view, source_id)
+    if found is None or not any(getattr(op, "op", None) == "event.add" for op in changeset.ops):
+        return changeset
+    dates = [
+        date
+        for snap in view.find("snapshot", {"source": found[0], "key": found[1]})
+        if snap.data.get("event") and not snap.data.get("gone")
+        for date in event_dates(snap.data["event"], snap.data["title"], snap.data["key"])
+    ]
+    here = zone(cfg)
+
+    def copy(op: Any) -> bool:
+        if getattr(op, "op", None) != "event.add" or op.delivery is not None or not isinstance(op.start, str):
+            return False
+        return any(same_start(op.start, d["start"], here) and _named_alike(op.title, d["title"]) for d in dates)
+
+    ops = [op for op in changeset.ops if not copy(op)]
+    if len(ops) == len(changeset.ops) or any("$new:" in op.model_dump_json() for op in ops):
+        return changeset
+    return changeset.model_copy(update={"ops": ops})
 
 
 def linked(view: Any, first: Timed, second: Timed) -> bool:

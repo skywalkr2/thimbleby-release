@@ -1,3 +1,4 @@
+import { revealOrKeep } from "../lib/reveal";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { vi } from "vitest";
@@ -176,7 +177,7 @@ test("the card shows 5 rows, then 'Show N more', and 'Give them all a day…' se
 type Line = S["QueueLineView"];
 const line = (over: Partial<Line> = {}): Line => ({ key: "needs_date", group: "review", kind: "needs_date", count: 3, untrusted: false, unpriced: 0, actions: ["A-1", "A-2", "A-4"], questions: [], outcome: {}, ...over });
 
-function today(lines: Line[], onView = vi.fn()) {
+function today(lines: Line[], onView = vi.fn(), onOpenRecord = vi.fn()) {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
   fakeApi({
     "GET today/queue": () => lines,
@@ -197,7 +198,7 @@ function today(lines: Line[], onView = vi.fn()) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={onOpenRecord} shortcuts={{ next: "j", previous: "k" }} />
     </RestartProvider>,
   );
   return onView;
@@ -208,11 +209,21 @@ afterEach(() => {
   forgetLine();
 });
 
+test("a single to-do with no date is named on Today's line, and its button opens that to-do", async () => {
+  const open = vi.fn();
+  today([line({ count: 1, actions: ["A-1"], subject: "Tidy the style sheet" })], vi.fn(), open);
+  const row = await screen.findByRole("group", { name: "Give “Tidy the style sheet” a date" });
+  fireEvent.click(within(row).getByRole("button", { name: "Give it a date" }));
+  expect(open).toHaveBeenCalledWith("action", "A-1");
+});
+
 test("Today has one line that starts with the verb and opens the to-dos", async () => {
   const onView = today([line()]);
   const row = await screen.findByRole("group", { name: "Give 3 new to-dos a date" });
   fireEvent.click(within(row).getByRole("button", { name: "Give them dates" }));
   expect(onView).toHaveBeenCalledWith("work/open");
+  // The list that opens next goes to the first of them; no list opens here, so the next test starts with nothing asked for.
+  revealOrKeep("line", "");
 });
 
 test("one new to-do is said in the singular", async () => {

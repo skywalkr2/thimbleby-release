@@ -186,6 +186,7 @@ export function Projects() {
       />
       <ListDetail
         title={selected?.name ?? ""}
+        detailKey={selected?.id}
         onClose={() => setChosen(null)}
         detail={selected ? <ProjectDetail project={selected} parent={selected.parent ? byId.get(selected.parent) : undefined} total={total} onEdit={() => setEditing(selected)} /> : null}
       >

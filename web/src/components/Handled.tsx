@@ -230,7 +230,7 @@ export function Handled(props: { start?: Tab } = {}) {
         </ListState>
       )}
       {!onWork && (
-      <ListDetail title={viewing?.title ?? ""} onClose={() => setViewing(null)} detail={viewing ? <MessagePanel row={viewing} /> : null}>
+      <ListDetail title={viewing?.title ?? ""} detailKey={viewing?.id} onClose={() => setViewing(null)} detail={viewing ? <MessagePanel row={viewing} /> : null}>
       <ListState query={list} failed={t("handled.load_failed")}>
         {(data) =>
           data.groups.length === 0 ? (

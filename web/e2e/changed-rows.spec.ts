@@ -111,3 +111,70 @@ test("What changed lists no work in progress: no group for it and no row of it, 
   await expect(page.getByRole("heading", { level: 3, name: /^With / })).toHaveCount(0);
   await expect(page.locator("main")).not.toContainText("Learning from a correction");
 });
+
+// At 1100px with the menu open wide the panel lies over the list; at the others it stands beside it.
+for (const [width, mode] of [[1440, "beside"], [1200, "beside"], [1100, "overlay"]] as const) {
+  test(`the panel stays in view beside a long list and scrolls by itself, at ${width}px (S-2949)`, async ({ page }) => {
+    const long = Array.from({ length: 90 }, (_, i) => `Reason ${i + 1} is written out here in full.`).join(" ");
+    await page.route("**/api/changes", (route) => route.fulfill({ json: Array.from({ length: 25 }, (_, i) => ({ ...change(i + 1), waiting: long })) }));
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto("?token=e2e-token");
+    await page.evaluate(() => {
+      window.location.hash = "work/changed";
+    });
+    const rows = page.locator("[data-row-list]:not([data-detail]) > li[data-row]");
+    await expect(rows).toHaveCount(25, LOADED);
+    const pane = page.locator("[data-detail-pane]");
+    const choose = async (n: number) => {
+      await rows.nth(n).scrollIntoViewIfNeeded();
+      await rows.nth(n).locator("[id^='t-']").first().click({ position: { x: 4, y: 4 } });
+      await expect(pane.getByRole("heading", { level: 2 })).toContainText(`(${n + 1})`);
+    };
+    /** Where the panel, its title and what scrolls in it stand in the window. */
+    const measure = () =>
+      pane.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const body = Array.from(el.children).find((c) => getComputedStyle(c).overflowY === "auto") as HTMLElement | undefined;
+        const header = document.querySelector("header")!.getBoundingClientRect();
+        return {
+          mode: el.closest("[data-split]")?.getAttribute("data-pane"),
+          top: Math.round(box.top),
+          bottom: Math.round(box.bottom),
+          header: Math.round(header.bottom),
+          title: Math.round(el.querySelector("h2")!.getBoundingClientRect().top),
+          scrolled: body?.scrollTop ?? -1,
+          more: body ? body.scrollHeight - body.clientHeight : -1,
+          page: Math.round(window.scrollY),
+          window: window.innerHeight,
+          sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      });
+    if (mode === "overlay") {
+      await page.getByRole("button", { name: "Keep the side menu open" }).click();
+    }
+    await choose(18);
+    const opened = await measure();
+    console.log(`measured the panel at ${width}px: ${JSON.stringify(opened)}`);
+    expect(opened.mode).toBe(mode);
+    expect(opened.page, "the list was scrolled, or this proves nothing").toBeGreaterThan(500);
+    expect(opened.more, "the panel holds more than the window shows").toBeGreaterThan(300);
+    expect(opened.top).toBeGreaterThanOrEqual(opened.header);
+    expect(opened.bottom).toBeLessThanOrEqual(opened.window);
+    expect(opened.scrolled).toBe(0);
+    expect(opened.sideways).toBeLessThanOrEqual(0);
+    // The wheel over the panel moves what is in it to its end, and neither the title nor the page behind it.
+    const box = (await pane.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, opened.more);
+    await expect.poll(async () => (await measure()).scrolled).toBeGreaterThan(opened.more - 5);
+    const ended = await measure();
+    expect(ended.page).toBe(opened.page);
+    expect(ended.title).toBe(opened.title);
+    // Another row starts at its top again, though the last one was read to its end.
+    await choose(20);
+    const next = await measure();
+    expect(next.scrolled).toBe(0);
+    expect(next.top).toBeGreaterThanOrEqual(next.header);
+    expect(next.bottom).toBeLessThanOrEqual(next.window);
+  });
+}

@@ -473,6 +473,7 @@ documents.answer.theirs: "Someone else did"
 sender.someone_else: "Mail from {address} is from someone else named {name}, not the {name} you saved."
 ask.from_found: "This comes from a message that was read before, not from what you asked."
 sender.step_waits: "Waits for you to say whether this message is from {name}."
+hold.another_order: "The message names {theirs}, and this to-do names {mine}. Is it about the same order?"
 
 # The word that stands for the person's own name when a fact they told is said back to them: "your daughter".
 fact.you: "you"

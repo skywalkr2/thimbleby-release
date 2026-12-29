@@ -285,6 +285,10 @@ How to answer:
   Words that say plainly what happened to that item change it at once, and the user can undo it; when they are not sure,
   the user is asked. So quote the whole of what the input says about it, with any "maybe", "if" or "not yet", and never
   only the part that sounds settled.
+- One parcel, order, return or claim is not another: an ending or news belongs to an open action about one only when it
+  is the same one, by its order, tracking or case number or by the name of the thing ordered. A message about another
+  parcel changes nothing on it, even from the same shop. Name the thing ordered in the text of an action about a parcel,
+  a return or a claim, beside any number.
 - An input changes only the items its words name. Another open action about the same thing keeps its date and its state
   unless the input says it changes too.
 - A meeting invitation (a time, a place or a link to join, and who is invited) is an "event.add" for the meeting, under

@@ -48,6 +48,7 @@
 .acts button, .acts a { white-space: nowrap; }
 /* The row's buttons wrap inside their column when there are more than it holds, so they never widen the table past the window. */
 .actsInner { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1) var(--space-2); }
+.pair { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--space-1); }
 .num { font-variant-numeric: tabular-nums; }
 
 @container (max-width: 959.98px) { .rank2 { display: none; } }
@@ -59,6 +60,11 @@
 /* Squeezed beside an open pane, a table gives the name its room first: every value takes one share, and Preview shrinks to its icon
    (its name stays on the button as its label and its tooltip). */
 .previewIcon { display: none; }
+/* Many columns in a middle window: the button is its icon there too, so the pair takes no room the values need. */
+@container (min-width: 40.01rem) and (max-width: 70rem) {
+  .table[data-many] .previewText { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table[data-many] .previewIcon { display: inline-block; }
+}
 @container (max-width: 40rem) {
   .table { --acts-w: 6.5rem; }
   /* The row's open and menu buttons stay side by side, so they never make the row taller than its words. */

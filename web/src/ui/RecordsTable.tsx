@@ -205,13 +205,16 @@ function TableRow<T>(props: { row: T; table: Parameters<typeof RecordsTable<T>>[
         <td className={styles.acts}>
           <div className={styles.actsInner}>
             {table.lead?.(row)}
-            {table.onSelect && (
-              <Button size="sm" variant="quiet" data-preview="" aria-label={whole ? t("table.preview_named", { name: whole }) : undefined} title={whole ? t("table.preview_named", { name: whole }) : t("table.preview")} onClick={() => table.onSelect!(row)}>
-                <span className={styles.previewText}>{t("table.preview")}</span>
-                <Icon name="chevron" size={16} className={styles.previewIcon} />
-              </Button>
-            )}
-            {table.actions?.(row)}
+            {/* Preview and the menu never part: a row is one line of buttons, and only what leads them may take a line above. */}
+            <span className={styles.pair}>
+              {table.onSelect && (
+                <Button size="sm" variant="quiet" data-preview="" aria-label={whole ? t("table.preview_named", { name: whole }) : undefined} title={whole ? t("table.preview_named", { name: whole }) : t("table.preview")} onClick={() => table.onSelect!(row)}>
+                  <span className={styles.previewText}>{t("table.preview")}</span>
+                  <Icon name="chevron" size={16} className={styles.previewIcon} />
+                </Button>
+              )}
+              {table.actions?.(row)}
+            </span>
           </div>
         </td>
       )}

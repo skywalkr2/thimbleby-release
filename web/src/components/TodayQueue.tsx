@@ -1266,7 +1266,8 @@ export function useLineTitle(): (line: QueueLine) => string {
       case "stale":
         return line.count > 1 ? tn("queue.stale.folded", line.count, { days: line.waiting_days ?? 0 }) : t("queue.stale.one_named", { text: shortTitle(line.subject ?? "") });
       case "needs_date":
-        return tn("queue.needs_date", line.count);
+        // A single one is named: beside a line about another to-do, "1 new to-do" would read as being about that one.
+        return line.count === 1 && line.subject ? t("queue.needs_date.named", { text: shortTitle(line.subject) }) : tn("queue.needs_date", line.count);
       case "pattern": {
         const vars = { text: shortTitle(line.text ?? ""), name };
         return tn(`queue.pattern.${line.state ?? "moved"}`, line.count, vars);
@@ -2091,12 +2092,20 @@ function QueueRow(props: {
         };
       }
       case "needs_date":
-        // One line for all of them: it opens the to-dos, where "Needs a date" gives each a day.
+        // One line for all of them: it opens the to-dos, where "Needs a date" gives each a day, at the first of them. A single one opens on its own page.
         return {
           pill: t("queue.pill.needs_date"),
           tone: "neutral",
           meta: tn("queue.needs_date.meta", line.count),
-          primary: { label: tn("queue.needs_date.open", line.count), run: () => props.handlers.onOpenView?.("work/open") },
+          primary: {
+            label: tn("queue.needs_date.open", line.count),
+            run: () => {
+              const first = line.actions?.[0];
+              if (line.count === 1 && first && props.handlers.onOpenRecord) return props.handlers.onOpenRecord("action", first);
+              if (first) revealOrKeep("undated", first);
+              props.handlers.onOpenView?.("work/open");
+            },
+          },
           menu: [],
         };
       case "promise": {

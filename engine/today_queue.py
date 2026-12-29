@@ -242,7 +242,8 @@ class Line:
     assistant wrote for one to-do and nobody has used yet: its id in `actions`, its words in `subject` and the version
     of the text in `draft`), needs_date (one line for
     the person's own to-dos, and ones they told someone about, added in the last `steward.dates.undated_line_days` days
-    with no date: `count` of them, their ids in `actions`; it opens the to-dos screen's "Needs a date" group), terms
+    with no date: `count` of them, their ids in `actions`, and a single one's own words in `subject`, which the line
+    names and opens; several open the to-dos screen's "Needs a date" group), terms
     (the questions about unknown words that wait for an answer, as one line: `count` of them, their ids in `questions`).
     nudge is the one follow-up line for a person the person is waiting on (`count` of their items, `overdue` how many
     are past their date and `due` the oldest of those, `due_items` the to-dos that are overdue or due within
@@ -2486,6 +2487,7 @@ def _lines_of_everything(
                 kind="needs_date",
                 count=len(undated),
                 actions=[r.id for r in undated],
+                subject=undated[0].text if len(undated) == 1 else None,
                 since=undated[0].since,
             )
         )

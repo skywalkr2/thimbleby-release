@@ -30,7 +30,7 @@ import {
   workCounts,
 } from "../lib/open-items";
 import { useSaid } from "../lib/repeat";
-import { revealOrKeep } from "../lib/reveal";
+import { revealOrKeep, showRow, useReveal } from "../lib/reveal";
 import { openOnToday } from "./AnswerOnToday";
 import { useAddOwnRequest } from "./HandIn";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
@@ -246,10 +246,20 @@ export function OpenItems() {
   const choice = useListChoice({ keys, beside, wait: !room, reset: `${tab}|${filters.person}|${filters.state}|${filters.project}|${side.picked}` });
   const chosenText = [...actions, ...(finished.data?.actions ?? [])].find((a) => a.id === choice.chosen)?.text;
   const rowChoice = beside ? choice : undefined;
+  // Today's line about to-dos with no date sends the person to the first of them, at the foot of the list: its date field takes the cursor
+  // and, where the panel is beside the list, the panel shows it, never the first to-do of the list, which has a date.
+  useReveal("undated", (id) => {
+    const row = [...(screen.current?.querySelectorAll<HTMLElement>("[data-needs-row]") ?? [])].find((r) => r.querySelector(`[id="needs-date-${id}"]`));
+    if (!row) return false;
+    if (beside && room) choice.choose(id);
+    showRow(row, true);
+    return true;
+  });
   return (
     <section ref={screen} className="panel-section" aria-labelledby="open-title" data-open-items="">
       <ListDetail
         title={chosenText ? plainTitle(chosenText) : ""}
+        detailKey={choice.chosen ?? undefined}
         titleHref={choice.chosen ? viewHref(recordView("action", choice.chosen)) : undefined}
         onClose={choice.close}
         onRoom={setRoom}

@@ -3,21 +3,24 @@
 .split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gutter); min-width: 0; align-items: start; position: relative; }
 .open { grid-template-columns: minmax(0, 1fr) clamp(320px, 100% - 520px - 24px, var(--detail-w)); }
 .main { min-width: 0; display: grid; gap: var(--space-3); }
-.pane { min-width: 0; position: sticky; top: calc(var(--header-h) + var(--space-4)); background: var(--surface); border: 1px solid var(--pane-border); box-shadow: var(--pane-edge); border-radius: var(--radius-lg); }
+/* The pane stays in view as the list scrolls: never taller than the window under the header, with its title in place and a scroll of its own
+   for what is under it. */
+.pane { min-width: 0; position: sticky; top: calc(var(--header-h) + var(--space-4)); max-height: calc(100dvh - var(--header-h) - var(--space-8)); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--pane-border); box-shadow: var(--pane-edge); border-radius: var(--radius-lg); }
 /* The panel is narrow: its buttons keep less room at their sides and between them, so a to-do's own stand on one line. */
 .pane { --btn-px: var(--btn-px-sm); --actions-gap: var(--space-1); }
-.overlay .pane { position: absolute; top: 0; right: 0; z-index: 5; width: var(--detail-w); max-width: 100%; box-shadow: var(--elev-3); }
-.head { display: flex; align-items: center; gap: var(--space-2); min-height: var(--space-12); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border-bottom: 1px solid var(--border); }
+.overlay .main, .overlay .pane { grid-area: 1 / 1; }
+.overlay .pane { justify-self: end; z-index: 5; width: var(--detail-w); max-width: 100%; box-shadow: var(--elev-3); }
+.head { flex: none; display: flex; align-items: center; gap: var(--space-2); min-height: var(--space-12); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border-bottom: 1px solid var(--border); }
 .title { margin: 0; flex: 1; min-width: 0; font-size: var(--text-lg); line-height: var(--lh-lg); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 .body { padding: var(--space-4); min-width: 0; display: grid; gap: var(--space-3); }
+.pane .body { overflow-y: auto; min-height: 0; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 /* A pane anchored to what it describes starts level with it and points at it from its left edge. */
 .pane[data-anchored] { margin-top: var(--anchor-top, 0px); }
-.overlay .pane[data-anchored] { margin-top: 0; top: var(--anchor-top, 0px); }
+.overlay .pane[data-anchored] { position: absolute; right: 0; margin-top: 0; top: var(--anchor-top, 0px); }
 .pane[data-anchored]::before { content: ""; position: absolute; left: -7px; top: var(--pointer-top, var(--space-4)); width: 12px; height: 12px; transform: rotate(45deg); background: var(--surface); border-left: 1px solid var(--pane-border); border-bottom: 1px solid var(--pane-border); }
 /* As wide as a card, so its place is found before it is drawn. */
 .probe { position: absolute; top: 0; left: 0; width: var(--detail-w); height: 0; visibility: hidden; pointer-events: none; }
 /* A card beside the thing it describes: placed by the component from the thing's box, inside the list's area. The list keeps its width. */
 .floating { grid-template-columns: minmax(0, 1fr); }
 .floating .pane { position: absolute; left: var(--float-left, 0px); top: var(--float-top, 0px); z-index: 5; width: var(--detail-w); max-width: 100%; max-height: calc(100dvh - var(--header-h) - var(--space-4)); display: flex; flex-direction: column; box-shadow: var(--elev-3); margin-top: 0; }
-.floating .pane .body { overflow-y: auto; min-height: 0; }
 .floating .pane[data-side="left"]::before { left: auto; right: -7px; transform: rotate(225deg); }

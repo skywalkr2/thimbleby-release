@@ -178,3 +178,23 @@ for (const [name, hash, api, headings, change] of [
     }
   });
 }
+
+// A row's Preview and its menu never stand under each other, so a list of projects is as close together as its words (S-2939).
+for (const width of [1280, 1440, 1000]) {
+  test(`Projects at ${width}px has the row's two buttons on one line, and its table is no wider than its room`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "records/projects");
+    const table = page.getByRole("main").getByRole("table").first();
+    const rows = await table.locator("tbody tr[data-row]").evaluateAll((all) =>
+      all.map((row) => {
+        const last = row.querySelector("td:last-child")!;
+        const own = [last.querySelector("[data-preview]")!, ...Array.from(last.querySelectorAll("button")).slice(-1)].map((b) => b.getBoundingClientRect());
+        return { name: row.querySelector("td")!.textContent, apart: Math.abs(own[0].top + own[0].height / 2 - own[1].top - own[1].height / 2) };
+      }),
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.filter((r) => r.apart > 4)).toEqual([]);
+    expect(await table.evaluate((t) => Math.round(t.getBoundingClientRect().width - t.parentElement!.getBoundingClientRect().width))).toBeLessThanOrEqual(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  });
+}

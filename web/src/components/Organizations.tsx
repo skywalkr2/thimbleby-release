@@ -75,6 +75,7 @@ export function Organizations(props: { adding: boolean; onAddClose: () => void }
       </div>
       <ListDetail
         title={selected?.name ?? ""}
+        detailKey={selected?.id}
         onClose={() => setChosen(null)}
         detail={
           selected ? (

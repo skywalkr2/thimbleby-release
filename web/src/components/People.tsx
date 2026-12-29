@@ -156,6 +156,7 @@ export function People() {
       <PersonLookLine />
       <ListDetail
         title={selected?.name ?? ""}
+        detailKey={selected?.id}
         onClose={() => setChosen(null)}
         detail={selected ? <PersonDetail person={selected} justMe={justMe} tags={tags(selected)} reach={reach(selected)} onEdit={() => setEditing(selected)} /> : null}
       >

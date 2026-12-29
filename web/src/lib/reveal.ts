@@ -5,7 +5,7 @@
 // naming nothing from it. Both are notes the app shows (`onRevealNote`).
 import { createContext, useContext, useEffect, useRef, type RefObject } from "react";
 
-export type Revealable = "changeset" | "request" | "question" | "person" | "nudge" | "intake" | "line" | "act" | "handled_tab";
+export type Revealable = "changeset" | "request" | "question" | "person" | "nudge" | "intake" | "line" | "act" | "handled_tab" | "undated";
 const EVENT = "reveal-row";
 
 /** What a list answers when it has the row but cannot show it as things stand: `hidden` (the side filter hides it; `side` is the

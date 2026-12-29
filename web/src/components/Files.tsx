@@ -85,6 +85,7 @@ export function Files() {
       />
       <ListDetail
         title={selected?.name ?? ""}
+        detailKey={selected?.id}
         onClose={choice.close}
         detail={selected ? <FileDetail file={selected} project={placeOf(selected.project)} side={!!selected.project && sides.has(selected.project)} earlier={everything.find((f) => f.id === selected.replaces)?.name} /> : null}
       >

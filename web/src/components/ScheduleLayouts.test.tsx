@@ -104,7 +104,7 @@ test("on a phone the week is a list by day: each day a heading, a day with nothi
   // The other calendar it is in is said in the pane's "Also in", never on the row.
   expect(review).not.toHaveTextContent(/In 2 calendars|Clinic calendar/);
   await user.click(review);
-  const heading = await screen.findByText("Quarterly review", { selector: "h2, h3" });
+  const heading = await screen.findByRole("heading", { name: "Quarterly review" });
   expect(heading.closest("[data-pane], [role='dialog'], aside")).toHaveTextContent(/Also in\s*Clinic calendar/);
 });
 

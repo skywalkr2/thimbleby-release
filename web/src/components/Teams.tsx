@@ -41,6 +41,7 @@ export function Teams() {
       </div>
       <ListDetail
         title={selected?.name ?? ""}
+        detailKey={selected?.id}
         onClose={() => setChosen(null)}
         detail={
           selected ? (
