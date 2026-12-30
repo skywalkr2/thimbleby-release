@@ -76,7 +76,8 @@ test("Today draws one list in the engine's order, every row keeps its type, and 
   // One list, no section per group.
   expect(document.querySelectorAll("[data-queue-list]").length).toBe(1);
   expect(document.querySelector("[data-queue-group]")).toBeNull();
-  expect(rows.map((row) => row.querySelector("[data-row-type]")?.textContent)).toEqual(["At risk", "Decide", "Decide", "Look over"]);
+  expect(rows.map((row) => row.querySelector("[data-row-type]")?.textContent)).toEqual(["At risk", "Decide", "Decide", undefined]);
+  expect(rows[3]).toHaveAccessibleName(/^Look over /); // its own title says it
   // An undated line is ranked by a sort fallback only: its row says nothing about a day.
   expect(within(rows[2] as HTMLElement).queryByText(/due|today|needed by/i)).toBeNull();
   const decided = rows[1] as HTMLElement;

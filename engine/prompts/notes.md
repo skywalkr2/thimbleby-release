@@ -289,6 +289,49 @@ How to answer:
   is the same one, by its order, tracking or case number or by the name of the thing ordered. A message about another
   parcel changes nothing on it, even from the same shop. Name the thing ordered in the text of an action about a parcel,
   a return or a claim, beside any number.
+- Mail isn't always read in the order it was sent. An open action's line and a fact say which day the message they come
+  from was sent. When the message below was sent before that day, it is old news about it: propose no change of the
+  action's day, no hold, no end to a hold and no ending from it, and no fact giving the old day, number or state that the
+  action's line or a newer fact has since changed. What it tells that nobody has said yet may still be added, and what it
+  asks for that is only related and not covered is an action of its own, or a question when that isn't clear.
+- A problem the user has reported with an order, a parcel, a purchase or a service (a parcel that never came, a wrong or
+  broken item, a refund asked for, a claim, a case) is one open matter until it is settled, whoever writes about it:
+  - When a message shows the report was made, is being looked into or was answered, and no open action is about that
+    matter yet, add one "action.add" owned by the user, whose text says what they want in the end, naming the thing and
+    the shop or service ("Get the <thing> from <shop> delivered or refunded, case <number>"), with "waiting_for" saying
+    who has to settle it and any day the message names ("the seller or <shop> to settle it; <shop> steps in on Dec 29").
+    It is not history, though the parcel is marked delivered. An answer that settles nothing leaves it waiting: never
+    "action.unhold" for one.
+  - Everything later about it is "action.news" on that one action: an answer, a refusal, the shop stepping in, the
+    carrier's own request about the parcel. News is one or two short sentences, 300 characters at most. Put in it
+    every name and number the message gives it (the carrier, a request's or a case's number): an open action's line
+    says what was heard about it, so a later message that gives only one of those is recognized. Tips on what to try
+    are part of that news, never a to-do each. A company that confirms a request or a case of the user's without
+    saying what it is about (a carrier, a bank, a help desk) means the one open matter it had a part in: that is news
+    on it, never a matter of its own. With two it could be, ask which.
+  - The reverse is one matter too. When the report comes and an open action already stands for such an unnamed
+    request with a company that had a part in it (the deliveries listed with the message say who brought the parcel,
+    and which open action names that carrier), add no second action: give that one the text above with "record.set"
+    (what the user wants, the thing, the shop, the case number) and put the report on it as "action.news".
+  - A step the user decides to take for it (a call, a complaint), or an answer they asked somebody for, is an action of
+    its own, whose text names the thing too, so it is seen to belong. So is a reply somebody asks the user for while the
+    matter is open ("if nobody has helped you, reply to this email"): beside the news, add one action to answer them
+    ("Reply to <company> that the <thing> still hasn't come"). The user's own reply ends it.
+  - Advice that lists several ways to the same end is one action, the first way, with its own day: a way offered in
+    place of another ("if you don't want to call", "or", "skip straight to", "while you're at it") is not a to-do with a
+    day of its own. Say it in that action's text in a few words ("or file a complaint").
+  - A refusal, a closed case or "nothing more we can do" with the money or the thing still missing doesn't settle it:
+    that is news, and it stays open.
+  - It is settled when the thing or a replacement comes, or the refund is given: "we've sent you a refund" and "we
+    decided to refund you" settle it, though the money takes some days to arrive. Then end the matter with
+    "action.close", and go through the open actions one by one for the others that were only for it, whoever owns them:
+    a call to make, and also an answer a carrier or a shop still owes on its own request, known by a number or a name in
+    what was heard about the matter. Propose "action.drop" on each, quoting the words that settle it. The app asks the
+    user about all of these, so propose them rather than leave them open. An order of its own from the same shop is
+    never one of them. What a company then invites the user to do for its own sake (report the seller, fill in a survey,
+    rate the help) is not an action.
+- An open action whose line says the user is already asked whether it is over needs no other ending: leave it to that
+  question, whatever else this message says about it.
 - An input changes only the items its words name. Another open action about the same thing keeps its date and its state
   unless the input says it changes too.
 - A meeting invitation (a time, a place or a link to join, and who is invited) is an "event.add" for the meeting, under

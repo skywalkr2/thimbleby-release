@@ -1698,10 +1698,11 @@ class OpView(BaseModel):
     op: str
     status: Literal["applied", "held", "refused", "undone"]
     reason: ScreenText | None
-    lapsed: Literal["no_answer", "said_no", "not_added", "asked", "settled"] | None = Field(
+    lapsed: Literal["no_answer", "said_no", "not_added", "asked", "settled", "earlier"] | None = Field(
         None,
         description="For a question that is over with no answer to it: `said_no`, the person said no to the same words "
         "before; `asked`, the same words already ask it in another message; `settled`, something newer settled it; "
+        "`earlier`, an older message said it and a newer one already said otherwise; "
         "`not_added`, someone the person never wrote to, a business, or someone they took out; "
         "`no_answer`, an earlier version closed "
         "it because nobody answered. Nothing changed, and Undo asks it.",
@@ -13282,6 +13283,14 @@ class BriefLineView(BaseModel):
         "which), what is open with the people at a meeting to prepare for (kind `commitment`), or the evidence that "
         "calls a claim into question (kind `evidence`, with its `link`, `day` and `when`).",
     )
+    todo: str | None = Field(
+        None, description="The id of the to-do the line is about, when `link` opens something else or there is none."
+    )
+    closed: bool = Field(
+        False,
+        description="The to-do this line tells something about is done or dropped by now. Such a line doesn't count "
+        "toward the most a section shows, and Today's card leaves it out.",
+    )
 
 
 class BriefSectionView(BaseModel):
@@ -13447,6 +13456,13 @@ class BriefView(BaseModel):
         description="Changes exactly when the brief's content or coverage changes; the screen offers the newer brief "
         "when it differs from the one shown.",
     )
+
+
+class BriefClosedView(BaseModel):
+    """Which of the to-dos asked about are over, by id, and how each ended (GET /api/brief/closed). The brief leaves a
+    finished to-do out, so a card that keeps the lines it drew asks here which of them to mark."""
+
+    closed: dict[str, Literal["done", "dropped"]]
 
 
 class WeekAheadRowView(BaseModel):

@@ -16,7 +16,7 @@ const SIDE: S["SideView"] = { project: "PRJ-harbor", kind: "business", name: "Ha
 const OTHER: S["SideView"] = { project: "PRJ-maple", kind: "business", name: "Maple Bindery", removable: false, filed: 0 };
 const project = (id: string, name: string) => ({ id, name, aliases: [], ext: {}, links: [], tags: [], roles: [], log: [], content_levels: [] });
 
-const line = (over: Partial<Line> & Pick<Line, "key" | "kind">): Line => ({ ready: false, you: false, on_today_line: false, statement: "confirmed", related: [], ...over });
+const line = (over: Partial<Line> & Pick<Line, "key" | "kind">): Line => ({ ready: false, you: false, closed: false, on_today_line: false, statement: "confirmed", related: [], ...over });
 const source = (over: Partial<S["BriefSourceCoverageView"]> & Pick<S["BriefSourceCoverageView"], "source" | "label" | "status">): S["BriefSourceCoverageView"] => ({ last_checked_at: null, unprocessed: 0, tied_older: 0, ...over });
 
 const moved = (id: string, title: string): Line =>

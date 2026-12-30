@@ -467,6 +467,43 @@ def test_what_someone_else_did_to_the_persons_things_overnight_is_listed_newest_
     assert [s.key for s in found.sections if s.key in ("today", "changed")][-1] == "changed"
 
 
+def test_a_line_about_a_to_do_closed_since_is_marked_and_takes_no_room_from_the_open_ones(la_env):
+    from tests.test_since_yesterday import CLOSED_AT, MINE, MOVED_AT, SENDER, THEIRS
+    from tests.test_since_yesterday import NOW as LA_NOW
+
+    ws, cfg, store, clock = la_env
+    news_of(la_env, THEIRS, CLOSED_AT, heard="The first copy would not open", author=SENDER["full_name"])
+    clock.now = MOVED_AT
+    update(store, "action", MINE["id"], _RULE, due="2026-10-30")
+    before = brief.build(ws, store, cfg, LA_NOW, "morning")
+    assert [x.closed for x in lines_of(before, "changed")] == [False, False]
+    clock.now = LA_NOW
+    update(store, "action", MINE["id"], status="done")
+    found = brief.build(ws, store, cfg, LA_NOW, "morning")
+    assert [(x.kind, x.closed) for x in lines_of(found, "changed")] == [("moved", True), ("news", False)]
+    assert found.revision != before.revision, "what the brief says changed"
+
+
+def test_a_section_counts_its_open_lines_alone_and_a_close_by_someone_is_never_marked(env):
+    ws, cfg, store, _ = env
+    c = brief._Day(ws, store, cfg, NOW)
+    done = own(store, cfg, "Return the old router", status="done")
+    dropped = own(store, cfg, "Book the second van", status="dropped", dropped_reason="Not needed")
+    still = own(store, cfg, "Send the sizes")
+    lines = [
+        brief.Line("a", "news", link=("action", done)),
+        brief.Line("b", "news", link=("action", still)),
+        brief.Line("c", "requested_action", link=("event", "EVT-1"), todo=dropped),
+        brief.Line("d", "closed", link=("action", done)),
+        brief.Line("e", "moved", link=("action", still)),
+    ]
+    brief._mark_closed(c, lines)
+    assert [x.key for x in lines if x.closed] == ["a", "c"]
+    most = cfg.steward.brief.model_copy(update={"max_lines": 2})
+    made = brief._cap(c, lines, "changed", most)
+    assert ([x.key for x in made.lines], made.more) == (["a", "b", "c", "d"], 1)
+
+
 def test_what_the_person_did_themselves_is_not_a_change(la_env):
     from tests.test_since_yesterday import CLOSED_AT, ME, THEIRS
     from tests.test_since_yesterday import NOW as LA_NOW

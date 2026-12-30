@@ -12,6 +12,7 @@ from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.applier import apply_changeset, check
 from engine.dispatcher import process
+from engine.storage import WriteContext
 from engine.watch import refresh
 from tests import test_event_cancel as shared
 from tests.test_deleted_booking_cancellation import two_sources
@@ -150,3 +151,27 @@ def test_with_two_deliveries_from_one_sender_and_no_number_one_question_asks(cal
     change = apply_changeset(cs, [], ctx, run=None)
     (outcome,) = store.read().get("changeset", change).data["ops"]
     assert outcome["status"] == "held" and "doesn't say which" in outcome["reason"]
+
+
+def test_a_message_that_gives_an_orders_number_is_shown_who_brought_the_parcel(cal):
+    """A report about an order and the carrier's own case are tied by the delivery both are about (S-3168)."""
+    from engine import late_cancellation
+
+    _, _, store, _ = cal
+    today = NOW.date()
+    gone = {"status": "arrived", "order": "27-10482-55310", "carrier": "Tristate Post", "tracking": "552088410337661"}
+    past, ahead = (
+        make_entry(store, title="Shelfmark delivery", start=(today + timedelta(days=n)).isoformat(), delivery=gone).id
+        for n in (-3, 3)
+    )
+    said = late_cancellation.deliveries_named(store.read(), store.plugins.cfg, "Order number: 27-10482-55310", today)
+    assert past in said and "Tristate Post" in said and "marked delivered" in said
+    assert "so it may be about this parcel" not in said
+    with store.transaction() as tx:
+        owners = [{"person": store.plugins.cfg.workspace.user.person}]
+        about = {"text": "Get your Tristate Post concern (service request 40871262) settled", "owners": owners}
+        asked = tx.create("action", {**about, "status": "open"}, WriteContext(actor="engine", op="t", trust="trusted"))
+    said = late_cancellation.deliveries_named(store.read(), store.plugins.cfg, "Order number: 27-10482-55310", today)
+    assert "so it may be about this parcel" in said and asked.id in said
+    assert ahead not in said  # the calendar already lists it
+    assert late_cancellation.deliveries_named(store.read(), store.plugins.cfg, "Order 31-60917-20846", today) == ""

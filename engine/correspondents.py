@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -283,12 +283,15 @@ def answers(ctx: Any, found: Any) -> bool:
 
 
 def later_section(store: Any, cfg: Any, saved: Any, raw_input: str) -> str:
-    """For a message the person sent: what its readers wrote on the conversation since, as outside words, so a request
-    that has been answered starts nothing. Empty when nobody did."""
+    """What was written on the conversation after the message being read, as outside words: for one the person sent,
+    what its readers wrote since, so a request that has been answered starts nothing; for one they received, its newest
+    messages, whoever wrote them, so what a newer one says stands. Empty when nobody did."""
     from engine.untrusted import outside_block, quoted_attribute
 
     ctx = SimpleNamespace(store=store, cfg=cfg, inputs=SimpleNamespace(source=saved.id, raw_input=raw_input))
-    message = read(ctx) if _sent_by_person(ctx) else None
+    if not _sent_by_person(ctx):
+        return _newer_of_conversation(ctx)
+    message = read(ctx)
     if message is None:
         return ""
     blocks = []
@@ -301,6 +304,63 @@ def later_section(store: Any, cfg: Any, saved: Any, raw_input: str) -> str:
     if not blocks:
         return ""
     return "Written by a reader of this message since, on the same conversation:\n\n" + "\n\n".join(blocks)
+
+
+def _newer_of_conversation(ctx: Any) -> str:
+    """The newest messages of a received message's conversation that came after it, as outside words. A message is of
+    the conversation when it follows it by its reference, or is a reply with the same subject; two notices with one
+    subject are not."""
+    from engine import sides
+    from engine.untrusted import outside_block, quoted_attribute
+
+    watched = _source(ctx).get("watched") or {}
+    message = read(ctx) if watched.get("source") else None
+    if message is None or message.received is None:
+        return ""
+    view = ctx.store.read()
+    this = next(iter(view.find("snapshot", {"source": watched["source"], "key": watched.get("key")})), None)
+    head = (this.data.get("message") or {}) if this is not None else {}
+    first = next(iter(head.get("references") or []), None) or head.get("message_id")
+    subject = normalize_subject(message.subject)
+    last = message.received + timedelta(days=ctx.cfg.steward.reply_thread_days)
+    # The index holds the day in each message's own zone, a day either way of this one's.
+    span = ((message.received - timedelta(days=1)).date().isoformat(), (last + timedelta(days=1)).date().isoformat())
+    linked = view.snapshots_after([first]) if first else []
+    replies = [s for s in view.titled_since(subject, *span) if _is_reply_to(s, subject)] if subject else []
+    served = set(sides.watch_source_sides(view, ctx.cfg, watched["source"]))
+    found = {}
+    for snap in [*linked, *replies]:
+        told = snap.data.get("message") or {}
+        if (this is not None and snap.id == this.id) or snap.data.get("deleted") or snap.data.get("gone"):
+            continue
+        if served != set(sides.watch_source_sides(view, ctx.cfg, snap.data["source"])):
+            continue  # a mailbox of another side: its mail is never read here
+        try:
+            at = datetime.fromisoformat(str(told.get("received")))
+        except ValueError:
+            continue
+        at = at if at.tzinfo else at.replace(tzinfo=UTC)
+        if message.received < at <= last and (text := _held_text(ctx, snap)):
+            found[told.get("message_id") or snap.id] = (at, snap, text)
+    blocks = []
+    size = ctx.cfg.dispatch.knowledge.related_mail_chars
+    for at, snap, text in sorted(found.values(), key=lambda row: row[0])[-2:]:
+        marks = f' from="{quoted_attribute(str((snap.data["message"]).get("sender") or ""))}"'
+        marks += f' received="{quoted_attribute(at.isoformat())}"'
+        blocks.append(outside_block(text[:size], snap.data["source"], marks=marks))
+    if not blocks:
+        return ""
+    return (
+        "Newer messages of the same conversation, which the user already has. Where one of them says something else "
+        "than the message below, the newer one stands: a wait it ends, a day it moves or a thing it settles is not put "
+        "back by the older message.\n\n" + "\n\n".join(blocks)
+    )
+
+
+def _is_reply_to(snap: Any, subject: str) -> bool:
+    title = " ".join(str(snap.data.get("title") or "").split())
+    same = normalize_subject(title).casefold() == subject.casefold()
+    return same and title.casefold() != subject.casefold()
 
 
 def sent_day(ctx: Any) -> str | None:

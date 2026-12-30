@@ -14,7 +14,7 @@ type Brief = S["BriefView"];
 type Line = S["BriefLineView"];
 type Coverage = S["BriefCoverageView"];
 
-const line = (over: Partial<Line> & Pick<Line, "key" | "kind">): Line => ({ ready: false, you: false, on_today_line: false, statement: "confirmed", related: [], ...over });
+const line = (over: Partial<Line> & Pick<Line, "key" | "kind">): Line => ({ ready: false, you: false, closed: false, on_today_line: false, statement: "confirmed", related: [], ...over });
 const source = (over: Partial<S["BriefSourceCoverageView"]> & Pick<S["BriefSourceCoverageView"], "source" | "label" | "status">): S["BriefSourceCoverageView"] => ({ last_checked_at: null, unprocessed: 0, tied_older: 0, ...over });
 
 const MAIL = source({ source: "SRC-1", label: "Mail", status: "current", last_checked_at: "2026-10-20T08:42:00-04:00" });

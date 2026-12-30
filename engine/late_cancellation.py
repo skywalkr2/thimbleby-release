@@ -71,6 +71,42 @@ def over_entries(view: Any, cfg: Any, raw: str, today: date) -> str:
     )
 
 
+def deliveries_named(view: Any, cfg: Any, raw: str, today: date) -> str:
+    """The deliveries whose order or tracking number a message gives and whose day has gone by, with who brought them
+    and how they stand, and the open to-dos that name that carrier: what ties a report about an order to the carrier's
+    own case. Which of them it is about is the assistant's to say. Empty when it names none."""
+    from engine import deliveries, series
+    from engine.today import zone
+
+    here, scope = zone(cfg), provenance.current()
+    lines = []
+    for entry in deliveries.named_in(view, [raw]):
+        data, delivery = entry.data, entry.data["delivery"]
+        days = series.span(data, here)
+        if days is None or days[1] >= today or (scope is not None and scope.hides(data)):
+            continue  # one still ahead is in the calendar below
+        said = [_STANDS.get(str(delivery.get("status")), "")]
+        said.append(f"brought by {outside_words(view, entry, delivery['carrier'])}" if delivery.get("carrier") else "")
+        title = outside_words(view, entry, data["title"], "title")
+        lines.append("; ".join(part for part in (f"- {entry.id} {title} ({days[1].isoformat()})", *said) if part))
+        if carrier := str(delivery.get("carrier") or "").strip():
+            lines.extend(
+                f"  An open action names {outside_words(view, entry, carrier)} too, so it may be about this parcel: "
+                f"{a.id} {outside_words(view, a, a.data['text'], 'text')}"
+                for a in view.list("action")
+                if a.data["status"] == "open"
+                and carrier.casefold() in a.data["text"].casefold()
+                and not (scope is not None and scope.hides(a.data))
+            )
+    if not lines:
+        return ""
+    return "Deliveries this message gives a number of, whose day has gone by:\n" + "\n".join(lines[:_MOST])
+
+
+#: How a delivery stands, as the packet says it.
+_STANDS = {"arrived": "marked delivered", "out_for_delivery": "was out for delivery", "on_its_way": "was on its way"}
+
+
 def later_mail(ws: Any, store: Any, cfg: Any, saved: Any) -> str:
     """For a run on mail the person kept: the later mail that may have called off what it confirms, as outside blocks.
     Empty when there is none, as for nearly every message: only one read out of its order has later mail."""

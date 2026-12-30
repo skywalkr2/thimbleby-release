@@ -89,6 +89,10 @@ test("a Monday: the goals saved on the briefing stay, the message goes once on t
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/monday-sent.png`, fullPage: true });
   await openScreen(page, "today");
   await expect(card).toHaveAttribute("data-brief", "monday", PAGE_LOAD);
+  // The card has the goals, and the message as one line whose words open in place, with nothing to send again.
+  await expect(card.locator("[data-section=goals]").getByRole("listitem")).toHaveText(goals);
+  await card.getByRole("button", { name: "Read it" }).click();
+  await expect(card.locator("[data-message-where=sent]")).toContainText(/^Sent /);
   await expect(card.getByRole("button", { name: "Review before sending" })).toHaveCount(0);
 
   const after = (await seeded(page)).delivered;

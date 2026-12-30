@@ -232,3 +232,179 @@ def test_a_number_copied_short_from_a_longer_one_is_not_written():
 )
 def test_only_long_numbers_name_an_order(text, numbers):
     assert list(order_numbers.named(text).values()) == numbers
+
+
+REQUEST = "40871262"
+
+
+def told(env, sender: str) -> str:
+    """A saved mail from a sender, as the mailbox leaves it; its source's id."""
+    _, _, store = env
+    with store.transaction() as tx:
+        ctx = WriteContext("engine", "untrusted", "test")
+        place = {"source": "mail", "key": sender}
+        snap = {**place, "title": "A mail", "author": f"Support <{sender}>", "content_hash": "0" * 64}
+        tx.create("snapshot", {**snap, "seen_at": NOW.isoformat()}, ctx)
+        mail = {
+            "kind": "mail",
+            "title": "A mail",
+            "watched": {**place, "change": "new"},
+            "content_hash": "1" * 64,
+            "trust": "untrusted",
+        }
+        return tx.create("source", {**mail, "received_at": NOW.isoformat()}, ctx).id
+
+
+@pytest.mark.parametrize(
+    "sender, wording, asked",
+    [
+        ("help@carrier.example.com", f"Your inquiry was assigned to Service Request # {REQUEST}.", False),
+        ("help@shop.example.org", f"Your inquiry was assigned to Service Request # {REQUEST}.", True),
+        ("help@carrier.example.com", f"Order number: {REQUEST} is on its way.", True),
+    ],
+)
+def test_a_carriers_own_request_number_is_no_other_order(env, sender, wording, asked):
+    """The shop's own second case, and an order number from anybody, still are."""
+    from types import SimpleNamespace
+
+    from engine.applier import _another_companys_references
+
+    _, cfg, store = env
+    shop, here = told(env, "cases@shop.example.org"), told(env, sender)
+    about = SimpleNamespace(data={"text": TODO, "source": shop})
+    ctx = SimpleNamespace(store=store, cfg=cfg, inputs=SimpleNamespace(source=here, texts=lambda: [wording]))
+    known = _another_companys_references(store.read(), ctx, about)
+    assert (order_numbers.another_order(TODO, [wording], known) is not None) is asked
+
+
+@pytest.mark.parametrize("named, held", [("27-10482-55310", False), (OTHER, True)])
+def test_a_help_desks_ticket_beside_the_to_dos_own_order_is_no_other_order(env, named, held):
+    """The mail the to-do came from named the order; its text gives the case alone."""
+    ws, cfg, store = env
+    first = hand_in(ws, store, pasted=f"Your case {CASE} about order 27-10482-55310 is open.", cfg=cfg)
+    mine = todo(env, f"Get the lamp delivered or refunded, case {CASE}")
+    with store.transaction() as tx:
+        source = {"source": tx.get("request", first.request).data["source"]}
+        ctx = WriteContext("engine", "trusted", "test")
+        tx.update("action", mine, source, ctx, read_version=tx.get("action", mine).version)
+    said = f"Ticket 4-770213386521: a refund for the lamp is on its way. Order {named}."
+    _, done = read(env, said, [news(mine, "Ticket 4-770213386521: a refund is on its way.", "a refund for the lamp")])
+    assert [o["status"] for o in done["ops"]] == (["held"] if held else ["applied"])
+
+
+@pytest.mark.parametrize(
+    "order, carrier, held",
+    [
+        ("27-10482-55310", "Tristate Post", False),
+        (OTHER, "Tristate Post", True),
+        ("27-10482-55310", "Ferro Freight", True),
+    ],
+)
+def test_the_shops_report_lands_on_the_carriers_case_only_when_that_carrier_brought_the_parcel(
+    env, order, carrier, held
+):
+    """The carrier's request came first and names no parcel; the calendar knows who brought the one the shop names."""
+    ws, cfg, store = env
+    first = hand_in(ws, store, pasted=f"Your inquiry is Service Request # {REQUEST}. Tristate Post", cfg=cfg)
+    mine = todo(env, f"Get the Tristate Post concern (service request {REQUEST}) settled")
+    ctx = WriteContext("engine", "trusted", "test")
+    with store.transaction() as tx:
+        source = {"source": tx.get("request", first.request).data["source"]}
+        tx.update("action", mine, source, ctx, read_version=tx.get("action", mine).version)
+        brought = {"status": "arrived", "order": "27-10482-55310", "carrier": carrier}
+        entry = {"title": "Corner shop delivery: the lamp", "start": "2026-12-21", "delivery": brought}
+        tx.create("event", entry, ctx)
+    said = f"You didn't receive the lamp. Request ID: {CASE}. Order number: {order}"
+    _, done = read(env, said, [news(mine, f"The shop opened request {CASE} for the lamp.", "receive the lamp")])
+    assert [o["status"] for o in done["ops"]] == (["held"] if held else ["applied"])
+
+
+@pytest.mark.parametrize(
+    "known, held",
+    [(f"Request {CASE} about order 27-10482-55310 is open.", False), ("Order 27-10482-55310 is open.", True)],
+)
+def test_a_tracking_number_is_the_to_dos_order_once_a_message_gave_the_case_and_the_order_together(env, known, held):
+    """The to-do names the case, the mail the tracking number; the calendar's delivery holds the order with it."""
+    ws, cfg, store = env
+    first = hand_in(ws, store, pasted=known, cfg=cfg)
+    mine = todo(env, f"Get the lamp delivered or refunded, case {CASE}")
+    ctx = WriteContext("engine", "trusted", "test")
+    with store.transaction() as tx:
+        heard = [{"on": "2026-12-23", "text": "Heard.", "source": tx.get("request", first.request).data["source"]}]
+        tx.update("action", mine, {"news": heard}, ctx, read_version=tx.get("action", mine).version)
+        delivery = {"status": "arrived", "order": "27-10482-55310", "tracking": MINE}
+        tx.create("event", {"title": "Corner shop delivery", "start": "2026-12-21", "delivery": delivery}, ctx)
+    said = f"The seller's tracking shows the lamp was delivered. Tracking ID: {MINE}"
+    _, done = read(env, said, [news(mine, f"Tracking {MINE} shows it delivered.", "shows the lamp was delivered")])
+    assert [o["status"] for o in done["ops"]] == (["held"] if held else ["applied"])
+
+
+def matter(env) -> tuple[str, str]:
+    """A parcel's to-do that heard of the carrier's request, and what the carrier still owes on that request."""
+    _, _, store = env
+    mine = todo(env, f"Get the lamp delivered or refunded, case {CASE}")
+    owed = todo(env, f"Give an update on service request {REQUEST}")
+    with store.transaction() as tx:
+        said = [{"on": "2026-12-23", "text": f"The carrier opened service request {REQUEST}."}]
+        at = tx.get("action", mine).version
+        tx.update("action", mine, {"news": said}, WriteContext("engine", "trusted", "test"), read_version=at)
+    return mine, owed
+
+
+def test_closing_a_settled_matter_asks_once_about_what_a_number_ties_to_it(env):
+    mine, owed = matter(env)
+    quote = "We've sent you a refund"
+    close = {"op": "action.close", "id": mine, "evidence": {"quote": quote}}
+    drop = {"op": "action.drop", "id": owed, "reason": "The refund settled it", "evidence": {"quote": quote}}
+    asked, done = read(env, f"{quote}. Case {CASE}.", [close], [close, drop])
+    assert len(asked) == 2 and owed in asked[1] and REQUEST in asked[1]
+    assert [(o["op"]["op"], o["status"]) for o in done["ops"]] == [("action.close", "applied"), ("action.drop", "held")]
+
+
+@pytest.mark.parametrize("carrier, asks", [("Tristate Post", True), ("Ferro Freight", False)])
+def test_closing_a_refunded_parcel_asks_about_its_carriers_own_case_which_no_message_tied_to_it(env, carrier, asks):
+    ws, cfg, store = env
+    first = hand_in(ws, store, pasted=f"Your inquiry is Service Request # {REQUEST}. Tristate Post", cfg=cfg)
+    mine = todo(env, "Get the lamp (order 27-10482-55310) delivered or refunded")
+    owed = todo(env, f"Get the Tristate Post concern (service request {REQUEST}) settled")
+    ctx = WriteContext("engine", "trusted", "test")
+    with store.transaction() as tx:
+        source = {"source": tx.get("request", first.request).data["source"]}
+        tx.update("action", owed, source, ctx, read_version=tx.get("action", owed).version)
+        heard = {"news": [{"on": "2026-12-23", "text": "The seller won't help."}]}
+        tx.update("action", mine, heard, ctx, read_version=tx.get("action", mine).version)
+        brought = {"status": "arrived", "order": "27-10482-55310", "carrier": carrier}
+        tx.create("event", {"title": "Corner shop delivery", "start": "2026-12-21", "delivery": brought}, ctx)
+    quote = "We've sent you a refund"
+    close = {"op": "action.close", "id": mine, "evidence": {"quote": quote}}
+    asked, _ = read(env, f"{quote}. Order 27-10482-55310.", [close])
+    assert len(asked) == (2 if asks else 1)
+    assert not asks or (owed in asked[1] and "which brought the very parcel" in asked[1])
+
+
+def test_what_goes_on_by_itself_stays_when_the_assistant_says_so_again(env):
+    mine, owed = matter(env)
+    close = {"op": "action.close", "id": mine, "evidence": {"quote": "We've sent you a refund"}}
+    asked, done = read(env, f"We've sent you a refund. Case {CASE}.", [close])
+    assert len(asked) == 2 and [o["status"] for o in done["ops"]] == ["applied"]
+    assert env[2].read().get("action", owed).data["status"] == "open"
+
+
+def test_the_next_message_is_told_that_an_ending_is_already_asked(env):
+    mine, owed = matter(env)
+    drop = {"op": "action.drop", "id": owed, "reason": "Settled", "evidence": {"quote": "service request is settled"}}
+    read(env, f"The service request is settled. Request {REQUEST}.", [drop])
+    asked, _ = read(env, "We wish you a good day.", [])
+    line = next(ln for ln in asked[0].splitlines() if ln.startswith(f"- {owed} "))
+    other = next(ln for ln in asked[0].splitlines() if ln.startswith(f"- {mine} "))
+    assert "already asked whether it is over" in line and "already asked" not in other
+
+
+def test_two_messages_that_drop_one_to_do_for_reasons_in_their_own_words_ask_once():
+    from engine.held_copies import step_key
+
+    drop = {"op": "action.drop", "id": "ACT-3"}
+    assert step_key({**drop, "reason": "The shop refunded it"}) == step_key({**drop, "reason": "The money came back"})
+    assert step_key(drop) != step_key({**drop, "id": "ACT-4"})
+    assert step_key(drop) == step_key({"op": "action.close", "id": "ACT-3"})  # is it over? one question
+    assert step_key(drop) != step_key({"op": "action.hold", "id": "ACT-3", "waiting_for": "the shop"})

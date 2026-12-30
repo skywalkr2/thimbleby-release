@@ -1016,6 +1016,8 @@ export const api = {
     const query = [form ? `form=${id(form)}` : "", side ? `side=${id(side)}` : ""].filter(Boolean).join("&");
     return call<S["BriefView"]>("GET", query ? `brief?${query}` : "brief");
   },
+  /** Which of these to-dos are done or dropped by now, by id. */
+  briefClosed: (todos: string[]) => call<S["BriefClosedView"]>("GET", `brief/closed?${todos.map((x) => `todo=${id(x)}`).join("&")}`),
   /** Confirm the goals for this week as the person's own; the answer holds what they replaced, which is Undo. */
   /** Dismiss the offer of this week's briefing, or take that back. */
   briefSeen: () => call<S["Ok"]>("POST", "brief/seen"),

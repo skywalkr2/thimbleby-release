@@ -424,7 +424,7 @@ or files on this computer. Changes a rule set aside because they don't matter (a
 **Take a closer look** hands one in after all.
 
 **Mail.** Your mailbox is read over IMAP with an app password, or through a mail add-on; messages are never marked as read or
-changed. The newest is read first, and **Came in** on Today says when more is still being read. Automatic mail with nothing
+changed. The newest is read first, and **Came in** on Today says when more is still being read. An older message read later never undoes what a newer one said. Automatic mail with nothing
 for you is one line there; press it to see it. A very long mail is read in part,
 newest message first, and its line says what wasn't. A message your mail server won't hand over is named on Today. The list
 of how far back to read says the most messages and the most cost; past that, you are asked again. A reply to a question you sent answers it at once only when your own mail service checked who

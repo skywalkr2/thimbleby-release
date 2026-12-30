@@ -1375,7 +1375,7 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
   const back = props.step && op.status === "applied" ? (props.step.back ?? { label: t("handled.step.undo"), named: t("handled.step.undo_named", { title: about ? t("changes.named.reminder", { when: monthDay(String(op.meta.value)) }) : itemWords }), run: () => void undoStep() }) : null;
   if (op.status === "applied" && !(back && !props.step?.back)) menu.push({ id: "undo", label: t("op.undo_this"), run: () => void undoThis() });
   // Something newer settled it, so a yes could do nothing now.
-  if (lapsed && op.lapsed !== "settled")
+  if (lapsed && op.lapsed !== "settled" && op.lapsed !== "earlier")
     menu.push({ id: "ask-again", label: t("queue.held.ask_again"), run: () => void act(() => api.undeclineOp(cs.id, op.index), () => ({ message: t("toast.asked_again") })) });
   if (changeKind && op.status === "applied") menu.push(change.entry);
   if (op.evidence && props.source)

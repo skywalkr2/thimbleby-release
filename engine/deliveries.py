@@ -8,10 +8,11 @@ These are plain functions: the applier passes the records in and writes what the
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date
 from typing import Any
 
+from engine import order_numbers
 from engine.records import DELIVERY_STATUSES, Delivery
 
 
@@ -221,3 +222,18 @@ def merged(
     if delivery != kept:
         changes["delivery"] = delivery.model_dump()
     return {k: v for k, v in changes.items() if v != entry.data.get(k)}
+
+
+def named_in(view: Any, texts: Iterable[str | None]) -> list[Any]:
+    """The calendar's deliveries whose order or tracking number some words give."""
+    given = order_numbers.named(*texts).keys()
+    if not given:
+        return []
+    found = ((e, e.data.get("delivery") or {}) for e in view.list("event"))
+    return [e for e, d in found if given & order_numbers.named(d.get("order"), d.get("tracking")).keys()]
+
+
+def carriers_of(view: Any, texts: Iterable[str | None]) -> set[str]:
+    """Who brought the deliveries some words give a number of."""
+    found = (str(e.data["delivery"].get("carrier") or "").strip() for e in named_in(view, texts))
+    return {carrier for carrier in found if carrier}

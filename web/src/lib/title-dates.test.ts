@@ -1,4 +1,4 @@
-import { plainTitle, setTitleWords, shortTitle, answerTitle, wholeShortTitle } from "./title-dates";
+import { plainTitle, saysDay, setTitleWords, shortTitle, answerTitle, wholeShortTitle, withoutDay } from "./title-dates";
 import { day } from "./dates";
 
 const DUE = "2026-11-02";
@@ -114,5 +114,26 @@ describe("a title that is never left on a cut (S-1262)", () => {
     expect(wholeShortTitle("Send the venue list")).toBe("Send the venue list");
     const plain = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
     expect(wholeShortTitle(plain)).toBe(shortTitle(plain));
+  });
+});
+
+describe("a row that says its day beside its words", () => {
+  test("a day at the end of the words is left out, however it is written", () => {
+    for (const day of ["2027-01-02", "01/02/2027", "2/1/2027", "Sat, Jan 2, 2027", "Saturday, January 2", "January 2, 2027", "2 January 2027"]) {
+      expect(withoutDay(`Payment date ${day}`, "2027-01-02"), day).toBe("Payment date");
+      expect(saysDay(`Payment date ${day} at the bank`, "2027-01-02"), day).toBe(true);
+    }
+    expect(withoutDay("The points expire on Friday, January 1.", "2027-01-01")).toBe("The points expire");
+  });
+
+  test("another day, a day the words lean on and a text that is only its day are left as they are", () => {
+    for (const text of ["Payment date 01/03/2027", "Open until Jan 2", "January 2", "Room 12 on floor 2"]) expect(withoutDay(text, "2027-01-02")).toBe(text);
+    expect(saysDay("Payment date Jan 20", "2027-01-02")).toBe(false);
+  });
+
+  test("a title given two lines holds twice the words, and still stops at a break of its own", () => {
+    const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(" ");
+    expect(wholeShortTitle(words(24), null, 2)).toBe(words(24));
+    expect(wholeShortTitle(`${words(20)} - ${words(20)}`, null, 2)).toBe(words(20));
   });
 });

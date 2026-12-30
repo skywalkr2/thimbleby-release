@@ -150,7 +150,7 @@ function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; unnamed
   );
   /** What the live stream does when something changed elsewhere: the screen asks again. */
   const refresh = () => act(() => client.invalidateQueries());
-  return { calls, onView, refresh, onOpenGuide, onHandIn };
+  return { calls, onView, refresh, client, onOpenGuide, onHandIn };
 }
 
 afterEach(() => {
@@ -166,9 +166,11 @@ test("the queue is one ranked list in the engine's order, each line starting wit
   await screen.findByText("Matte or soft-touch?", { selector: "li *" });
   const lines = Array.from(document.querySelectorAll("[data-queue-line]")).map((el) => el.getAttribute("data-queue-line"));
   expect(lines).toEqual(["decision", "review", "send"]);
-  // One list, each row keeping its type as a label, in the engine's order.
+  // One list, each row saying its type, in the engine's order: a title that starts with the word says it, so no label does.
   expect(screen.queryAllByRole("heading", { level: 3 })).toHaveLength(0);
-  expect(Array.from(document.querySelectorAll("[data-row-type]")).map((el) => el.textContent)).toEqual(["Decide", "Look over", "Send"]);
+  expect(Array.from(document.querySelectorAll("[data-row-type]")).map((el) => el.textContent)).toEqual(["Decide"]);
+  expect(row("review")).toHaveAccessibleName(/^Look over /);
+  expect(row("send")).toHaveAccessibleName(/^Send /);
   expect(within(row("decision")).getByRole("button", { name: "Answer" })).toBeInTheDocument();
   expect(within(row("review")).getByRole("button", { name: "Look over" })).toBeInTheDocument();
   expect(within(row("send")).getByRole("button", { name: "Review & copy" })).toBeInTheDocument();
@@ -1250,7 +1252,7 @@ const briefing: S["BriefView"] = {
   afternoon_from_hour: 12,
   on_today: 0,
   revision: "r1",
-  sections: [{ key: "changed", more: 0, lines: [{ key: "since:1", kind: "moved", text: "Send the draft", change: "said", day: "2026-10-22", ready: false, you: false, on_today_line: false, statement: "confirmed" }] }],
+  sections: [{ key: "changed", more: 0, lines: [{ key: "since:1", kind: "moved", text: "Send the draft", change: "said", day: "2026-10-22", ready: false, you: false, on_today_line: false, closed: false, statement: "confirmed" }] }],
 };
 const meeting = (): S["AgendaItemView"] => ({ snapshot: "EVT-1", source: "", title: "Print sync", start: todayIso(), all_day: true, cancelled: false, own: true, open_items: 0, days: [todayIso()] });
 const mail = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0, quiet: 0 });
@@ -1266,6 +1268,19 @@ test("the right column is the schedule and then Came in, with the brief under th
   for (const gone of ["Top priorities", "Your to-dos", "This week", "Agenda"]) {
     expect(screen.queryByRole("heading", { name: gone })).toBeNull();
   }
+});
+
+test("the brief stays on the page when the last thing it told of is finished while Today is open, with that marked on it (S-3169)", async () => {
+  const told = { ...briefing.sections[0].lines[0], todo: "ACT-1", link: { kind: "action", id: "ACT-1" } };
+  let now: S["BriefView"] = { ...briefing, sections: [{ key: "changed", more: 0, lines: [told] }] };
+  const { client, refresh } = show([decision], { "GET brief": () => now, "GET brief/closed?todo=ACT-1": () => ({ closed: { "ACT-1": "done" } }) });
+  const brief = await screen.findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
+  await within(brief).findByText(/Send the draft/);
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  now = { ...briefing, quiet: true, sections: [] };
+  await refresh();
+  expect(await within(brief).findByText("Done")).toBeInTheDocument();
+  expect(within(brief).getByText(/Send the draft/)).toBeInTheDocument();
 });
 
 const weekWithDayOff = (): S["WeekAheadView"] => ({ first: todayIso(), last: todayIso(), state: "empty", sentence: null, rows: [], read_again: true, days_off: [{ day: todayIso(), reason: "Founders' Day" }], working_days: 4 });

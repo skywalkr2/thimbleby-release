@@ -1169,6 +1169,30 @@ def test_a_detail_from_an_outside_mail_is_told_only_when_it_touches_something_op
     assert [x.link for x in changed_lines(built(env_b))] == [("fact", shed)]
 
 
+def test_a_detail_says_the_day_it_was_recorded_for(env_b):
+    ws, cfg, store, clock = env_b
+    read_all(store)
+    a_detail(store, clock, "The deposit is taken on the day", on=NOW.date().isoformat())
+    lesson = a_meeting(store, "Piano lesson", at(0, "09:05"), at(0, "10:00"))
+    a_detail(store, clock, "The lesson room is on the second floor", event=lesson)
+    assert {x.text: x.day for x in changed_lines(built(env_b))} == {
+        "The deposit is taken on the day": NOW.date().isoformat(),
+        "The lesson room is on the second floor": None,
+    }
+
+
+def test_a_card_that_kept_its_lines_asks_which_of_their_to_dos_are_over(day_client):
+    http, store, _, cfg, clock, _ = day_client
+    mine = {"owners": [{"person": cfg.workspace.user.person}]}
+    done = make(store, "action", text="Return the router", status="done", **mine)
+    dropped = make(store, "action", text="Book a second van", status="dropped", dropped_reason="Not needed", **mine)
+    still = make(store, "action", text="Send the sizes", **mine)
+    asked = http.get("/api/brief/closed", params={"todo": [done, dropped, still]})
+    assert asked.status_code == 200, asked.text
+    assert asked.json() == {"closed": {done: "done", dropped: "dropped"}}
+    assert http.get("/api/brief/closed").status_code == 422
+
+
 def test_a_detail_never_comes_before_a_changed_date_and_leaves_the_day_to_its_next_meeting(env_b):
     ws, cfg, store, clock = env_b
     read_all(store)

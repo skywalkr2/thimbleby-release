@@ -245,3 +245,29 @@ def test_news_from_a_reply_that_quotes_the_promise_is_about_it_whatever_its_own_
     said = {**news(action), "evidence": {"quote": short}}
     assert found(env, reply, [said], lint="evidence-fit") == []
     assert found(env, short, [said], lint="evidence-fit") != []
+
+
+def test_news_may_follow_on_what_was_heard_before_and_an_ending_may_not(env):
+    """A carrier's next answer names its own request, never the thing the to-do is about; the news before it did."""
+    _, _, store = env
+    action = promise(env)
+    with store.transaction() as tx:
+        heard = {"on": "2026-11-02", "text": "The carrier opened service request 40871262 and will write back."}
+        at = tx.get("action", action).version
+        tx.update("action", action, {"news": [heard]}, WriteContext("engine", "trusted", "test"), read_version=at)
+    words = "Service request 40871262 has gone to another office."
+    assert found(env, words, [{**news(action), "evidence": {"quote": words}}], lint="evidence-fit") == []
+    ending = {"op": "action.close", "id": action, "evidence": {"quote": words}}
+    assert found(env, words, [ending], lint="evidence-fit") != []
+
+
+def test_a_mail_that_names_the_to_dos_own_number_is_about_it_whatever_words_are_quoted(env):
+    _, cfg, store = env
+    with store.transaction() as tx:
+        me = [{"person": cfg.workspace.user.person}]
+        made = {"text": "Get the lamp delivered, case 6182045573", "owners": me, "status": "open"}
+        action = tx.create("action", made, WriteContext("engine", "trusted", "test")).id
+    words = "We have sent you a refund."
+    ending = {"op": "action.close", "id": action, "evidence": {"quote": words}}
+    assert found(env, f"{words} Case number: 6182045573", [ending], lint="evidence-fit") == []
+    assert found(env, f"{words} Case number: 5511220099", [ending], lint="evidence-fit") != []

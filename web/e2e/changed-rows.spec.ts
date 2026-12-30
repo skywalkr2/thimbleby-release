@@ -153,6 +153,15 @@ for (const [width, mode] of [[1440, "beside"], [1200, "beside"], [1100, "overlay
       await page.getByRole("button", { name: "Keep the side menu open" }).click();
     }
     await choose(18);
+    // What stands above the list can still come in after the rows: measure once the page has stopped growing.
+    let grown = -1;
+    await expect
+      .poll(async () => {
+        const before = grown;
+        grown = await page.evaluate(() => document.documentElement.scrollHeight + window.scrollY);
+        return grown === before;
+      }, { intervals: [150, 250, 250] })
+      .toBe(true);
     const opened = await measure();
     console.log(`measured the panel at ${width}px: ${JSON.stringify(opened)}`);
     expect(opened.mode).toBe(mode);

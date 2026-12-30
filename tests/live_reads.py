@@ -154,6 +154,9 @@ OF_ANY_RECORD = frozenset({"record", "plugin-actions", "task-kinds", "texts", "w
 #: The addresses that answer about one list, with the list they are asked about here.
 OF_A_LIST = {"left-out": "open-items"}
 
+#: The addresses that answer about the records they are given, with the name they are given by and the kind.
+OF_RECORDS = {"brief/closed": ("todo", "action")}
+
 
 def asked(address: str, ids: dict[str, list[str]]) -> list[tuple[str, str | None]]:
     """What to ask for an address, each with the kind of record it is about (None when it is about none): the one
@@ -162,6 +165,9 @@ def asked(address: str, ids: dict[str, list[str]]) -> list[tuple[str, str | None
         return [(f"/api/{address}?kind={kind}&id={held[0]}&field=text", kind) for kind, held in ids.items()]
     if address in OF_A_LIST:
         return [(f"/api/{address}?list={OF_A_LIST[address]}", None)]
+    if address in OF_RECORDS:
+        name, kind = OF_RECORDS[address]
+        return [(f"/api/{address}?{'&'.join(f'{name}={one}' for one in ids[kind])}", kind)]
     if "{}" not in address:
         return [(f"/api/{address}", None)]
     assert address in ABOUT, f"say in ABOUT which kind of record /api/{address} is about, so it can be asked"

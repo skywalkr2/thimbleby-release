@@ -31,9 +31,10 @@ export function rememberRange(range: TimelineRange): void {
   }
 }
 
-/** A lane that would need more rows than this stands as its items by week instead of a staircase. */
+/** A lane of at most this many rows always has its place. A taller one has it while the lanes together fit `ALONE_ROWS`; then it stands
+ * as its items by week instead of a staircase. */
 export const GROUP_ROWS = 8;
-/** The most rows a lane has when no lane would be left on the weeks otherwise. */
+/** The rows all lanes together may take before the busiest leave the weeks. */
 export const ALONE_ROWS = 24;
 /** The width, in pixels, of the column that names each lane. */
 export const LABEL_W = 176;

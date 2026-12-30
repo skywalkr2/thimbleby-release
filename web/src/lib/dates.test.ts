@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { longDay, clockDay, clockTime, day, dayAndTime, dayWithYear, holdPresentYear, monthDay, monthDayLong, monthDays, inputOn, isAfternoon, momentOf, nearDay, nextMonday, onTheClock, setClockZone, setTimePrefs, shortDay, shortRange, sinceDay, time, tomorrowOn, timeOfDay, timeStep, todayOn, wallTime, whenText } from "./dates";
+import { longDay, clockDay, clockTime, day, dayAndTime, dayWithYear, holdPresentYear, monthDay, monthDayLong, monthDays, inputOn, isAfternoon, momentOf, nearDay, nextMonday, onTheClock, setClockZone, setTimePrefs, shortDay, shortRange, sinceDay, soonDay, time, tomorrowOn, timeOfDay, timeStep, todayOn, wallTime, whenText } from "./dates";
 
 test("the coming Monday is never the day itself: a Monday holds for the Monday a week on", () => {
   // The 19th of October is a Monday in this year.
@@ -255,6 +255,20 @@ test("a day of the coming week is said without its year, on the other side of th
     expect(nearDay("2027-01-01", true)).toBe("Friday, January 1");
     expect(nearDay("2027-01-01")).toBe("Fri, Jan 1");
     expect(nearDay("2026-12-31")).toBe("Thu, Dec 31");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a day says its year only when it is more than about half a year away, whichever side of the new year it is on", () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 30, 9) });
+  try {
+    expect(soonDay("2027-01-01")).toBe("Fri, Jan 1");
+    expect(soonDay("2027-06-30")).toBe("Wed, Jun 30");
+    expect(soonDay("2027-07-30")).toBe("Fri, Jul 30, 2027");
+    expect(soonDay("2026-07-10")).toBe("Fri, Jul 10");
+    expect(soonDay("2026-05-10")).toBe("Sun, May 10, 2026");
+    expect(soonDay(null)).toBe("");
   } finally {
     vi.useRealTimers();
   }

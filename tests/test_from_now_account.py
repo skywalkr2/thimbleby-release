@@ -347,3 +347,18 @@ def test_one_start_covers_a_mailbox_connected_by_its_password_and_the_folders_re
     assert source_intake.account_sources(cfg, inbox.id) == source_intake.account_sources(cfg, sent.id)
     source_intake.start_account(ws, store, cfg, inbox.id, by="the-person")
     assert _states(store, inbox.id) == _states(store, sent.id) == {"queued"}
+
+
+def test_what_a_folder_still_holds_once_its_account_was_started_has_its_own_start_on_today(account):
+    """A folder that was off when Start was pressed, or whose hold an earlier version left behind, is never stuck."""
+    ws, cfg, store, inbox, other = _held_for_the_account(account)
+    other.enabled = False
+    source_intake.start_account(ws, store, cfg, inbox.id, by="the-person")
+    assert _lines(ws, cfg, store) == []  # a folder that is off asks for nothing
+    other.enabled = True
+    assert source_intake.reach_unanswered(cfg, store, other)
+    (line,) = _lines(ws, cfg, store)
+    assert line.source == other.id and line.count == len(_taken(store, other.id))
+    source_intake.start_account(ws, store, cfg, line.source, by="the-person")
+    assert _states(store, other.id) == {"queued"} and _lines(ws, cfg, store) == []
+    assert not source_intake.reach_unanswered(cfg, store, other)

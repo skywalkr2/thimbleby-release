@@ -10,6 +10,7 @@ another order, so it is sent back once and then asked about, never added."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
 #: How many digits make a number the name of one order, parcel or case, and never a price, a year or a short count.
@@ -38,14 +39,49 @@ def named(*texts: str | None) -> dict[str, str]:
     return found
 
 
-def another_order(todo: str, step: list[str | None]) -> tuple[str, str] | None:
+def own_references(texts: Iterable[str], words: Iterable[str]) -> set[str]:
+    """The numbers an input only ever gives as the reference of a request or a case ("Service Request # 40871262"), each
+    by its key. From a company other than the one a to-do's number came from, such a number is that company's own name
+    for the matter and says nothing about another order."""
+    leads = {w.casefold() for w in words}
+    led: set[str] = set()
+    plain: set[str] = set()
+    for text in texts:
+        clean = _DATE.sub(" ", text or "")
+        for match in _WRITTEN.finditer(clean):
+            if sum(c.isdigit() for c in match[0]) < _DIGITS:
+                continue
+            before = re.findall(r"[^\W\d_]+", clean[max(0, match.start() - 30) : match.start()].casefold())[-2:]
+            (led if leads.intersection(before) else plain).add(key(match[0]))
+    return led - plain
+
+
+def another_order(todo: str, step: list[str | None], references: Iterable[str] = ()) -> tuple[str, str] | None:
     """A number the step's words name and one the to-do names, when both name some and none is shared: the message is
     about another order. None when either names no number. The to-do's own words are asked, never what was heard about
-    it since: news that landed on it by mistake would make the next mistake look right."""
+    it since: news that landed on it by mistake would make the next mistake look right. `references` are numbers that
+    say nothing of an order (`own_references` of another company)."""
     mine, theirs = named(todo), named(*step)
+    theirs = {k: v for k, v in theirs.items() if k not in set(references)}
     if not mine or not theirs or any(a in b or b in a for a in mine for b in theirs):
         return None
     return next(iter(theirs.values())), next(iter(mine.values()))
+
+
+def goes_with(ended: Any, left: Iterable[Any], cases: Iterable[str] = ()) -> list[tuple[Any, str]]:
+    """The open to-dos whose own words name a number that was heard about a to-do now ending, each with that number:
+    what a carrier still owes on its request once the parcel is refunded. `cases` are words that name other numbers of
+    the same matter. Empty for one nothing was heard about."""
+    news = [n["text"] for n in ended.data.get("news") or []]
+    if not news:
+        return []
+    known = named(ended.data["text"], *news, *cases)
+    found = []
+    for todo in left:
+        shared = named(todo.data["text"]).keys() & known.keys()
+        if shared and todo.id != ended.id:
+            found.append((todo, known[min(shared)]))
+    return found
 
 
 def on_file(view: Any) -> set[str]:

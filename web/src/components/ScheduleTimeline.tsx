@@ -301,9 +301,15 @@ export function Timeline(props: {
     return date === null || title === null ? null : { date, title };
   };
   const packedOf = (lane: Lane) => packLane(lane.items, data.first, data.days, pitch, (i) => `${shownDay(i, t)} ${i.title}`, labelMaxFor(width), dueDay, wordsOf);
-  // When that would leave no lane at all, a lane is given more rows first: a person with one busy side still sees the weeks.
-  const over = (most: number) => busy.filter((l) => packedOf(l).rows > most);
-  const weekLanes = over(GROUP_ROWS).length < busy.length ? over(GROUP_ROWS) : over(ALONE_ROWS);
+  // A busy lane keeps its place while there is room for it (the least busy first), so a side is never away from its weeks for having
+  // a dozen things on it.
+  const weekLanes: Lane[] = [];
+  let left = ALONE_ROWS;
+  for (const { lane, rows } of busy.map((lane) => ({ lane, rows: packedOf(lane).rows })).sort((a, b) => a.rows - b.rows)) {
+    if (rows > GROUP_ROWS && rows > left) weekLanes.push(lane);
+    else left -= rows;
+  }
+  weekLanes.sort((a, b) => busy.indexOf(a) - busy.indexOf(b));
   const axisLanes = busy.filter((l) => !weekLanes.includes(l));
   const groups = groupsOf(axisLanes);
   const empty = props.lanes.length === 0 || busy.length === 0;

@@ -1,4 +1,4 @@
-/* The brief (design 6.32): a card of Today. It wraps and never scrolls sideways, and its own width decides whether its groups stand side by side. */
+/* The brief (design 6.32): a card of Today. It wraps and never scrolls sideways, and its own width decides whether a group's name stands beside its lines. */
 .card {
   container-type: inline-size; min-width: 0;
   background: var(--surface); border: 1px solid var(--pane-border); box-shadow: var(--pane-edge);
@@ -9,25 +9,77 @@
 .title { margin: 0; flex: 1 1 8rem; min-width: 0; font-size: var(--text-section); line-height: var(--lh-section); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 .headActions { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .body { min-width: 0; padding: var(--space-1) var(--space-4) var(--space-4); display: grid; gap: var(--space-3); }
-/* Two groups side by side where the card is wide enough for them, else one under the other. */
-.groups { min-width: 0; display: grid; gap: var(--space-3) var(--space-8); align-items: start; }
-@container (min-width: 600px) { .groups { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
-.section, .block { min-width: 0; display: grid; gap: var(--space-1); }
-.sub { margin: 0; font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-semibold); color: var(--text-muted); }
-.lines, .rows { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); min-width: 0; }
-/* A line stands on a small round mark, and its own words open it: ink like the rest, underlined under the pointer or the keyboard. */
-.line { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); min-width: 0; padding-inline-start: var(--space-3); font-size: var(--text-md); line-height: var(--lh-md); }
-.line::before { content: ""; position: absolute; inset-inline-start: 0; top: calc((var(--lh-md) - 4px) / 2); width: 4px; height: 4px; border-radius: var(--radius-full); background: var(--text-subtle); }
-.what { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
-/* As tall as a control must be, without pushing its line of text apart. */
-button.words { display: inline; min-height: 0; padding-block: calc(var(--space-1) / 2); margin-block: calc(var(--space-1) / -2); color: var(--text); font-weight: inherit; text-decoration-line: none; }
-button.words:is(:hover, :focus-visible) { text-decoration-line: underline; }
-.meta { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
-.open { flex: none; }
-/* The day in one sentence: it wraps, so a long one never widens the card. */
-.dayline { min-width: 0; display: grid; justify-items: start; gap: var(--space-1); }
-.sentence { margin: 0; min-width: 0; max-width: var(--measure); font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
+/* While the first answers of an opened card are still coming its lines keep their room unseen, so none shows and then goes. */
+.body[data-settling] :is(.lead, .groups) { visibility: hidden; }
+.head .gap {
+  flex: 1 0 100%; order: 1; display: flex; align-items: center; gap: var(--space-1); min-width: 0; min-height: var(--hit-min); margin: 0 0 var(--space-1); padding: 0; border: 0; background: none;
+  color: var(--text-muted); font: inherit; font-size: var(--text-meta); line-height: var(--lh-meta); text-align: left;
+}
+.gap svg { flex: none; }
+.gap span { min-width: 0; overflow-wrap: anywhere; }
+button.gap { cursor: pointer; }
+button.gap:hover span { text-decoration-line: underline; text-underline-offset: 2px; }
+/* The sentence, with room kept after it for the mark that says its to-do is finished, so the words never wrap anew. */
+.lead { min-width: 0; font-size: var(--text-lg); line-height: var(--lh-lg); font-weight: var(--weight-medium); }
+.lead .words { display: block; max-width: var(--measure); text-wrap: pretty; }
+.lead[data-mark] { display: grid; grid-template-columns: minmax(0, var(--measure)) calc(var(--space-8) * 2); gap: 0 var(--space-2); }
+.lead[data-over] .words, .line[data-over] .words { color: var(--text-muted); font-weight: var(--weight-regular); }
+.noAccount { display: grid; justify-items: start; gap: var(--space-1); }
+.words { margin: 0; padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; overflow-wrap: anywhere; text-decoration: none; }
+:is(a, button).words { cursor: pointer; }
+.lead button.words:hover { text-decoration-line: underline; text-underline-offset: 3px; }
+/* One column of groups, each under a line. A group's name stands above its lines, and beside them on a wide card. */
+.groups { display: grid; min-width: 0; }
+.group { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3) 0; border-top: 1px solid var(--border); }
+.group:last-child { padding-bottom: 0; }
+.groupBody { min-width: 0; }
+.block { min-width: 0; display: grid; gap: var(--space-1); }
+.sub { margin: 0; font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-semibold); color: var(--text-muted); overflow-wrap: anywhere; }
+.lines, .rows { list-style: none; margin: 0; padding: 0; min-width: 0; }
+.rows { display: grid; gap: var(--space-1); }
+/* A line is pressed anywhere along it: its words' own press reaches over the whole row, a little past its ends. */
+.line { position: relative; min-width: 0; padding: var(--space-1) 0; font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
+/* As tall as anything pressed has to be, without making the line taller. */
+.line button.words { min-height: var(--target-min); margin-block-end: calc(-1 * var(--space-1) / 2); vertical-align: top; }
+.line :is(a, button).words::after { content: ""; position: absolute; inset: 0 calc(var(--space-2) * -1); border-radius: var(--radius-md); }
+.line :is(a, button).words:focus-visible { outline: none; }
+.line :is(a, button).words:focus-visible::after { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.line:has(:is(a, button).words):hover { background: var(--surface-hover); box-shadow: calc(var(--space-2) * -1) 0 0 var(--surface-hover), var(--space-2) 0 0 var(--surface-hover); }
+.what { min-width: 0; margin-right: var(--space-2); }
+/* A row's own button stands in the room around the line, so the line is as high as the rest and its day stays level. */
+.line .open { position: relative; z-index: 1; margin: calc(var(--space-1) * -1) 0 calc(var(--space-1) * -1) var(--space-2); }
+.meta { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); display: inline-grid; grid-template-columns: minmax(0, auto); max-width: 100%; justify-items: start; }
+.meta > * { grid-area: 1 / 1; }
+/* A part stays whole where it fits; one longer than the card wraps, so the page is never wider than the window. */
+.part { display: inline-block; max-width: 100%; overflow-wrap: anywhere; vertical-align: top; }
+.held { visibility: hidden; }
+.over { display: inline-flex; align-items: center; align-self: start; gap: var(--space-1); font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-semibold); color: var(--text-muted); }
+.lead .over { line-height: var(--lh-lg); }
+.one { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-height: calc(var(--lh-md) + var(--space-2)); font-size: var(--text-md); line-height: var(--lh-md); }
+.one + div:not(:empty) { padding-top: var(--space-2); }
+.group:has(+ .all) { padding-bottom: var(--space-1); }
+.all { min-width: 0; }
+.all + .group { margin-top: var(--space-2); }
+@container (min-width: 600px) {
+  .head { flex-wrap: nowrap; }
+  .head .title { flex: 0 1 auto; }
+  .head .gap { flex: 0 1 auto; order: 0; margin: 0; }
+  .gap span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .head .headActions { flex: none; margin-left: auto; }
+  .line { display: grid; grid-template-columns: minmax(0, var(--measure)) minmax(calc(var(--space-12) * 3 + var(--space-10)), 1fr); gap: 0 var(--space-4); align-items: start; }
+  .what { margin-right: 0; }
+  .meta, .meta .over { line-height: var(--lh-md); }
+}
+@container (min-width: 720px) {
+  .group { grid-template-columns: calc(var(--space-12) * 3) minmax(0, 1fr); gap: 0 var(--space-4); }
+  .group > .sub { padding-top: calc(var(--space-3) / 2); }
+  .all { margin-left: calc(var(--space-12) * 3 + var(--space-4)); }
+}
 .goalList { margin: 0; padding-left: var(--space-5); display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
+/* On the card the goals are lines like the rest, each with its number in a column of its own. */
+.group .goalList { display: block; list-style: none; margin: 0; padding: 0; min-width: 0; counter-reset: goal; overflow-wrap: anywhere; font-size: var(--text-md); line-height: var(--lh-md); }
+.group .goalList li { counter-increment: goal; display: grid; grid-template-columns: var(--space-5) minmax(0, 1fr); padding: var(--space-1) 0; }
+.group .goalList li::before { content: counter(goal) "."; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .form { display: grid; gap: var(--space-2); min-width: 0; }
 .goalRow { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; min-width: 0; }
 .goalRow input { flex: 1 1 14rem; min-width: 0; }

@@ -87,6 +87,13 @@ const SHAPES = {
     </>
   ),
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
+  /** A clock face: how long ago, or what is not up to date. */
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5v5l3 2" />
+    </>
+  ),
   refresh: <path d="M20 11a8 8 0 0 0-14.5-4.2 M4 5v4h4 M4 13a8 8 0 0 0 14.5 4.2 M20 19v-4h-4" />,
   sun: (
     <>

@@ -448,7 +448,7 @@ def stand_in_asks_for_older_mail(monkeypatch):
 @pytest.fixture
 def old_mail(tmp_path):
     items = [mail("new", 2), mail("a", 9), mail("b", 12), mail("c", 18), mail("d", 30), item("page")]
-    ws, cfg, store = make(tmp_path, items)
+    ws, cfg, store = make(tmp_path, items, confirm=0.25)  # above what the older ones cost together
     yield ws, cfg, store
     store.close()
 

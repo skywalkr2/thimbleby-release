@@ -294,6 +294,24 @@ def test_a_question_on_any_sides_to_do_holds_only_that_sides_words(alike, side):
     assert TOKENS[side] in sent and not [t for t in other_tokens(side) if t in sent]
 
 
+def test_news_a_to_do_got_from_another_sides_message_is_left_out(alike):
+    """A to-do's line gives what was heard about it; what another side's message said isn't given."""
+    other = next(s for s in TOKENS if s != "job")
+    theirs = saved(alike, f"The {TOKENS[other]} parcel is on its way.", alike.ids[other])
+    ours = saved(alike, "The printer confirmed ticket 5512093.", alike.ids["job"])
+    news = [
+        {"on": "2026-10-17", "text": f"The {TOKENS[other]} parcel is on its way", "source": theirs},
+        {"on": "2026-10-18", "text": "The printer confirmed ticket 5512093", "source": ours},
+    ]
+    make(
+        alike.store, "action", text="Get the posters printed", project=alike.ids["job"], news=news,
+        owners=[{"person": alike.cfg.workspace.user.person}],
+    )  # fmt: skip
+    sent = talk_about("action")(alike, "job")
+    assert "Get the posters printed" in sent and "5512093" in sent
+    assert TOKENS[other] not in sent
+
+
 def about(alike, kind: str, record: str) -> str:
     return text(alike, conversation.say(alike.store, kind, record, QUESTION))
 

@@ -58,6 +58,7 @@ from engine import (
     meeting_prep,
     merged_todo,
     message_copies,
+    older_news,
     order_numbers,
     outward,
     own_repeats,
@@ -628,6 +629,7 @@ def restatements(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
         settled = req.data.get("project") if req is not None else None
         sorted_kind = req.data.get("mail_kind") if req is not None else None
         ops = late_cancellation.told_once(ops)
+        ops = [older_news.ended_before_it_began(view, op) for op in ops]
         ops = sides.file_by_people(
             ops,
             view,
@@ -1169,7 +1171,14 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         if on_a_todo and not _persons_own(view, ctx, op):
             about = view.get("action", op.id)
             step = [*_texts(op), evidence.quote if evidence is not None else None]
-            if about is not None and (apart := order_numbers.another_order(about.data["text"], step)) is not None:
+            apart = order_numbers.another_order(about.data["text"], step) if about is not None else None
+            if apart is not None and (known := _another_companys_references(view, ctx, about)):
+                apart = order_numbers.another_order(about.data["text"], step, known)
+            if (
+                apart is not None
+                and not _names_its_order(view, ctx, about)
+                and not _its_carriers_parcel(view, ctx, about)
+            ):
                 said = sides.word(ctx.cfg, "hold.another_order")
                 lint(i, ANOTHER_ORDER, said.format(theirs=apart[0], mine=apart[1]))
         if isinstance(op, SCHEDULE_OPS) and ctx.actor != "pm" and _request_data(ctx).get("source_invitation"):
@@ -1257,12 +1266,27 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 refuse(i, "targets", f"action {op.id} was dropped, so it can't be closed")
             elif evidence is not None and not _about_action(evidence.quote, target, view, ctx):
                 lint(i, "evidence-fit", f"the quote doesn't seem to be about action {op.id}")
+        if isinstance(op, ActionCloseOp) and ctx.actor != "pm" and not ctx.confirmed_by_pm:
+            for todo, tie in _left_behind(view, ctx, cs, op):
+                lint(
+                    i,
+                    "goes-with-it",
+                    f"This ends {op.id}, and {todo.id} is still open and {tie}. "
+                    f'If it was only for this, propose "action.drop" on {todo.id} too, quoting the same words. '
+                    "If it goes on by itself, answer the same again.",
+                )
         if isinstance(op, (ActionMoveOp, ActionPartOp, ActionNewsOp)):
             why = action_hold_problem(view, op)
             if why:
                 refuse(i, "targets", why)
-            elif evidence is not None and not _about_action(evidence.quote, view.get("action", op.id), view, ctx):
-                lint(i, "evidence-fit", f"the quote doesn't seem to be about action {op.id}")
+            elif evidence is not None and not _about_action(
+                evidence.quote, about := view.get("action", op.id), view, ctx
+            ):
+                heard = (
+                    " ".join(n["text"] for n in about.data.get("news") or []) if isinstance(op, ActionNewsOp) else ""
+                )
+                if not _shares_words(evidence.quote, heard):  # news may follow on news: a carrier's answer to a request
+                    lint(i, "evidence-fit", f"the quote doesn't seem to be about action {op.id}")
         if isinstance(op, ActionRepeatOp):
             from engine import repeats
 
@@ -1327,7 +1351,11 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                     why = f"the day it comes back, {op.until.isoformat()}, isn't after today"
             if why:
                 refuse(i, "targets", why)
-            elif evidence is not None and not _shares_words(evidence.quote, view.get("action", op.id).data["text"]):
+            elif (
+                evidence is not None
+                and not _shares_words(evidence.quote, view.get("action", op.id).data["text"])
+                and not (isinstance(op, ActionDropOp) and _ends_with_another(cs, op))
+            ):
                 lint(i, "evidence-fit", f"the quote doesn't seem to be about action {op.id}")
             if isinstance(op, ActionDropOp) and not why and _waits_for_a_look(view, ctx, op, "action"):
                 problems.append(Problem("reached-confirm", "hold", i, REACHED_WAITS))
@@ -1942,6 +1970,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             isinstance(op, FactOp)
             and ctx.actor != "pm"
             and not ctx.confirmed_by_pm
+            and older_news.front_of(view, op.supersedes, ctx.inputs.source) is None
             and facts_module.outside_replaces_trusted(
                 view,
                 op.supersedes,
@@ -2652,6 +2681,87 @@ def _answered_by_who_was_asked(view: Any, ctx: Context, question: Any) -> bool:
         # always needs (a copy in their sent mail): a sender proof alone is not them.
         return False
     return asked in ctx.people.match_entries([str(watched["author"])])
+
+
+def _names_its_order(view: Any, ctx: Context, todo: Any) -> bool:
+    """Whether the input names an order, parcel or case number that stood in the very message the to-do was made from:
+    a help desk's own ticket number beside it is no other order. An order and its tracking number are one parcel when
+    the calendar's delivery holds both. A message heard since vouches for a number only when it also gives the to-do's
+    own: news that landed there by mistake doesn't."""
+    from engine.intake import source_text
+
+    texts = ctx.inputs.texts()
+    given = set(order_numbers.named(*texts))
+    for entry in deliveries.named_in(view, texts):
+        given |= order_numbers.named(entry.data["delivery"].get("order"), entry.data["delivery"].get("tracking")).keys()
+    if not given:
+        return False
+    ws, made_from = Workspace(ctx.store.path.parent), todo.data.get("source")
+    if given & order_numbers.named(source_text(ws, ctx.store, made_from)).keys():
+        return True
+    own = order_numbers.named(todo.data["text"]).keys()
+    heard = {n.get("source") for n in todo.data.get("news") or []}
+    for source in sorted(s for s in heard if s and s not in (made_from, ctx.inputs.source)):
+        numbers = order_numbers.named(source_text(ws, ctx.store, source)).keys()
+        if numbers & own and numbers & given:
+            return True
+    return False
+
+
+def _its_carriers_parcel(view: Any, ctx: Context, todo: Any) -> bool:
+    """Whether the to-do stands for a carrier's own case and the input names a parcel this same carrier brought: the
+    shop's report on the parcel is then news on the case, not another order."""
+    return _a_carriers_case(ctx, todo, deliveries.carriers_of(view, ctx.inputs.texts()))
+
+
+def _a_carriers_case(ctx: Context, todo: Any, carriers: set[str]) -> bool:
+    """Whether the to-do stands for the own case of one of these carriers: it names the carrier, and its number was only
+    ever given as that case's."""
+    from engine.intake import source_text
+
+    made_from = source_text(Workspace(ctx.store.path.parent), ctx.store, todo.data.get("source"))
+    words = language_words(ctx.cfg.language, "case_lead_words")
+    mine = order_numbers.named(todo.data["text"]).keys()
+    if not mine or not mine <= order_numbers.own_references([made_from], words):
+        return False
+    text = todo.data["text"].casefold()
+    return any(c.casefold() in text for c in carriers)
+
+
+def _ends_with_another(cs: Any, op: ActionDropOp) -> bool:
+    """Whether the same words close another to-do in this answer: what settles a matter also ends what was for it."""
+    quote = normalize(op.evidence.quote) if op.evidence is not None else ""
+    return bool(quote) and any(
+        isinstance(o, ActionCloseOp) and o.evidence is not None and normalize(o.evidence.quote) == quote for o in cs.ops
+    )
+
+
+def _left_behind(view: Any, ctx: Context, cs: Any, op: ActionCloseOp) -> list[tuple[Any, str]]:
+    """The open to-dos a number ties to the one this step closes, which no step of the answer says a word about, each
+    with what ties it: a number heard about the ended one, or the case of the carrier that brought its parcel, which no
+    message tied to it."""
+    ended = view.get("action", op.id)
+    if ended is None or not ended.data.get("news"):
+        return []
+    named = {getattr(o, "id", None) for o in cs.ops}
+    left = [a for a in view.shared_list("action") if a.data["status"] == "open" and a.id not in named]
+    carriers = deliveries.carriers_of(view, [ended.data["text"], *(n["text"] for n in ended.data["news"])])
+    cases = [a.data["text"] for a in left if carriers and _a_carriers_case(ctx, a, carriers)]
+    found = [(a, f"names {number}, which was heard about it") for a, number in order_numbers.goes_with(ended, left)]
+    known = {a.id for a, _ in found}
+    case = f"is the case of {' and '.join(sorted(carriers))}, which brought the very parcel {op.id} was about"
+    return found + [(a, case) for a, _ in order_numbers.goes_with(ended, left, cases) if a.id not in known]
+
+
+def _another_companys_references(view: Any, ctx: Context, todo: Any) -> set[str]:
+    """The request and case numbers an input gives, when it comes from another company than the message the to-do was
+    made from; empty when both are the same or either isn't known."""
+    ws = Workspace(ctx.store.path.parent)
+    here = delivery_origin.shop_of_source(view, ctx.cfg, ws, ctx.inputs.source)
+    there = delivery_origin.shop_of_source(view, ctx.cfg, ws, todo.data.get("source"))
+    if here is None or there is None or here == there:
+        return set()
+    return order_numbers.own_references(ctx.inputs.texts(), language_words(ctx.cfg.language, "case_lead_words"))
 
 
 def _delivery_kept(view: Any, ctx: Context, op: EventAddOp) -> Any | None:
@@ -4995,7 +5105,12 @@ def apply_changeset(
                 if waits_for is not None and outcome.status == "applied":
                     outcome.status = "held"  # never applied with an unfilled reference
                 gone = _removal_key(op)
-                if outcome.status == "applied" and gone is not None and gone in removed:
+                earlier = (
+                    None if ctx.actor == "pm" or ctx.confirmed_by_pm else older_news.newer(tx, op, ctx.inputs.source)
+                )
+                if earlier is not None:
+                    pass  # said below
+                elif outcome.status == "applied" and gone is not None and gone in removed:
                     # Removing again what an earlier step of this change removed changes nothing: it is skipped.
                     outcome.reason = REPEATED_REMOVAL
                 elif outcome.status == "applied":
@@ -5069,7 +5184,11 @@ def apply_changeset(
                     outcome.reason = WHO_WAITS
                 if outcome.status == "held" and isinstance(op, ENDING_OPS):
                     outcome.reporter = _reporter(ctx)
-                if outcome.status == "held" and outcome.reason in held_lapse.NOT_ADDED:
+                if outcome.status in ("applied", "held") and earlier is not None:
+                    # A newer message already said otherwise: what an older one says is kept here, not done or asked.
+                    outcome.lapsed = {"at": now.isoformat(), "reason": outcome.reason, "with": None, "newer": earlier}
+                    outcome.status, outcome.reason, outcome.asks = "undone", held_lapse.SAID_EARLIER, None
+                elif outcome.status == "held" and outcome.reason in held_lapse.NOT_ADDED:
                     # Nobody is asked about someone the person never wrote to; a to-do that names them asks who it is.
                     outcome.lapsed = {"at": now.isoformat(), "reason": NEW_PERSON_WAITS, "with": None, "again": True}
                     outcome.status = "undone"
@@ -5279,6 +5398,7 @@ JUDGMENT_LINTS = frozenset(
         "summary-loses-stop",
         "holds-secret",
         "another-order",
+        "goes-with-it",
         "number-as-written",
     }
 )
@@ -5922,9 +6042,13 @@ def _quoted_history(raw_input: str) -> str:
 
 
 def _about_action(quote: str, action: Any, view: Any, ctx: Context) -> bool:
-    """Whether a quote reads as being about the action: it shares words with the action's text, or it comes from a
-    reply whose quoted history holds the action's own recorded words, which makes the whole reply about it."""
-    return _shares_words(quote, action.data["text"]) or action.id in _thread_linked(view, ctx, {action.id})
+    """Whether a quote reads as being about the action: it shares words with the action's text, the input names the
+    order, parcel or case number the action's text names, or it comes from a reply whose quoted history holds the
+    action's own recorded words, which makes the whole reply about it."""
+    text = action.data["text"]
+    if _shares_words(quote, text) or order_numbers.named(text).keys() & order_numbers.named(*ctx.inputs.texts()).keys():
+        return True
+    return action.id in _thread_linked(view, ctx, {action.id})
 
 
 def _thread_linked(view: Any, ctx: Context, among: set[str] | None = None) -> dict[str, str]:
@@ -8240,7 +8364,9 @@ def _apply_op(
         from engine.facts import check_replaces, received_on
 
         ev = {"source": w.evidence["source"] or source or "note", "quote": op.evidence.quote}
-        check_replaces(tx, op.supersedes)
+        front = older_news.front_of(tx, op.supersedes, source) if ctx.actor != "pm" else None
+        if front is None:
+            check_replaces(tx, op.supersedes)
         basis, said_by = fact_basis(op, ctx, tx)
         as_of = op.as_of or received_on(tx, ctx.inputs.request, source, zone(ctx.cfg))
         data = {
@@ -8252,7 +8378,8 @@ def _apply_op(
             "trust": trust,
             "key": op.key,
             "as_of": as_of.isoformat() if as_of else None,
-            "supersedes": op.supersedes,
+            # What an older message says goes behind the newer fact, in its history.
+            "supersedes": front.data.get("supersedes") if front is not None else op.supersedes,
             "basis": basis,
             "said_by": said_by,
             "event": series_module.placement(tx, op.event, op.series, today, zone(ctx.cfg)),
@@ -8269,7 +8396,10 @@ def _apply_op(
                 made("fact", earlier.id)  # the same message already said it: one fact, not two
                 return touched, None
             data["supersedes"] = earlier.id
-        made("fact", tx.create("fact", data, w).id)
+        kept = tx.create("fact", data, w)
+        if front is not None:
+            tx.update("fact", front.id, {"supersedes": kept.id}, w, read_version=front.version)
+        made("fact", kept.id)
     elif isinstance(op, EventAddOp):
         ev = {"source": w.evidence["source"] or source or "note", "quote": op.evidence.quote}
         data = {
@@ -8993,7 +9123,7 @@ def _read_due(tx: Tx, ctx: Context, source: str | None, words: str | None) -> Du
         clock_12=is_clock_12(ctx.cfg),
     )
     # One day read with doubt ("next Friday", a year-less date far ahead) is checked; a range is due at its end.
-    doubtful = not found.exact and found.start == found.end
+    doubtful = not found.exact and not found.day_sure and found.start == found.end
     span = found.start is not None and found.end is not None and found.start != found.end
     return DueReading(found.end or found.start, doubtful, received.astimezone(where).date(), span)
 

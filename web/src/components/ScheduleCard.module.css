@@ -6,7 +6,9 @@
 .start { white-space: nowrap; }
 /* One line: the whole title is the tooltip. */
 .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-medium); }
+/* The link ends where its shown words do: one that ran on under the row's menu would take its presses. */
 .title a { color: inherit; }
+.row:not([data-agenda="next"]) > .title > a { display: block; overflow: hidden; text-overflow: ellipsis; }
 .title.off { color: var(--text-muted); text-decoration-line: line-through; }
 .end { display: flex; align-items: center; gap: var(--space-2); }
 .end:empty { display: none; }

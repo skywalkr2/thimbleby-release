@@ -10123,6 +10123,27 @@
         "title": "BriefChoiceView",
         "type": "object"
       },
+      "BriefClosedView": {
+        "description": "Which of the to-dos asked about are over, by id, and how each ended (GET /api/brief/closed). The brief leaves a\nfinished to-do out, so a card that keeps the lines it drew asks here which of them to mark.",
+        "properties": {
+          "closed": {
+            "additionalProperties": {
+              "enum": [
+                "done",
+                "dropped"
+              ],
+              "type": "string"
+            },
+            "title": "Closed",
+            "type": "object"
+          }
+        },
+        "required": [
+          "closed"
+        ],
+        "title": "BriefClosedView",
+        "type": "object"
+      },
       "BriefCoverageView": {
         "description": "What a brief rests on: readiness for the day, from the verified acquisition state (never a second reading of\nthe sources). Only what could change this day's briefing counts: older mail's reading and a calendar with no entry\ntoday are never a gap.",
         "properties": {
@@ -10416,6 +10437,12 @@
             ],
             "title": "Change"
           },
+          "closed": {
+            "default": false,
+            "description": "The to-do this line tells something about is done or dropped by now. Such a line doesn't count toward the most a section shows, and Today's card leaves it out.",
+            "title": "Closed",
+            "type": "boolean"
+          },
           "count": {
             "anyOf": [
               {
@@ -10677,6 +10704,18 @@
               }
             ],
             "title": "Text"
+          },
+          "todo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The id of the to-do the line is about, when `link` opens something else or there is none.",
+            "title": "Todo"
           },
           "when": {
             "anyOf": [
@@ -27457,7 +27496,8 @@
                   "said_no",
                   "not_added",
                   "asked",
-                  "settled"
+                  "settled",
+                  "earlier"
                 ],
                 "type": "string"
               },
@@ -27465,7 +27505,7 @@
                 "type": "null"
               }
             ],
-            "description": "For a question that is over with no answer to it: `said_no`, the person said no to the same words before; `asked`, the same words already ask it in another message; `settled`, something newer settled it; `not_added`, someone the person never wrote to, a business, or someone they took out; `no_answer`, an earlier version closed it because nobody answered. Nothing changed, and Undo asks it.",
+            "description": "For a question that is over with no answer to it: `said_no`, the person said no to the same words before; `asked`, the same words already ask it in another message; `settled`, something newer settled it; `earlier`, an older message said it and a newer one already said otherwise; `not_added`, someone the person never wrote to, a business, or someone they took out; `no_answer`, an earlier version closed it because nobody answered. Nothing changed, and Undo asks it.",
             "title": "Lapsed"
           },
           "meta": {
@@ -55978,6 +56018,51 @@
           }
         },
         "summary": "Get Brief"
+      }
+    },
+    "/api/brief/closed": {
+      "get": {
+        "description": "Which of these to-dos are done or dropped by now: what a card that keeps the lines it drew marks as over.",
+        "operationId": "get_closed_api_brief_closed_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "todo",
+            "required": true,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 50,
+              "minItems": 1,
+              "title": "Todo",
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BriefClosedView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Closed"
       }
     },
     "/api/brief/goals": {

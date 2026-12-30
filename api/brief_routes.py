@@ -7,12 +7,13 @@ configured amount); copying it marks the draft as the person's. Nothing here sen
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from api.schemas import (
     BriefChoiceView,
+    BriefClosedView,
     BriefCoverageView,
     BriefGoalsIn,
     BriefGoalsKept,
@@ -114,6 +115,11 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             if message is not None
             else None,
         )
+
+    @r.get("/brief/closed")
+    def get_closed(todo: Annotated[list[str], Query(min_length=1, max_length=50)]) -> BriefClosedView:
+        """Which of these to-dos are done or dropped by now: what a card that keeps the lines it drew marks as over."""
+        return BriefClosedView(closed=brief.closed_among(store.read(), todo))  # type: ignore[arg-type]
 
     @r.post("/brief/seen")
     def brief_seen() -> Ok:

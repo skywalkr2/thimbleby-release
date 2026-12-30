@@ -2264,6 +2264,7 @@ def _default_lints() -> dict[str, Severity]:
         "project-unfiled": "return",
         "evidence-fit": "return",
         "another-order": "return",
+        "goes-with-it": "return",
         "number-as-written": "return",
         "already-known": "return",
         "near-duplicate-question": "warn",
@@ -3457,6 +3458,10 @@ class LanguageFile(FileModel):
         "The words that lead a booking or order code, so a number of six or more digits right after one is a code "
         '("confirmation 48213977", "Order #: 48213977"); digits with no such word before them (a phone number, a date) '
         "are never one. Case is ignored."
+    )
+    case_lead_words: list[str] | None = word_list(
+        "The words that lead the number a company gives a request or a case of yours (Service Request 40871262), so a "
+        "carrier's or a bank's own number is not taken for another order's. Case is ignored."
     )
     message_request_alone: list[str] | None = word_list(
         'The words that ask for a message on their own when a sentence of yours starts with them ("Email the printer", '

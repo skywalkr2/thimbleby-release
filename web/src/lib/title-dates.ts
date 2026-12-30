@@ -20,6 +20,41 @@ export function plainTitle(text: string, due?: string | null): string {
   return plainDates(text);
 }
 
+const NAMES = ["en", undefined].flatMap((locale) =>
+  (["long", "short"] as const).map((style) => ({
+    month: (m: number) => new Intl.DateTimeFormat(locale, { timeZone: "UTC", month: style }).format(new Date(Date.UTC(2024, m - 1, 1))),
+    weekday: (at: Date) => new Intl.DateTimeFormat(locale, { timeZone: "UTC", weekday: style }).format(at),
+  })),
+);
+const plain = (word: string) => word.replace(/\.$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Every way a text writes one day: "2027-01-02", "01/02/2027" (whichever of the two comes first), "Sat, Jan 2, 2027", "2 January". */
+function dayForms(iso: string): string {
+  const [y, m, d] = clockDay(iso).split("-").map(Number);
+  const at = new Date(Date.UTC(y, m - 1, d));
+  const months = [...new Set(NAMES.map((n) => plain(n.month(m))))].join("|");
+  const weekdays = [...new Set(NAMES.map((n) => plain(n.weekday(at))))].join("|");
+  const [month, date] = [`0?${m}`, `0?${d}`];
+  const year = `(?:${y}|${String(y).slice(2)})`;
+  const numbers = [`${month}([/.-])${date}`, `${date}([/.-])${month}`].map((s, i) => `${s}\\${i + 1}${year}`);
+  const named = [`(?:${months})\\.?\\s+${date}(?:st|nd|rd|th)?`, `${date}(?:st|nd|rd|th)?\\s+(?:${months})\\.?`].map((s) => `(?:(?:${weekdays})\\.?,?\\s+)?${s}(?:,?\\s+${y})?`);
+  return [...numbers, `${y}-0?${m}-0?${d}`, ...named].join("|");
+}
+
+/** Whether a text says a day itself, in any of the ways a day is written. */
+export function saysDay(text: string, iso: string | null | undefined): boolean {
+  return !!iso && new RegExp(`(?<![\\p{L}\\p{N}])(?:${dayForms(iso)})(?![\\p{L}\\p{N}])`, "iu").test(text);
+}
+
+/** A text without a day at its very end, for a row that says the day in a place of its own ("Payment date 01/02/2027" is "Payment
+ * date"). A day the words before it lean on ("open until Jan 2") stays, and so does a text that is nothing but the day. */
+export function withoutDay(text: string, iso: string | null | undefined): string {
+  if (!iso) return text;
+  const found = new RegExp(`(?:\\s+(?:by|on|for))?[\\s:,–—-]+(?:${dayForms(iso)})[\\s.!?]*$`, "iu").exec(text);
+  const kept = found ? text.slice(0, found.index).trimEnd() : "";
+  return kept && !/\b(?:until|till|to|before|after|from|since|and|or|is|was)$/i.test(kept) ? kept : text;
+}
+
 /** The short forms a full stop follows without ending a sentence ("Dr.", "St.", "No."), from the wording sheet. */
 const SHORT_FORMS = new Set(sheet["title.short_forms"].split("|").map((w) => w.toLowerCase()));
 
@@ -108,13 +143,16 @@ export function fullTitle(text: string, due?: string | null): string {
 /** A short title that isn't stopped halfway: when `shortTitle` had to cut the words, the title keeps whole what comes before the
  * last break the text itself makes. Before a dash or a bar stands a name, and it reads as one ("Shipped: Wizards of The Coast -
  * Magic: …" is "Shipped: Wizards of The Coast"); after a comma the sentence went on, so an ellipsis says so. A comma inside a date
- * ("Mon, Nov 2") is no break. With no break to stop at, the cut stays. */
-export function wholeShortTitle(text: string, due?: string | null): string {
-  const short = shortTitle(text, due);
+ * ("Mon, Nov 2") is no break. With no break to stop at, the cut stays. `lines` is as for `shortTitle`. */
+export function wholeShortTitle(text: string, due?: string | null, lines = 1): string {
+  const short = shortTitle(text, due, lines);
   if (!short.endsWith("…")) return short;
   const kept = short.slice(0, -1).trimEnd();
   // A whole sentence is no cut to move back from.
   if (firstSentence(fullTitle(text, due)).replace(/[\s.,;:!?-]+$/, "") === kept) return short;
+  // The cut fell on a break of the text's own: what is before it is whole already.
+  const whole = fullTitle(text, due);
+  if (whole.startsWith(kept) && /^\s[-–—|]\s/.test(whole.slice(kept.length))) return kept;
   const breaks = [...kept.matchAll(/\s[-–—|]\s|,\s(?!\p{Lu}\p{L}+ \d|\d)/gu)];
   const last = breaks[breaks.length - 1];
   if (!last || last.index === undefined || last.index < 10) return short;

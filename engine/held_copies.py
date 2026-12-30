@@ -19,15 +19,19 @@ from engine.storage import StoreError
 
 #: The fields of an op that say where it came from, not what it does.
 _SOURCE_FIELDS = ("evidence", "more_evidence", "group")
+#: The ops that end a to-do.
+_ENDINGS = frozenset({"action.close", "action.drop"})
 #: Ops whose answer has more than a yes or a no, or that carry content of their own: a copy of one is answered itself.
 _ANSWERED_APART = frozenset({"act.draft", "project.add", "rule.add"})
 
 
 def step_key(op: dict[str, Any]) -> str:
-    """What a step does, whatever message or words it came from."""
-    return json.dumps(
-        {k: v for k, v in op.items() if k not in _SOURCE_FIELDS and v is not None}, sort_keys=True, default=str
-    )
+    """What a step does, whatever message or words it came from. Closing a to-do and dropping it are one question to the
+    person, whether it is over, whatever reason each message gives in its own words."""
+    if op.get("op") in _ENDINGS and op.get("id"):
+        return json.dumps({"ends": str(op["id"])})
+    kept = {k: v for k, v in op.items() if k not in _SOURCE_FIELDS and v is not None}
+    return json.dumps(kept, sort_keys=True, default=str)
 
 
 def key_of(outcome: dict[str, Any]) -> str | None:
@@ -48,6 +52,17 @@ def key_of(outcome: dict[str, Any]) -> str | None:
     ):
         return None
     return step_key(op)
+
+
+def endings_asked(view: Any) -> set[str]:
+    """The to-dos whose ending already waits for the person's yes, so no later message has it asked again."""
+    asked = set()
+    for change in view.shared_mentioning("changeset", '"held"'):
+        for outcome in change.data.get("ops") or []:
+            op = outcome.get("op") or {}
+            if outcome.get("status") == "held" and op.get("op") in _ENDINGS and op.get("id"):
+                asked.add(str(op["id"]))
+    return asked
 
 
 def others(view: Any, changeset: str, index: int) -> list[tuple[str, int]]:

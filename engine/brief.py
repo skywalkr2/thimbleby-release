@@ -151,7 +151,9 @@ class Line:
     first date (`day` and `at`) on each of the others. `statement` is the kind of statement the line makes
     (`STATEMENTS`), and `related` the lines that explain it: what follows from a change (kind `consequence`, with
     `change` saying which) or, under a meeting to prepare for, what is open with its attendees (kind `commitment`,
-    `state` `due_before` when it falls due on or before the meeting's day)."""
+    `state` `due_before` when it falls due on or before the meeting's day). `todo` is the to-do the line is about when
+    `link` opens something else, and `closed` says that to-do is done or dropped by now, though what the line tells
+    happened: such a line takes no room from the open ones."""
 
     key: str
     kind: str
@@ -183,6 +185,8 @@ class Line:
     also: list[dict[str, str | None]] = field(default_factory=list)
     statement: str = "confirmed"
     related: list[Line] = field(default_factory=list)
+    todo: str | None = None
+    closed: bool = False
 
 
 def statement_of(line: Line) -> str:
@@ -447,11 +451,19 @@ class _Day:
 
 
 def _cap(c: _Day, lines: list[Line], key: str, rule: Any) -> Section:
-    """A section's lines, up to the configured most; for one side, only the lines on it, before they are counted."""
+    """A section's lines, up to the configured most; for one side, only the lines on it, before they are counted. A
+    line about a to-do that is closed by now keeps its place among them and counts toward neither."""
     if c.scope is not None:
         lines = [kept for line in lines if (kept := c.scope(line)) is not None]
-    most = rule.max_lines
-    return Section(key, lines[:most], max(0, len(lines) - most))
+    shown: list[Line] = []
+    room = rule.max_lines
+    for line in lines:
+        if not line.closed and room == 0:
+            break
+        room -= not line.closed
+        shown.append(line)
+    more = sum(not line.closed for line in lines) - sum(not line.closed for line in shown)
+    return Section(key, shown, more)
 
 
 # ---- the morning brief ---------------------------------------------------------------------------------------------
@@ -1032,6 +1044,7 @@ def _fact_lines(c: _Day, since: datetime) -> list[tuple[datetime, Line]]:
                 "fact",
                 text=said(fact.data["text"]),
                 detail=fact.data["evidence"]["quote"],
+                day=fact.data.get("on"),
                 link=("fact", fact.id),
             ),
         )
@@ -1076,6 +1089,7 @@ def _requested_action_lines(c: _Day, since: datetime) -> list[tuple[datetime, Li
                     person=asker,
                     person_name=c.people.name(asker),
                     link=("event", data["event"]),
+                    todo=action.id,
                 ),
             )
         )
@@ -1084,6 +1098,30 @@ def _requested_action_lines(c: _Day, since: datetime) -> list[tuple[datetime, Li
 
 #: The acts of What changed since yesterday that the brief's "changed" part keeps.
 CHANGED_ACTS = frozenset({"closed", "moved", "news"})
+#: The kinds of changed line that tell something about a to-do that only matters while the to-do is open.
+OPEN_ONLY_KINDS = frozenset({"moved", "news", "requested_action"})
+#: The statuses of a to-do that is over.
+CLOSED = ("done", "dropped")
+
+
+def _mark_closed(c: _Day, lines: list[Line]) -> None:
+    """Marks the lines about a to-do that is done or dropped by now, judged from the to-do's own record. A line saying
+    that someone closed it is the news itself and is never marked."""
+    about: dict[str, list[Line]] = {}
+    for line in lines:
+        todo = line.todo or (line.link[1] if line.link and line.link[0] == "action" else None)
+        if todo and line.kind in OPEN_ONLY_KINDS:
+            about.setdefault(todo, []).append(line)
+    for todo in closed_among(c.view, list(about)):
+        for line in about[todo]:
+            line.closed = True
+
+
+def closed_among(view: Any, todos: list[str]) -> dict[str, str]:
+    """Which of these to-dos are over, by id, with how each ended (`CLOSED`): a screen that keeps the lines it drew asks
+    it about the ones the brief no longer has."""
+    found = view.shared_among("action", todos) if todos else []
+    return {a.id: a.data["status"] for a in found if a.data["status"] in CLOSED}
 
 
 def _changed(c: _Day) -> list[Line]:
@@ -1120,7 +1158,9 @@ def _changed(c: _Day) -> list[Line]:
     found.sort(key=lambda pair: (pair[0], pair[1].key), reverse=True)
     # What moved in the person's own day comes before a detail read in a mail, however late the detail came.
     details = sorted(_fact_lines(c, since), key=lambda pair: (pair[0], pair[1].key), reverse=True)
-    return [line for _, line in found + details]
+    lines = [line for _, line in found + details]
+    _mark_closed(c, lines)
+    return lines
 
 
 def _meeting_time(c: _Day, event_id: str | None, day: date) -> str | None:
@@ -1521,6 +1561,7 @@ def _digest(c: _Day) -> list[Line]:
             person_name=c.name(q.person),
             count=q.count,
             queue=q.key,
+            todo=q.actions[0] if len(q.actions) == 1 else None,
             quieted=q.kind if chosen.get(q.kind) == attention_learning.QUIET else None,
         )
         for q in c.split.digest
@@ -1688,8 +1729,10 @@ def _morning(c: _Day) -> Brief:
         _cap(c, yes + _offers(c) + _digest(c), "yes", rule),
     ]
     sections = [s for s in sections if s.lines]
-    brief = Brief("morning", c.today, sections=sections, quiet=not sections)
-    news = next((s.lines for s in sections if s.key == "changed"), [])
+    # What is left of the news once a to-do is closed is nothing to say, so it makes no day busy.
+    quiet = all(line.closed for s in sections for line in s.lines)
+    brief = Brief("morning", c.today, sections=sections, quiet=quiet)
+    news = [line for s in sections if s.key == "changed" for line in s.lines if not line.closed]
     if news and all(line.kind == "fact" for line in news):
         brief.next_meeting = _next_meeting(c)
     confirmed = week_plan.goals_of(c.view, c.pm, c.first)

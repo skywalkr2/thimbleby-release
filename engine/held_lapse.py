@@ -31,6 +31,8 @@ ASKED = "I already ask you this from another message"
 #: What the assistant did says of a question something newer already settled: its item ended, or what it would set was
 #: changed since it was asked.
 SETTLED = "This was settled since, so I stopped asking"
+#: What the assistant did says of a step from an older message about something a newer one already said.
+SAID_EARLIER = "A newer message already says otherwise, so I left it as it is"
 #: Why someone a message names isn't added to the people on file: nobody is asked about people they never wrote to.
 NOT_WRITTEN = "You haven't written to them, so I didn't add them to People"
 #: Why a new person whose name is a business's is not one of the person's people.
@@ -259,6 +261,8 @@ def _is_settled(view: Any, cfg: Any, change: Any, outcome: dict[str, Any]) -> bo
         and name.startswith((*_ABOUT_AN_OPEN_ONE, "record."))
     ):
         return True
+    if _asks_old_news(view, change, op) and not outcome.get("asked_at"):
+        return True
     asked = view.ledger(kind="changeset", record_id=change.id)
     if not asked:
         return False
@@ -270,6 +274,14 @@ def _is_settled(view: Any, cfg: Any, change: Any, outcome: dict[str, Any]) -> bo
     ]
     first = {row["field"]: row for row in reversed(later)}
     return any(found.data.get(name) != row.get("before") for name, row in first.items())
+
+
+def _asks_old_news(view: Any, change: Any, op: dict[str, Any]) -> bool:
+    """Whether a newer message has since said something about what the step would change (`engine.older_news`)."""
+    from engine import older_news
+
+    request = view.get("request", change.data.get("request") or "")
+    return request is not None and older_news.newer(view, op, request.data.get("source")) is not None
 
 
 def settle(store: Any, now: datetime | None = None) -> list[tuple[str, int]]:
@@ -315,11 +327,12 @@ def how_closed(outcome: dict[str, Any]) -> str | None:
     `not_added` for someone who isn't one of the person's people (`NOT_ADDED`), `asked` when the same words already ask
     it in another message,
     `settled` when something newer settled it,
+    `earlier` when an older message said it and a newer one already said otherwise,
     `no_answer` for one an earlier version closed because nobody answered it. None for any other step."""
     if not outcome.get("lapsed"):
         return None
     return {SAID_NO: "said_no", **dict.fromkeys(NOT_ADDED, "not_added"), ASKED: "asked", SETTLED: "settled"}.get(
-        str(outcome.get("reason")), "no_answer"
+        str(outcome.get("reason")), "earlier" if outcome.get("reason") == SAID_EARLIER else "no_answer"
     )
 
 

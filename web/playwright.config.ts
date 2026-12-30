@@ -350,7 +350,7 @@ export const allProjects = [
   { name: "first-paint", testMatch: /first-paint\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${firstPaint.port}/` } },
   { name: "schedule-review", testMatch: /schedule-review\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${scheduleReview.port}/` } },
   { name: "root-timeline", testMatch: /timeline\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${timeline.port}/` } },
-  { name: "capacity", testMatch: /(today-(capacity|review|rail|columns|layout|steady|filters)|review-shell|review-outcomes|density|u5-today)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${capacity.port}/` } },
+  { name: "capacity", testMatch: /(today-(capacity|review|rail|columns|layout|steady|filters|brief)|review-shell|review-outcomes|density|u5-today)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${capacity.port}/` } },
   { name: "outgoing", testMatch: /outgoing\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${outgoing.port}/` } },
   { name: "passwords-and-codes", testMatch: /passwords-and-codes\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${passwords.port}/` } },
   { name: "report-problem", testMatch: /report-problem\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${reportForm.port}/` } },

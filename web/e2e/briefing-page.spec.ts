@@ -191,8 +191,8 @@ test.describe("the briefing page", () => {
     await serve(page, { brief: brief({ quiet: false, coverage: never(), revision: "w1" }), asked: 0, queue: [] });
     await page.setViewportSize({ width: 1440, height: 900 });
     await openScreen(page, "today");
-    await expect(page.locator("[data-brief-sentence]")).toContainText("Not up to date: Studio calendar.");
-    await expect(page.locator("[data-brief-sentence]")).not.toContainText("No decisions need you");
+    await expect(page.locator("[data-brief] [data-brief-gap]")).toHaveText("Not up to date: Studio calendar");
+    await expect(page.locator("[data-brief]")).not.toContainText("No decisions need you");
     await openFullBriefing(page);
     await opened(page);
     const gap = page.locator('[data-briefing-state] [data-source="SRC-cal"]');

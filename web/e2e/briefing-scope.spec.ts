@@ -99,7 +99,8 @@ test.describe("the briefing under a side", () => {
     await expectPicked(page, seeded.sides.job.name);
     await unfold(page);
     await expect(card(page).locator("[data-brief-sentence]")).toBeVisible(PAGE_LOAD);
-    await expect(card(page).locator("[data-brief-sentence]")).not.toContainText(label(sources.calendar));
+    await expect(card(page).locator("[data-brief-gap]")).toHaveCount(0);
+    await expect(card(page)).not.toContainText(label(sources.calendar));
     await readTheBriefing(page);
     await expect(body(page).getByText(seeded.meetings.job).first()).toBeVisible(PAGE_LOAD);
     await expect(page.locator("[data-gap-summary]")).toHaveCount(0);
@@ -128,13 +129,13 @@ test.describe("the briefing under a side", () => {
     await shot(page, "all-1440");
   });
 
-  test("with All picked, a phone says the two waiting sources in its gap note, and Today's card says them too", async ({ page }) => {
+  test("with All picked, a phone says the two waiting sources in its gap note, and Today's card counts them", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openCard(page);
     await pickSide(page, "All");
     await expectPicked(page, "All");
-    await expect(card(page).locator("[data-brief-sentence]")).toContainText(label(sources.calendar));
-    await expect(card(page).locator("[data-brief-sentence]")).toContainText(label(sources.spare));
+    // The card counts them under its title; the page it opens names them.
+    await expect(card(page).locator("[data-brief-gap]")).toHaveText("Not up to date: 2 of 3 sources");
     await readTheBriefing(page);
     const note = page.locator("[data-gap-summary]");
     await expect(note).toBeVisible(PAGE_LOAD);

@@ -2262,7 +2262,7 @@ function QueueRow(props: {
       title={
         <>
           {/* Asking for an AI account is setting up, whatever group the waiting work came under: no "Decide" before it. */}
-          <RowType group={noAccount && line.kind === "first_go" ? "setup" : line.group} kind={line.kind} />
+          <RowType group={noAccount && line.kind === "first_go" ? "setup" : line.group} kind={line.kind} title={title} />
           <span id={`${detailId}-title`} title={line.notes ?? undefined}>
             {title}
             {area}

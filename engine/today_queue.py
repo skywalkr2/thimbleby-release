@@ -1352,6 +1352,18 @@ def _lines_of_everything(
     first_go: list[Any] = []
     catch_up_go: list[Any] = []
     intake_go: dict[str, list[Any]] = {}
+    started_accounts: dict[str, bool] = {}
+
+    def account_started(source_id: str) -> bool:
+        """Whether the person started other mail of this source's account: what it still holds then has its own line,
+        because the question it waited behind is never asked again."""
+        if source_id not in started_accounts:
+            source = next((s for s in cfg.watch.sources if s.id == source_id), None)
+            started_accounts[source_id] = bool(
+                source is not None and source.enabled and source_intake.account_started(cfg, store, source)
+            )
+        return started_accounts[source_id]
+
     same_cause: dict[tuple[str, str, str | None, str | None], list[Line]] = {}
     for req in requests.values():
         d = req.data
@@ -1385,7 +1397,7 @@ def _lines_of_everything(
             catch_up_go.append(req)
             continue
         if source_intake.waits_on_go(d):
-            if d.get("awaits_reach"):
+            if d.get("awaits_reach") and not account_started(d["intake"]):
                 continue  # older mail waits for the answer to how far back, asked on setup's mail step and in settings
             intake_go.setdefault(d["intake"], []).append(req)
             continue

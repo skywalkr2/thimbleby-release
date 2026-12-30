@@ -28,6 +28,7 @@ from engine import (
     long_input,
     mail_reach,
     new_terms,
+    older_news,
     pointed_parts,
     provenance,
     related_mail,
@@ -334,6 +335,8 @@ def _build(ws: Workspace, store: Store, cfg: Config, req: Stored, today: date) -
     if kind.name == "notes" and saved is not None and saved.data.get("watched"):
         if over := late_cancellation.over_entries(store.read(), cfg, raw, today):
             request_parts.append(over)
+        if named := late_cancellation.deliveries_named(store.read(), cfg, raw, today):
+            request_parts.append(named)
         if req.data.get("source_role") != "deleted" and (later := late_cancellation.later_mail(ws, store, cfg, saved)):
             request_parts.append(later)
         if since := correspondents.later_section(store, cfg, saved, raw):
@@ -1512,6 +1515,52 @@ def _action_people(d: Mapping) -> list[str]:
     ]
 
 
+#: How much of what was heard about an open to-do its line gives: the newest pieces of news, each cut to a length.
+_HEARD_SHOWN = 3
+_HEARD_CHARS = 300
+#: How many case, order and parcel numbers of the news before those a to-do's line still gives.
+_NUMBERS_SHOWN = 6
+
+
+def _heard(reader: Any, record: Any) -> list[tuple[str, str]]:
+    """The newest news on a to-do, oldest first, as (day, words): what a later message about it may name it by (a case
+    number, a carrier). News read from a message the packet may not show is left out, and words read from outside are
+    marked. The case and parcel numbers only the news before those gave come first, by their numbers alone."""
+    from engine import order_numbers
+
+    scope = provenance.current()
+    said = []
+    raw = []
+    for news in sorted(record.data.get("news") or [], key=lambda n: str(n["on"])):
+        source = reader.get("source", news["source"]) if news.get("source") else None
+        if source is not None and scope is not None and scope.hides_record(source):
+            continue
+        words = " ".join(str(news["text"]).split())
+        words = words if len(words) <= _HEARD_CHARS else words[:_HEARD_CHARS].rstrip() + "..."
+        outside = news.get("source") and (source is None or source.data.get("trust") != "trusted")
+        raw.append((words, outside))
+        said.append(
+            (
+                str(news["on"]),
+                marked_words(record.id, words) if outside else _marked_if_outside(reader, record, words, "news"),
+            )
+        )
+    if (older := raw[:-_HEARD_SHOWN]) and (shown := said[-_HEARD_SHOWN:]):
+        known = order_numbers.named(record.data["text"], *(words for words, _ in raw[-_HEARD_SHOWN:]))
+        earlier = {k: v for k, v in order_numbers.named(*(words for words, _ in older)).items() if k not in known}
+        if earlier:
+            numbers = ", ".join(list(earlier.values())[-_NUMBERS_SHOWN:])
+            marked = marked_words(record.id, numbers) if any(outside for _, outside in older) else numbers
+            return [("before that, the numbers", marked), *shown]
+    return said[-_HEARD_SHOWN:]
+
+
+def _heard_words(data: Mapping) -> str:
+    """The words of the news a to-do's line gives, for choosing and measuring it."""
+    newest = sorted(data.get("news") or [], key=lambda n: str(n["on"]))[-_HEARD_SHOWN:]
+    return " ".join(str(n["text"])[:_HEARD_CHARS] for n in newest)
+
+
 def _open_actions(
     store: Store,
     people: People,
@@ -1523,7 +1572,7 @@ def _open_actions(
     """The open actions, one line each, without those `left_out` says a packet's recipient may not see. With a `bound`
     the actions are chosen within `knowledge.actions_budget` before any line is written: those that name a person the
     input names stay, then the closest matches to its people, projects and words."""
-    from engine import entry_ties
+    from engine import entry_ties, held_copies
 
     lines = []
     reader = store.read()
@@ -1555,8 +1604,10 @@ def _open_actions(
             "open to-dos",
             candidates,
             bound.settings.actions_budget,
-            lambda a: len(a.data["text"]) + 80 + 20 * len(a.data.get("owners", [])),
-            lambda a: bound.focus.match(a.data["text"], _action_people(a.data), [a.data.get("project")]),
+            lambda a: len(a.data["text"]) + 80 + 20 * len(a.data.get("owners", [])) + len(_heard_words(a.data)),
+            lambda a: bound.focus.match(
+                f"{a.data['text']} {_heard_words(a.data)}", _action_people(a.data), [a.data.get("project")]
+            ),
             lambda a: any(bound.focus.names(p) for p in _action_people(a.data)),
             lambda a: _action_people(a.data),
             urgency=urgency,
@@ -1571,13 +1622,27 @@ def _open_actions(
                     f"Counts over all of them, not only those shown: {len(every)} open, {overdue} overdue, "
                     f"{this_week} due this week (today through {week_last.isoformat()})."
                 )
+    ending_asked = held_copies.endings_asked(reader) if candidates else set()
+    said = older_news.days_set(reader, "action", ("due", "on_hold"), [a.id for a in candidates]) if candidates else {}
+
+    def by_message(action_id: str, field: str, words: str = ", set by a message of") -> str:
+        """The day of the message a value comes from, so an older one read later is seen to be older."""
+        at = said.get((action_id, field))
+        from engine.today import local_day
+
+        return f"{words} {local_day(at, zone_of(store.plugins.cfg)).isoformat()}" if at is not None else ""
+
     for a in candidates:
         d = a.data
         owners = ", ".join(people.name(o["person"]) for o in d.get("owners", [])) or "no owner yet"
-        due = f"; due {d['due']}" if d.get("due") else ""
+        due = f"; due {d['due']}{by_message(a.id, 'due')}" if d.get("due") else ""
         held = standing_hold(reader, d, people, today=today)
         hold = f"; on hold, waiting for {_marked_hold(reader, a, held)}" if held else ""
         hold += f" (blocked on {held['on']})" if (held or {}).get("on") else ""
+        if held:
+            hold += by_message(a.id, "on_hold")
+        elif not d.get("on_hold"):
+            hold = by_message(a.id, "on_hold", "; taken off hold by a message of")
         owed = f"; reply owed to {people.name(d['asker'])}" if d.get("reply_owed") and d.get("asker") else ""
         owed = owed or ("; a reply owed" if d.get("reply_owed") else "")
         project = f"[{d['project']}] " if d.get("project") else ""
@@ -1586,7 +1651,11 @@ def _open_actions(
         proposed = entry_ties.pending(reader, a, zone_of(store.plugins.cfg), refused)
         tie = f"; may be due at calendar entry {proposed.id}, not tied yet" if proposed is not None else ""
         words = _marked_if_outside(reader, a, d["text"], "text")
-        lines.append(f"- {a.id} {project}{words} (owners: {owners}{promised}{due}{hold}{owed}{_belongs_to(d)}{tie})")
+        heard = "".join(f"; heard {day}: {said}" for day, said in _heard(reader, a))
+        tie += "; the user is already asked whether it is over" if a.id in ending_asked else ""
+        lines.append(
+            f"- {a.id} {project}{words} (owners: {owners}{promised}{due}{hold}{owed}{_belongs_to(d)}{tie}{heard})"
+        )
     return "\n".join([*notes, *lines]) or "(none)"
 
 

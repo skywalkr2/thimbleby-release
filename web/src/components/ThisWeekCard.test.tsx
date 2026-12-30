@@ -57,7 +57,7 @@ test("this week's goals are one line in the rail on a Tuesday, which says what i
   expect(within(card).getByText("Ship the proof")).toBeInTheDocument();
   expect(within(card).getByRole("button", { name: "Confirm this goal" })).toBeInTheDocument();
   // The line is the goals' heading, and the days off are the schedule's last line.
-  expect(within(card).queryByRole("heading", { name: "Goals for the week" })).toBeNull();
+  expect(within(card).queryByRole("heading", { name: "This week's goals" })).toBeNull();
   expect(card).not.toHaveTextContent(/Days off|working day/);
 });
 

@@ -249,6 +249,8 @@ class Due:
     #: The words also say a time that can't be read ("Friday around teatime"): the day is read and the time is not, so a
     #: reader that takes the words away or shows what they mean must not count them as read.
     time_unread: bool = False
+    #: The day itself is certain and only its clock time isn't given ("tomorrow morning").
+    day_sure: bool = False
 
 
 def resolve(
@@ -577,7 +579,8 @@ def resolve(
         resolved = sub(match[1])
         if resolved.start is None or resolved.start != resolved.end or resolved.time is not None:
             return unknown("Part of day needs a single understood date; no date was guessed.")
-        return Due(resolved.start, resolved.end, None, False, resolved.note + " Part of day has no exact clock time.")
+        note = resolved.note + " Part of day has no exact clock time."
+        return Due(resolved.start, resolved.end, None, False, note, day_sure=resolved.exact)
     if (read := day_alone("")).start is not None:
         return read
     value = base

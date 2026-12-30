@@ -57,7 +57,7 @@ const SHAPES = {
   confirmed: {
     whole: goals({ confirmed: true, goals: WHOLE_LIST }),
     job: goals({ confirmed: true, goals: [JOB_GOAL], editable: false }),
-    send: "Change goals",
+    send: "Change",
   },
   offered: {
     whole: goals({ confirmed: false, offer: "offered", proposed: WHOLE_LIST, proposed_sides: [JOB.project, "PRJ-personal", null] }),
@@ -124,7 +124,7 @@ describe.each(["card", "week", "page"] as const)("the week's goals on %s", (whic
     // Under the job, only the job's goal shows, with no way to confirm, change, set or offer from here.
     let block = await goalsBlock();
     await waitFor(() => expect(listed(block)).toEqual([JOB_GOAL]));
-    for (const name of ["Confirm these goals", "Change goals", "Set goals", "Confirm goals", "Offer goals"]) {
+    for (const name of ["Confirm these goals", "Change", "Set goals", "Confirm goals", "Offer goals"]) {
       expect(within(block).queryByRole("button", { name })).toBeNull();
     }
     expect(within(block).queryByRole("textbox")).toBeNull();
@@ -151,7 +151,7 @@ describe.each(["card", "week", "page"] as const)("the week's goals on %s", (whic
     const calls = surface(which, SHAPES.confirmed.whole, { ...SHAPES.confirmed.job, editable: true });
     const block = await goalsBlock();
     await waitFor(() => expect(listed(block)).toEqual([JOB_GOAL]));
-    expect(within(block).queryByRole("button", { name: "Change goals" })).toBeNull();
+    expect(within(block).queryByRole("button", { name: "Change" })).toBeNull();
     expect(puts(calls)).toHaveLength(0);
   });
 });

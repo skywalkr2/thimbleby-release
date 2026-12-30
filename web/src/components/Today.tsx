@@ -72,9 +72,15 @@ export function Today(props: {
   // The brief that is due, until the person has read it. While that is still being asked a long list is drawn as it is beside a brief.
   useBriefClosings();
   const brief = useBrief(null);
-  const briefDrawn = hasBrief(brief.data, props.workspace);
-  const briefDue = briefDrawn || brief.isPending;
+  // Once the card is on the page it stays while Today is open, even when the last thing it told of is finished meanwhile: only the day,
+  // the form, the side or "Done reading" takes it away.
+  const briefKey = brief.data?.form ? `${brief.data.day}|${brief.data.form}|${filter.picked}` : null;
+  const [briefKept, setBriefKept] = useState<string | null>(null);
+  const briefHere = hasBrief(brief.data, props.workspace);
+  if (briefHere && briefKept !== briefKey) setBriefKept(briefKey);
   const closedBrief = briefClosed(brief.data, props.workspace);
+  const briefDrawn = briefHere || (briefKey !== null && briefKept === briefKey && !closedBrief);
+  const briefDue = briefDrawn || brief.isPending;
   const [askedMonday, setAskedMonday] = useState(false);
   // The heading is a greeting for the time of day, with the person's first name once it is known.
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });

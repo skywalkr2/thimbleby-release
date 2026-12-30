@@ -106,6 +106,12 @@ def test_a_date_the_rules_read_differently_goes_back_once_with_both_readings_and
     assert (made["due"], made["due_words"], made["due_check"]) == ("2026-10-30", "by the 25th", True)
 
 
+def test_a_part_of_a_certain_day_is_no_day_to_check(env):
+    """ "Tomorrow morning" gives no clock time and leaves no doubt about the day."""
+    _, _, made = applied(env, promise("tomorrow morning", due="2026-10-10"))
+    assert (made["due"], made["due_check"]) == ("2026-10-10", False)
+
+
 def test_before_a_month_read_as_that_months_first_day_goes_back_with_the_day_before_it(env):
     seen, _, made = applied(env, promise("before November", due="2026-11-01"))
     said = returned(seen)[0]

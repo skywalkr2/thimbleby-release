@@ -329,6 +329,18 @@ export function nearDay(iso: string, full = false): string {
   return (full ? writeLongDay : writeDay)(clockDay(iso), "never");
 }
 
+/** How many days away a day is still told apart by its weekday, month and day alone: about half a year. */
+const YEAR_FROM_DAYS = 183;
+
+/** A day as "Fri, Jan 1", with its year only when it is more than about half a year from today: closer than that no other year can be
+ * meant, whichever side of New Year it falls on. */
+export function soonDay(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const at = (date: string) => new Date(`${date}T00:00:00Z`).getTime();
+  const away = Math.abs(at(clockDay(iso)) - at(onTheClock(new Date()).date)) / 86_400_000;
+  return away > YEAR_FROM_DAYS ? dayWithYear(iso) : nearDay(iso);
+}
+
 /** A day in full, "Tuesday, October 27, 2026", for the heading of a one-day view. */
 export function fullDay(iso: string): string {
   return fullDayFormat.format(dateOf(iso));

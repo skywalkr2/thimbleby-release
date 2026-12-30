@@ -2407,6 +2407,53 @@ class Tx:
         )
         return {(r["record_id"], r["field"]): str(r["actor"]) for r in rows}
 
+    def last_inputs(
+        self, kind: str, fields: Iterable[str], ids: Iterable[str]
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """The last entry of each of these fields of these records, by the record's id and the field: its request and
+        evidence, which name the input it rests on, what it wrote and who wrote it. No other record's history is
+        read."""
+        names, wanted = tuple(fields), sorted(set(ids))
+        marks = ",".join("?" for _ in names)
+        rows: list[Any] = []
+        for start in range(0, len(wanted), _ROWS_BATCH):
+            part = tuple(wanted[start : start + _ROWS_BATCH])
+            rows += self._remembered(
+                ("last inputs", kind, names, part),
+                lambda part=part: self._c.execute(
+                    "SELECT record_id, field, request, evidence, actor, version, after, MAX(seq) "
+                    "FROM ledger INDEXED BY ledger_record WHERE kind=? "
+                    f"AND record_id IN ({','.join('?' for _ in part)}) "
+                    f"AND field IN ({marks}) GROUP BY record_id, field",
+                    [kind, *part, *names],
+                ).fetchall(),
+            )
+        return {
+            (r["record_id"], r["field"]): {
+                "request": r["request"],
+                "evidence": json.loads(r["evidence"]) if r["evidence"] else None,
+                "actor": r["actor"],
+                "version": r["version"],
+                "after": json.loads(r["after"]) if r["after"] else None,
+            }
+            for r in rows
+        }
+
+    def titled_since(self, words: str, first: str, last: str) -> list[Stored]:
+        """The live snapshots of messages received from `first` to `last` (days, as each message's own time gives its
+        day) whose subject holds these words, in id order: found through the index on the day."""
+        day = "substr(json_extract(data, '$.message.received'), 1, 10)"
+        rows = self._remembered(
+            ("titled since", words, first, last),
+            lambda: self._c.execute(
+                "SELECT * FROM records INDEXED BY snapshot_received WHERE kind='snapshot' AND deleted=0 "
+                f"AND {day} >= ? AND {day} <= ? AND instr(lower(json_extract(data, '$.title')), ?) > 0",
+                (first, last, words.lower()),
+            ).fetchall(),
+        )
+        self._seen("snapshot", rows)
+        return sorted(self._parsed_rows(rows), key=lambda s: (id_number(s.id) or 0, s.id))
+
     def field_changes(self, kind: str, fields: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
         """The ledger's changes to these fields of every record of a kind, oldest first, keyed by record id. Each is
         the record's version, the field, its value before and after, when it changed (`at`), and the op and changeset
