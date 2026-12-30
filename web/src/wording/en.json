@@ -7265,6 +7265,7 @@
   "queue.questions.meta": "Answer them in any order, a few at a time if you like. Each answer is remembered.",
   "queue.questions.show": "Show all",
   "queue.questions.hide": "Hide",
+  "queue.hide_details": "Hide details",
   "queue.whose.meta.one": "Something of theirs waits to be filed: {text}",
   "queue.whose.meta.other": "{n} things of theirs wait to be filed, the first: {text}",
   "queue.whose.meta.item": "Nothing in it says which.",

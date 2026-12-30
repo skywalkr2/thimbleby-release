@@ -83,15 +83,15 @@ test.describe("The side filter changes what the screens show", () => {
     await heading(page, /^Good (morning|afternoon|evening)/);
     const main = page.locator("main");
     // The backup line is the app's own: on no side, so under every choice. The clash is between two meetings of the business
-    // calendar: on the business side alone. The meetings are tomorrow, so the card lists none of them; its footer counts them.
+    // calendar: on the business side alone. The meetings are tomorrow, so the card lists them under Tomorrow.
     await expect(main.locator("[data-queue-line='backup']")).toBeVisible(LOADED);
     const { shown, hidden } = bySide({ personal: [], job: [], business: ["overlap"] }, []);
     await expectUnder(page, main, shown, hidden);
-    // The Tomorrow footer counts only the chosen side's meetings.
-    const footer: Record<"all" | Side, string> = { all: "3 things tomorrow", personal: "Nothing scheduled tomorrow.", job: "1 thing tomorrow", business: "2 things tomorrow" };
+    // Under Tomorrow the card has only the chosen side's meetings.
+    const tomorrow: Record<"all" | Side, number> = { all: 3, personal: 0, job: 1, business: 2 };
     for (const choice of ["all", ...SIDES] as const) {
       await choose(page, choice);
-      await expect(main.getByText(footer[choice], { exact: true }), `${choice} footer`).toBeVisible(LOADED);
+      await expect(main.locator("[data-tomorrow] [data-agenda]"), `${choice}, tomorrow`).toHaveCount(tomorrow[choice], LOADED);
     }
     for (const choice of ["all", ...SIDES] as const) {
       await choose(page, choice);

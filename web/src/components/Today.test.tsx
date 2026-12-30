@@ -237,6 +237,23 @@ test("with no AI service an empty Today says to connect one, and its button goes
   expect(onOpenGuide).toHaveBeenCalledWith("ai");
 });
 
+test("with setup left out and no AI account, the lines setup lacks are the list, and the account is asked for once (S-3164)", async () => {
+  const lacks = (kind: "no_account" | "backup", text: string) => ({ ...decision, key: kind, kind, group: "setup" as const, text, subject: "", why: "", due: null });
+  show([lacks("no_account", "Add an AI account"), lacks("backup", "Pick a backup folder")], { "GET status": () => statusFixture({}, { ai: { state: "not_set_up", detail: null } }) });
+  await waitFor(() => expect(document.querySelectorAll("[data-setup-steps] [data-queue-line]")).toHaveLength(2));
+  expect(screen.queryByText(/Connect an AI service to get started/)).toBeNull();
+  expect(screen.queryByRole("region", { name: /^Finish setting up/ })).toBeNull();
+  expect(document.querySelectorAll('[data-queue-line="no_account"], [data-row-key="no_account"]').length).toBeGreaterThan(0);
+});
+
+test("a meeting about to start is never among the lines put away while the brief is to read", async () => {
+  const more = Array.from({ length: 7 }, (_, n) => ({ ...decision, key: `d${n}`, text: `Question ${n}` }));
+  show([...more, { ...review, key: "prep", kind: "meeting_prep", text: "Design review", at: new Date(Date.now() + 1_800_000).toISOString(), items: [] }], { "GET brief": () => briefing });
+  await waitFor(() => expect(document.querySelector('[data-group-more="all"]')).not.toBeNull());
+  expect(row("meeting_prep")).toBeInTheDocument();
+  expect(document.querySelector('[data-line-key="d6"]')).toBeNull();
+});
+
 test("with no AI service and setup left behind, Today's heading never says nothing needs you, and says what is missing (S-1141)", async () => {
   const { onOpenGuide } = show([], { "GET status": () => statusFixture({}, { ai: { state: "not_set_up", detail: null } }) });
   expect(await screen.findByText(/Connect an AI service to get started\./)).toBeInTheDocument();

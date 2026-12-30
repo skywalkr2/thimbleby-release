@@ -98,18 +98,19 @@ test.describe("Today and the work screens", () => {
     }
   });
 
-  test("with setup unfinished and nothing for the person, Today says what is next in setup, not that nothing needs them (X91)", async ({ page }) => {
+  test("with setup unfinished and nothing for the person, the steps setup still has are Today's list, not that nothing needs them (X91)", async ({ page }) => {
     await page.route("**/api/today/queue*", (route) => route.fulfill({ json: [] }));
     // The demo's own connections need a sign-in, and an account that is not being read is a thing that needs the person: with none, nothing does.
     await page.route(/\/api\/watch(\?.*)?$/, (route) => route.fulfill({ json: [] }));
     // The accounts Today names as not being read come from their own read, which says the same: none.
     await page.route(/\/api\/watch\/account-health(\?.*)?$/, (route) => route.fulfill({ json: [] }));
     await open(page);
-    await expect(page.locator('[data-queue-empty="setup"]')).toContainText(/Next in setup: /, LOADED);
+    const steps = page.locator('[data-queue-empty="setup"] [data-setup-step]');
+    await expect(steps.first()).toBeVisible(LOADED);
     await expect(page.getByText(/Nothing needs you/)).toHaveCount(0);
-    // The heading's own line says it too, beside the date.
-    await expect.poll(() => page.getByText(/Next in setup/).count(), LOADED).toBeGreaterThanOrEqual(2);
-    await page.locator('[data-queue-empty="setup"]').getByRole("button", { name: "Continue setup" }).click();
+    // The steps say it once: no box repeats them.
+    await expect(page.getByText(/Next in setup|Connect an AI service to get started/)).toHaveCount(0);
+    await steps.first().getByRole("button", { name: "Set up" }).click();
     await expect(page.getByText(/^Step \d of 6$/)).toBeVisible(LOADED);
   });
 

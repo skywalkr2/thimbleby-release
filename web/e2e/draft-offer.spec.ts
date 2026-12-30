@@ -4,6 +4,7 @@
 // The server (`--draft-offer`) hands in the request and says who it is for; nothing is drafted before the person's go.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
+import { showEveryLine } from "./journey-helpers";
 
 const LOADED = { timeout: 30_000 };
 
@@ -21,6 +22,7 @@ const offered = async (page: Page): Promise<Offer> => (await page.request.get("_
 async function openToday(page: Page) {
   await page.goto("?token=e2e-token#today");
   await expect(page.getByRole("main").getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(LOADED);
+  await showEveryLine(page);
 }
 
 test.describe("Create a draft", () => {

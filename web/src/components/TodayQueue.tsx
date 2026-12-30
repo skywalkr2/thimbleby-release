@@ -369,7 +369,8 @@ export function TodayQueue(props: {
   // A heavy day tucks each type to its first rows. While the list is held for the person (they are working in it), whether the day
   // is heavy stays as it was when the hold began: lines waiting behind "N new" never tuck away the row the person is typing in.
   const heavyNow = count !== null && count >= heavy.from;
-  // With the brief still to read under it, a list of more than a few lines shows its first ones, so the brief is in view.
+  // With the brief still to read under it, a list of more than a few lines shows its first ones, so the brief is in view. A meeting
+  // about to start is never among the ones put away.
   const briefNow = !!props.briefDue && count !== null && count > BESIDE_BRIEF_FROM;
   const heavyKept = useRef({ heavy: heavyNow, brief: briefNow });
   if (holding === null) heavyKept.current = { heavy: heavyNow, brief: briefNow };
@@ -378,7 +379,7 @@ export function TodayQueue(props: {
   const questions = questionsGrouped ? display.map((d) => d.line).filter(asksAboutPeople) : [];
   const asked = new Set(questions.map((line) => line.key));
   const listed = display.map((d) => d.line).filter((line) => !asked.has(line.key) && needsPerson(line));
-  const tucked = shortened ? new Set(opened.size > 0 ? [] : listed.slice(BESIDE_BRIEF_ROWS).map((line) => line.key)) : heavyDay ? tuckedLines(listed, heavy.rows, opened) : new Set<string>();
+  const tucked = shortened ? new Set(opened.size > 0 ? [] : listed.slice(BESIDE_BRIEF_ROWS).filter((line) => line.kind !== "meeting_prep").map((line) => line.key)) : heavyDay ? tuckedLines(listed, heavy.rows, opened) : new Set<string>();
   const shut = questionsOpen ? new Set<string>() : asked;
   // The suggested areas come after everything that needs the person; several stand under one row.
   const areas = display.map((d) => d.line).filter(isSuggestedArea);
@@ -441,6 +442,10 @@ export function TodayQueue(props: {
   const mixed = mixesProjects(lines);
   const areasMixed = mixesAreas(lines);
   const shown = display.map((d) => d.line);
+  // With every step done or left out and still no AI account, the gaps in setup are the list: they already ask for the account, so no
+  // second box does.
+  const setupLines = inGroup(shown, "setup");
+  const gapsAreTheList = count === 0 && steps.length === 0 && setupLines.some((line) => line.kind === "no_account");
   const ghosts = new Set(display.filter((d) => d.ghost).map((d) => d.line.key));
   // A side with nothing of its own says so even while the app's own lines (they belong to no side) stay under every choice.
   const sideBare = useSideBare();
@@ -458,7 +463,7 @@ export function TodayQueue(props: {
   const accountRows = (accounts: typeof accountsUnread) => (
     <AccountTodayRows key="accounts-unread" accounts={accounts} filled={accountPrimary} everySide={filter.choice !== "all" && !sideBare} onOpenConnections={() => props.handlers.onOpenSources?.()} />
   );
-  const onlyPrimary = firstDecision || accountPrimary || sideBare ? undefined : (decideActable ?? inGroup(shown, "risk").find(actable)?.key);
+  const onlyPrimary = firstDecision || accountPrimary || sideBare ? undefined : gapsAreTheList ? setupLines[0].key : (decideActable ?? inGroup(shown, "risk").find(actable)?.key);
   // Only the most urgent row of At risk is tinted: the account that is not read, else the first line.
   const riskFirst = accountsUnread.length > 0 ? null : (inGroup(shown, "risk")[0]?.key ?? null);
   const lineItem = (line: QueueLine, emphasis = false) => (
@@ -696,7 +701,7 @@ export function TodayQueue(props: {
               )}
               {count === 0 && filter.choice === "all" && (
                 <TodayEmpty
-                  steps={stepsAreTheList ? steps : undefined}
+                  steps={stepsAreTheList || gapsAreTheList ? steps : undefined}
                   gaps={inGroup(shown, "setup")
                     .filter((line) => !(line.kind === "no_account" && steps.some((s) => s.id === "ai")) && !(line.kind === "backup" && steps.some((s) => s.id === "backup")))
                     .map((line) => lineItem(line))}
@@ -712,7 +717,7 @@ export function TodayQueue(props: {
       </div>
       {/* What setup has not finished is one line under the list, so the list holds only what needs the person; with nothing in the list
           the steps are the list (TodayEmpty). */}
-      {queue.data && !(count === 0 && filter.choice === "all" && stepsAreTheList) && (
+      {queue.data && !(count === 0 && filter.choice === "all" && (stepsAreTheList || gapsAreTheList)) && (
         <SetupGroup card workspace={props.workspace ?? ""} onOpenGuide={(step) => props.handlers.onOpenGuide?.(step)} gaps={inGroup(shown, "setup").length}>
           {inGroup(shown, "setup").map((line) => lineItem(line))}
         </SetupGroup>
@@ -2184,18 +2189,22 @@ function QueueRow(props: {
   // wrong now (an account not read, a clash) and "Stopped" is said in words.
   const state = line.group === "risk" && line.kind !== "refused" ? (props.tinted ? "danger" : undefined) : props.emphasis ? "decide" : undefined;
   const onClick = (event: React.MouseEvent) => {
-    if ((event.target as HTMLElement).closest("button, a, input, textarea, select, [role='menuitem']")) return;
+    // The line's own words open and close it. What is opened under it is its own: a tick's label, or words being selected to copy, never folds it.
+    const at = event.target as HTMLElement;
+    if (!event.currentTarget.contains(at) || at.closest("button, a, input, textarea, select, [role='menuitem'], [data-row-extra]")) return;
     if (opens) {
       select(!open);
       if (props.paned && !open) intoPane();
     }
   };
   // The button that opened a line under itself closes it again.
-  const closes = inPlace && !!d.primary && !d.primary.run;
+  // What is opened may hold the line's own answers: they are there once, never on the row above them as well.
+  const answersInside = inPlace && (line.kind === "held" || line.kind === "draft_offer") && !!d.other;
+  const closes = inPlace && !!d.primary && (!d.primary.run || answersInside);
   const primary: ReactNode = d.primary ? (
     <InRowActions.Provider value={!filled}>
       {/* The other answer is always a plain text button to the left of the one button, so the choice that keeps things as they are is in the same place on every row. */}
-      {d.other && (
+      {d.other && !answersInside && (
         <Button size="sm" variant="quiet" data-key="other" aria-describedby={`${detailId}-title`} onClick={d.other.run}>
           {d.other.label}
         </Button>
@@ -2204,12 +2213,12 @@ function QueueRow(props: {
         size="sm"
         variant="primary"
         data-key="primary"
-        aria-expanded={!d.primary.run && opens ? open : undefined}
-        aria-controls={!d.primary.run && opens && !props.paned ? detailId : undefined}
+        aria-expanded={closes || (!d.primary.run && opens) ? open : undefined}
+        aria-controls={closes || (!d.primary.run && opens && !props.paned) ? detailId : undefined}
         aria-describedby={`${detailId}-title`}
         onClick={closes ? () => select(false) : (d.primary.run ?? choose)}
       >
-        {closes ? t("action.close") : d.primary.label}
+        {answersInside ? t("queue.hide_details") : closes ? t("action.close") : d.primary.label}
       </Button>
     </InRowActions.Provider>
   ) : undefined;

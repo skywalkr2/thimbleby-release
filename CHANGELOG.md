@@ -3,7 +3,7 @@
 Each version has one section, headed `## <version> (<date>)`. A release's notes are its section. Until the version is
 tagged its heading says `(unreleased)`; the date is set to the tag's day in the commit that is tagged.
 
-## 0.1.0 (2026-12-29)
+## 0.1.0 (2026-12-30)
 
 The first alpha. It is for people who want to try it and say what is wrong: expect rough edges, and keep your own copies of
 anything you cannot lose. The installers are not signed yet, so macOS and Windows will show a warning the first time you

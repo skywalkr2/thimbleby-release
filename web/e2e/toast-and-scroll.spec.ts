@@ -105,8 +105,9 @@ test("H5-06, H5-11. a message sits clear of the title, the header and the step's
   expect(await main.evaluate((el) => el.matches(":focus-visible")), "the browser would draw a ring here").toBe(true);
   expect(await main.evaluate((el) => [getComputedStyle(el).boxShadow, getComputedStyle(el).outlineStyle]), "no frame around the step").toEqual(["none", "none"]);
 
-  // Today: a message from putting the setup line away, with Undo.
+  // Today: a message from putting the setup line away, with Undo. The line is under the list while something else needs the person.
   await page.setViewportSize({ width: 1440, height: 1300 });
+  await page.route(/\/api\/today\/queue(\?.*)?$/, (route) => route.fulfill({ json: [{ key: "decision:Q-1", kind: "decision", group: "decide", text: "Matte or soft-touch?", subject: "", why: "", questions: ["Q-1"], question: "Q-1", items: [], actions: [] }] }));
   await toToday(page);
   await expect(page.getByRole("main").getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(LOADED);
   expect(await spare(page), "no scroll bar on Today when its content fits (1440 x 1300)").toBeLessThanOrEqual(0);

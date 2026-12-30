@@ -14,13 +14,13 @@ import { AllClear } from "./TodayAllClear";
 import { MissedOneLine } from "./MissedOne";
 import { SetupSteps } from "./TodaySetup";
 
-export function TodayEmpty(props: { className?: string; /** The setup steps still to do, where they are the list (not once the person hid setup). */ steps?: SetupStep[]; gaps?: ReactNode; onContinueSetup?: (step: string) => void; onHandIn?: () => void }) {
+export function TodayEmpty(props: { className?: string; /** The setup steps still to do, where they or the gaps in setup are the list (not once the person hid setup). */ steps?: SetupStep[]; gaps?: ReactNode; onContinueSetup?: (step: string) => void; onHandIn?: () => void }) {
   const { t } = useWords();
   const status = useQuery({ queryKey: ["status"], queryFn: api.status });
   const setupNext = useNextSetupStep();
   const found = useCoverage();
   if (!status.data) return null;
-  if (props.steps?.length)
+  if (props.steps)
     return (
       <SetupSteps steps={props.steps} onOpenGuide={props.onContinueSetup}>
         {props.gaps}

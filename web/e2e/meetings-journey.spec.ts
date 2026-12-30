@@ -7,7 +7,7 @@
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
-import { checkAccessibility, collectProblems } from "./journey-helpers";
+import { checkAccessibility, collectProblems, showEveryLine } from "./journey-helpers";
 import { pasteIn } from "./paste-in";
 import { laidOut } from "./overflow";
 
@@ -88,6 +88,7 @@ test.describe("meetings and people", () => {
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await signIn(page);
+    await showEveryLine(page);
     const line = row(page, `Capture what happened at ${found.ended.title}`);
     await line.getByRole("button", { name: "Capture", exact: true }).click();
     await pasteUnder(line.getByRole("textbox", { name: `What happened at ${found.ended.title}?` }), "meeting-note-pasted");
@@ -112,6 +113,7 @@ test.describe("meetings and people", () => {
     expect(found.captured).toBe(false);
 
     await signIn(page);
+    await showEveryLine(page);
     const line = row(page, `Capture what happened at ${found.ended.title}`);
     await expect(line).toBeVisible();
     await line.getByRole("button", { name: "Capture", exact: true }).click();
@@ -134,6 +136,7 @@ test.describe("meetings and people", () => {
     const found = await seeded(page);
 
     await signIn(page);
+    await showEveryLine(page);
     const line = row(page, `Follow up with ${found.guest.name}: ${found.promise.text} has gone quiet`);
     await expect(line).toBeVisible();
     await expect(line).toContainText("They promised you");

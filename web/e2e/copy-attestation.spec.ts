@@ -4,6 +4,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen, PAGE_LOAD } from "./open-screen";
+import { showEveryLine } from "./journey-helpers";
 
 interface Section {
   person: string;
@@ -24,6 +25,7 @@ const counts = async (page: Page, person: string) => {
 test("after Copy, an edit is not marked sent, and saying it was sent asks what was sent first", async ({ page }) => {
   await page.goto("?token=e2e-token");
   await expect(page.getByRole("heading", { level: 2, name: "Needs you", exact: true })).toBeVisible();
+  await showEveryLine(page);
   await page.getByRole("button", { name: "Review & copy" }).first().click();
 
   const box = page.getByRole("textbox", { name: /^Message to / });

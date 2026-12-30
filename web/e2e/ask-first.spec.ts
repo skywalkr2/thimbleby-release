@@ -110,7 +110,10 @@ for (const width of [1280, 390]) {
     await expect(line(page).getByText(`Which side is ${name} on?`)).toBeVisible(LOADED);
     expect((await todo(page, first)).project).toBeNull();
     expect(await reached(page, name)).toBeNull();
-    if (!(await choices.isVisible())) await line(page).getByRole("button", { name: "Answer", exact: true }).click();
+    // It opens in the first one's place by itself, or with its button.
+  const answer = line(page).getByRole("button", { name: "Answer", exact: true });
+  await expect(choices.or(answer)).toBeVisible(LOADED);
+  if (await answer.isVisible()) await answer.click();
     await choices.getByRole("button", { name: JOB, exact: true }).click();
     await expect(line(page)).toHaveCount(0, LOADED);
     expect((await todo(page, first)).project).toBe(job);
@@ -145,7 +148,10 @@ test("a sender with only a first name is asked about as who it is, then which si
   // Their side is the next question, in the first one's place.
   await expect(line(page).getByText("Which side is Idris Venn on?")).toBeVisible(LOADED);
   const choices = page.getByRole("list", { name: "Choose a side" });
-  if (!(await choices.isVisible())) await line(page).getByRole("button", { name: "Answer", exact: true }).click();
+  // It opens in the first one's place by itself, or with its button.
+  const answer = line(page).getByRole("button", { name: "Answer", exact: true });
+  await expect(choices.or(answer)).toBeVisible(LOADED);
+  if (await answer.isVisible()) await answer.click();
   await choices.getByRole("button", { name: JOB, exact: true }).click();
   await expect(line(page)).toHaveCount(0, LOADED);
   expect((await todo(page, "the rota")).project).toBe(job);
@@ -206,7 +212,10 @@ test("a stranger answered as the wrong person: That's wrong leaves the colleague
   await page.getByRole("button", { name: "Add them", exact: true }).click();
   await expect(line(page).getByText(/^Which side is Corwin Hales? on\?$/)).toBeVisible(LOADED);
   const choices = page.getByRole("list", { name: "Choose a side" });
-  if (!(await choices.isVisible())) await line(page).getByRole("button", { name: "Answer", exact: true }).click();
+  // It opens in the first one's place by itself, or with its button.
+  const answer = line(page).getByRole("button", { name: "Answer", exact: true });
+  await expect(choices.or(answer)).toBeVisible(LOADED);
+  if (await answer.isVisible()) await answer.click();
   await choices.getByRole("button", { name: JOB, exact: true }).click();
   await expect(line(page)).toHaveCount(0, LOADED);
   expect(await onFile()).toEqual(before);

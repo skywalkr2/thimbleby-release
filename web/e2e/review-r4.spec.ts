@@ -6,6 +6,7 @@ import { mondayAt } from "./clock";
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { pickSide } from "./side-pick";
+import { showEveryLine } from "./journey-helpers";
 
 const LOADED = { timeout: 30_000 };
 type Seed = Record<string, string | number | string[]>;
@@ -21,6 +22,7 @@ const today = async (page: Page, width = 1440) => {
   await page.setViewportSize({ width, height: 1000 });
   await page.goto("?token=e2e-token#today");
   await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(LOADED);
+  await showEveryLine(page);
 };
 const lines = (page: Page, kind: string) => page.locator(`[data-queue-line="${kind}"]`);
 

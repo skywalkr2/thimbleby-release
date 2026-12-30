@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine import send_accounts, to_you
+from engine import add_todo, send_accounts, to_you
 from engine.endings import called_off_line
 from engine.followups import sections
 from engine.storage import WriteContext
@@ -92,6 +92,26 @@ def test_words_the_person_typed_go_out_as_they_typed_them(env):
     assert "Tell the printer you agree" in theirs(env).nudge.text
 
 
+@pytest.mark.parametrize("words", ["Send Ana the hours you worked last week", "Bring the ladder you borrowed"])
+def test_a_to_do_typed_in_the_app_goes_out_as_typed_in_every_message(env, words):
+    _, cfg, store = env
+    item, _ = add_todo.add(store, cfg, text=words, owners=[other(cfg)])
+    view = store.read()
+    assert to_you.to_them(cfg, words) != words  # the assistant's own would be turned round
+    assert to_you.item_words(view, cfg, item, words) == words
+    assert words in called_off_line(view, cfg, view.get("action", item))
+
+
+def test_a_to_do_of_the_assistants_the_person_reworded_goes_out_in_their_words(env):
+    _, cfg, store = env
+    item = promised(env, "Send you the floor plan", due=None, made=TODAY)
+    version = store.read().get("action", item).version
+    fields = {"text": "Tell the printer you agree"}
+    op = {"op": "record.edit", "record": {"kind": "action", "id": item}, "fields": fields, "read_version": version}
+    add_todo.apply_as_person(store, cfg, [op], "Reworded a to-do")
+    assert to_you.item_words(store.read(), cfg, item, fields["text"]) == fields["text"]
+
+
 @pytest.mark.parametrize("words", ["Send me the hours you worked last week", "Tell my printer when you are free"])
 def test_a_to_do_in_the_persons_own_voice_speaks_to_whoever_reads_it(env, words):
     promised(env, words, due=TODAY - timedelta(days=2), made=TODAY - timedelta(days=9))
@@ -103,8 +123,10 @@ def test_a_step_the_person_said_yes_to_is_still_the_assistants_words(env):
     store.clock = lambda: f"{TODAY - timedelta(days=9)}T09:00:00+00:00"
     with store.transaction() as tx:
         kept = {"request": "REQ-1", "status": "applied", "trust": "trusted", "created_at": store.clock(), "ops": []}
-        run = tx.create("changeset", kept, _ASSISTANT).id
-    let_in = WriteContext(actor="pm", trust="trusted", op="action.add", changeset=run)
+        change = tx.create(
+            "changeset", {**kept, "run": "RUN-1"}, WriteContext(actor="engine", trust="trusted", op="x")
+        ).id
+    let_in = WriteContext(actor="pm", trust="trusted", op="action.add", changeset=change)
     item = promised(env, "Send you the floor plan", due=None, made=TODAY - timedelta(days=9), ctx=let_in)
     assert to_you.item_words(store.read(), cfg, item, "Send you the floor plan") == "Send me the floor plan"
 

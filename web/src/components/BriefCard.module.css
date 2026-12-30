@@ -19,7 +19,8 @@
 .line { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); min-width: 0; padding-inline-start: var(--space-3); font-size: var(--text-md); line-height: var(--lh-md); }
 .line::before { content: ""; position: absolute; inset-inline-start: 0; top: calc((var(--lh-md) - 4px) / 2); width: 4px; height: 4px; border-radius: var(--radius-full); background: var(--text-subtle); }
 .what { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
-button.words { display: inline; min-height: 0; color: var(--text); font-weight: inherit; text-decoration-line: none; }
+/* As tall as a control must be, without pushing its line of text apart. */
+button.words { display: inline; min-height: 0; padding-block: calc(var(--space-1) / 2); margin-block: calc(var(--space-1) / -2); color: var(--text); font-weight: inherit; text-decoration-line: none; }
 button.words:is(:hover, :focus-visible) { text-decoration-line: underline; }
 .meta { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
 .open { flex: none; }

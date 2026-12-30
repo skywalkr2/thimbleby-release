@@ -176,6 +176,22 @@ test("a held line's details do not say the question again: it is in the line's t
   expect(within(detail).getByRole("region", { name: "Close 'Send two spine options'?" })).toBeInTheDocument();
 });
 
+test("an opened line shows its two answers once: inside, with one button on the row that folds it again", async () => {
+  const user = userEvent.setup();
+  show([heldLine()]);
+  const row = await rowOf("Close 'Send two spine options'?");
+  const answers = ["Close it", "Keep it open"];
+  for (const name of answers) expect(within(row).getAllByRole("button", { name })).toHaveLength(1);
+  await user.click(within(row).getByText("Needs you"));
+  const detail = detailOf(row);
+  for (const name of answers) {
+    expect(within(row).getAllByRole("button", { name })).toHaveLength(1);
+    expect(within(detail).getByRole("button", { name })).toBeInTheDocument();
+  }
+  await user.click(within(row).getByRole("button", { name: "Hide details" }));
+  for (const name of answers) expect(within(row).getAllByRole("button", { name })).toHaveLength(1);
+});
+
 test("the answers in the details are the line's own answers, and the first one applies the held op", async () => {
   const user = userEvent.setup();
   const calls = show([heldLine()], { "POST changesets/CS-1/ops/1/release": () => ({ ok: "CS-1" }) });

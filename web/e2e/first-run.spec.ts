@@ -314,10 +314,9 @@ test("what is handed in with no AI account is counted on Today with the true rea
 test("a step opened again from Today offers Go to Today, a step left out goes on with Continue, and Today's setup lines stay (S-1799)", async ({ page }) => {
   await start(page, "#today");
   // Before: Today says what setup still lacks, the AI account and the backup folder among it.
-  const kept = [page.locator('[data-queue-line="no_account"]'), page.locator('[data-queue-line="backup"]').first()];
+  const kept = [page.locator('[data-queue-line="no_account"]'), page.locator('[data-queue-line="backup"], [data-setup-step="backup"]').first()];
   for (const line of kept) await expect(line).toBeVisible(LOADED);
-  const group = page.getByRole("region", { name: /^Finish setting up/ });
-  await group.getByRole("button", { name: "Continue setup" }).click();
+  await page.locator("[data-setup-step]").first().getByRole("button", { name: "Set up" }).click();
   const main = page.getByRole("main");
   await expect(main.getByRole("heading", { level: 2 })).toBeVisible(LOADED);
   // Opened again: a way back to Today, and Continue goes on (a step left out is not held back by its empty form).

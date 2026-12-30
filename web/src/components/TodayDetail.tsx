@@ -1,5 +1,5 @@
-// What a queue line opens (design 7.7): its items in full, with the buttons that deal with them. It is the inspector
-// where Today holds three columns, stands in the right column where it holds two, and expands under the line below that. The pieces are the ones the Work screens use (a change's card, a
+// What a queue line opens (design 7.7): its items in full, with the buttons that deal with them. It stands under
+// its own line at every width; a review of many items opens it in the panel at the window's edge. The pieces are the ones the Work screens use (a change's card, a
 // person's message to copy, a question's answer form), so a line and its screen can never disagree.
 import { Fold } from "../ui/Fold";
 import { useQueries, useQuery } from "@tanstack/react-query";

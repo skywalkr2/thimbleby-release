@@ -7,6 +7,7 @@
 import { expect, type Page } from "@playwright/test";
 import { followServer, test } from "./test";
 import { openScreen, screenReady } from "./open-screen";
+import { showEveryLine } from "./journey-helpers";
 
 const LOAD = { timeout: 15_000 };
 
@@ -222,6 +223,7 @@ test.describe("the Schedule, as the review used it", () => {
     ]) await add(page, what, day, from, to);
     // Today: one clash line, and no fold that counts the other pairs.
     await page.goto("?token=e2e-token");
+    await showEveryLine(page);
     await expect(page.locator('[data-queue-line="clash"]')).toHaveCount(1, LOAD);
     // The line's text starts with its type word (S-0933: "At risk"), so the title is read from the line's own name.
     await expect.soft(page.locator('[data-queue-line="clash"]')).toHaveAttribute("aria-label", /^Clash: 4 things overlap · \w{3} /);
@@ -739,6 +741,7 @@ test.describe("the Schedule, as the review used it", () => {
     await expect(page.getByText(/Called off Stock take/)).toBeVisible(LOAD);
     // It comes back on Today as a line that asks for its new date.
     await page.goto("?token=e2e-token");
+    await showEveryLine(page);
     const line = page.locator('[data-queue-line="called_off"]').filter({ hasText: "Stock take" });
     await expect(line).toBeVisible(LOAD);
     await line.getByRole("button", { name: "New date", exact: true }).click();
@@ -1153,6 +1156,7 @@ test.describe("the Schedule, as the review used it", () => {
     const seeded = (await (await page.request.post("/__e2e/clash-pair", { data: { day: on(5), then: on(6) } })).json()) as { tour: string; parking: string; entry: string };
     // Today: no clash line names the tour or the parking; one line asks whether the two tours are the same.
     await page.goto("?token=e2e-token");
+    await showEveryLine(page);
     const asked = page.locator('[data-queue-line="same"]');
     await expect(asked).toHaveCount(1, LOAD);
     await expect(asked).toContainText(`Are these the same? ${seeded.tour} and ${seeded.tour}`);
@@ -1170,6 +1174,7 @@ test.describe("the Schedule, as the review used it", () => {
     expect(await dayColumn.count()).toBeGreaterThan(0);
     // Same: one entry, and the question is gone.
     await page.goto("?token=e2e-token");
+    await showEveryLine(page);
     await page.locator('[data-queue-line="same"]').getByRole("button", { name: "Same", exact: true }).click();
     await expect(page.locator('[data-queue-line="same"]')).toHaveCount(0, LOAD);
     const week = (await (await page.request.get(`api/schedule?from=${on(5)}&days=1`)).json()) as { days: { timed: { title: string }[] }[] };

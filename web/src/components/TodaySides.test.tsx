@@ -164,6 +164,18 @@ test("unticking two of five moves three, keeps two under Personal, and the toast
   await waitFor(() => expect(calls.filter((c) => c.route === "POST changesets/CS-2/undo")).toHaveLength(1));
 });
 
+// What is opened under a line is its own: pressing the words beside a tick changes the tick and leaves the line open, ticks and all.
+test("pressing the words beside a tick changes the tick and never folds the line shut", async () => {
+  const user = userEvent.setup();
+  show(sortLine(3, FIRST.name), [FIRST], { "GET unfiled": () => unfiledView(), "GET filing/questions": () => ({ questions: [waiting(FIRST)] }) });
+  await user.click(within(await row(`These 3 items might be ${FIRST.name}'s. Move them there?`)).getByRole("button", { name: "Look" }));
+  const question = await screen.findByLabelText(`These 3 items might be ${FIRST.name}'s. Move them there?`, { selector: "section" });
+  await user.click(within(question).getByText(items[0].text));
+  await user.click(within(question).getByText(/items will be visible with/));
+  expect(question).toBeInTheDocument();
+  expect(within(question).getByRole("checkbox", { name: items[0].text })).not.toBeChecked();
+});
+
 test("with nothing ticked Move is off and says so, and Keep leaves every item where it is", async () => {
   const user = userEvent.setup();
   const calls = show(sortLine(3, FIRST.name), [FIRST], {

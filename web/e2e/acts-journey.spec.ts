@@ -6,7 +6,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen, screenReady } from "./open-screen";
-import { checkAccessibility, collectProblems, widerThanWindow } from "./journey-helpers";
+import { checkAccessibility, collectProblems, showEveryLine, widerThanWindow } from "./journey-helpers";
 
 interface Handed {
   kind: string;
@@ -61,6 +61,7 @@ test.describe("mail and calendar acts", () => {
     collectProblems(page, problems);
     const { owed } = await seeded(page);
     await signIn(page);
+    await showEveryLine(page);
     const row = page.getByRole("group", { name: new RegExp(`^Reply to .*: ${owed.subject}$`) });
     await expect(row).toBeVisible();
     // With no draft the line says why, and shows the message's own words, marked as from the email.

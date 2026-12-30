@@ -233,4 +233,6 @@ def _typed(view: Any, action: str, text: str) -> bool:
     wrote = next((s for s in reversed(steps) if s["op"] != "undo" and s["after"] == text), None)
     if wrote is None or wrote["actor"] != "pm":
         return False
-    return view.creators("changeset").get(wrote["changeset"], ("pm", ""))[0] == "pm"
+    # Every change is recorded by the app itself; only the assistant's has a run behind it.
+    change = view.get("changeset", wrote["changeset"]) if wrote["changeset"] else None
+    return change is None or not change.data.get("run")
