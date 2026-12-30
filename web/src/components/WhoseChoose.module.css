@@ -1,0 +1,8 @@
+/* The question of who something is from, or which side it is for: its words, what waits and its answers, one under the other
+   with room between them. */
+.ask { display: grid; gap: var(--space-3); min-width: 0; }
+.ask p { margin: 0; }
+/* The answers stand side by side and wrap in a narrow window. */
+.choices { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+/* The people it could be, each with why, one to a line. */
+.people { gap: var(--space-2); }

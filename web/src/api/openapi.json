@@ -18613,6 +18613,12 @@
             "description": "About what they cost: the sorting of every message, the full read of the share the sorting keeps and the cache's price for the repeated part; None when no price is known.",
             "title": "Estimate Usd"
           },
+          "held": {
+            "default": 0,
+            "description": "Items the first read already found and holds for the person's go, which choosing any reach starts. The cost holds theirs too.",
+            "title": "Held",
+            "type": "integer"
+          },
           "most_items": {
             "default": 0,
             "description": "With `unknown`: the most messages the choice can take in, what the first days hold included.",
@@ -37124,7 +37130,7 @@
             "title": "Source Name"
           },
           "sources": {
-            "description": "For a sent_folder line that covers several mailboxes: the watched sources' ids, one for each.",
+            "description": "For a sent_folder line that covers several mailboxes: the watched sources' ids, one for each. For an intake_go line: every source of the account its Start sets off.",
             "items": {
               "type": "string"
             },
@@ -50408,6 +50414,18 @@
             ],
             "description": "The answer given to that question before the source's first read, in days (0 for \"not now\"), kept until the read lands and the answer takes effect. None when no answer waits.",
             "title": "Full Read Chosen"
+          },
+          "full_read_later": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True when the person answered \"not now\" and older mail still waits: the same choice stands in the source's settings, and nothing asks about it.",
+            "title": "Full Read Later"
           },
           "full_read_open": {
             "anyOf": [
@@ -73706,7 +73724,7 @@
     },
     "/api/watch/{source_id}/intake/go": {
       "post": {
-        "description": "The person's go for a newly added source's intake: every request held for the go starts, and the worker\nsorts the mail that waits for sorting before any of it runs. Nothing is asked of the assistant here.",
+        "description": "The person's go for a newly added source's intake: every request held for its account starts, and the worker\nsorts the mail that waits for sorting before any of it runs. Nothing is asked of the assistant here.",
         "operationId": "intake_go_api_watch__source_id__intake_go_post",
         "parameters": [
           {

@@ -24,6 +24,17 @@ _END = re.compile(r"(?<!\b[A-Z])[.!?](?=\s|$)")
 _OWN = r"['’][sS]"
 
 
+#: "You" in a text, in each form, but not in "thank you".
+_YOU = re.compile(
+    r"(?<![\w@./-])(?<!thank )(yourself|yours|your|you(?:['’](?:re|ve|ll|d))?)(?![\w@/-]|\.\w|['’]\w)", re.I
+)
+#: The same words said by the person themselves; "you" alone is "me" or "I" by what follows.
+_MINE = {"yourself": "myself", "yours": "mine", "your": "my"}
+_SHORT = {"re": "I'm", "ve": "I've", "ll": "I'll", "d": "I'd"}
+#: A verb that changes between "you" and "I".
+_BE = {"are": "am", "were": "was", "aren't": "am not", "weren't": "wasn't"}
+
+
 def _names(view: Any, pm: str | None) -> tuple[str, str]:
     """The person's full name, and their first name when nobody else on file has it."""
     me = view.get("person", pm) if pm else None
@@ -145,3 +156,46 @@ def speaker(view: Any, cfg: Any, pm: str | None = None) -> Callable[[str], str]:
         return "".join([*out, text[done:]])
 
     return say
+
+
+def to_them(cfg: Any, text: str) -> str:
+    """What the assistant wrote to the person, as the person says it to somebody else: "Send you the plan you asked
+    for" is "Send me the plan I asked for". Words between quotation marks stay as they are."""
+    words = {n: language_words(cfg.language.to_you, n) for n in ("verbs", "own_verbs", "how_often")}
+    own = {w.lower() for w in words["own_verbs"]}
+    # These read either way: "what you need" is the person's doing, "Let you have the keys" is done to them.
+    either = {pair.split()[1].lower() for pair in words["verbs"] if len(pair.split()) == 2}
+    either |= {w.lower() for w in words["how_often"]}
+    quoted = [q.span() for q in _QUOTED.finditer(text)]
+    out, done = [], 0
+    for found in _YOU.finditer(text):
+        start, end = found.span()
+        if any(a <= start < b for a, b in quoted):
+            continue
+        said = found[1].lower().replace("’", "'")
+        follows = _NEXT.match(text, end)
+        verb = follows[1].lower().replace("’", "'") if follows else ""
+        if said in _MINE:
+            put = _MINE[said]
+        elif "'" in said:
+            put = _SHORT[said.split("'")[1]]
+        elif verb in own or verb.endswith("ed") or (verb in either and len(text[:start].split()) > 1):
+            put = "I"
+            if verb in _BE:
+                put, end = f"I {_BE[verb]}", follows.end() if follows else end
+        else:
+            put = "me"
+        opens = found[1][:1].isupper()
+        out += [text[done:start], put[:1].upper() + put[1:] if opens else put]
+        done = end
+    return "".join([*out, text[done:]])
+
+
+def item_words(view: Any, cfg: Any, action: str, text: str) -> str:
+    """A to-do's words as they go to somebody else in the person's name: turned round to the person's own voice when
+    the assistant wrote them, and as they stand when the person did."""
+    turned = to_them(cfg, text)
+    # Who wrote it matters only for words that would change, so most requests never look it up.
+    if turned == text or view.last_writers("action", ("text",)).get((action, "text")) == "pm":
+        return text
+    return turned

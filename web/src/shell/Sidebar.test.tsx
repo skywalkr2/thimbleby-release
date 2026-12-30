@@ -110,13 +110,13 @@ test("counts show where they help and an empty count shows nothing", async () =>
   expect(screen.getByRole("link", { name: "Stages" })).toHaveTextContent(/^Stages$/);
 });
 
-test("every entry with something waiting for the person shows its count, and says in words what it counts", async () => {
+test("only what waits for the person has a number, said in words too; what the assistant did and who it added have none", async () => {
   show({ waiting: waitingFixture() });
   // The words are for a screen reader: the figure is drawn, and the name of the link carries what it counts.
-  // What the assistant did is one entry, counting the unchecked changes and what is new in Handled for you together.
-  expect(await screen.findByRole("link", { name: "What Helper did, 3 things to look at" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Follow-ups, 3 follow-ups to send" })).toBeInTheDocument();
+  // What the assistant did is one entry: there is nothing to do about its changes, so they are not counted.
+  expect(screen.getByRole("link", { name: "What Helper did" })).toHaveTextContent(/^What Helper did$/);
   expect(screen.queryByRole("link", { name: /^Taken care of/ })).toBeNull();
-  expect(screen.getByRole("link", { name: "Follow-ups, 3 follow-ups to send" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "To-dos, 4 open to-dos and questions" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: /^Today, 4 things need you/ })).toBeInTheDocument();
   // The figure itself is drawn but not read a second time.
@@ -129,8 +129,8 @@ test("every entry with something waiting for the person shows its count, and say
 
 test("a count of one is singular in words, and a view with nothing waiting has no count", async () => {
   show({ waiting: { changed: { total: 1, sides: [] }, followups: { total: 1, sides: [] }, open: none(), handled: none() } });
-  expect(await screen.findByRole("link", { name: "What Helper did, 1 thing to look at" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Follow-ups, 1 follow-up to send" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Follow-ups, 1 follow-up to send" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "What Helper did" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "To-dos" })).toBeInTheDocument();
 });
 

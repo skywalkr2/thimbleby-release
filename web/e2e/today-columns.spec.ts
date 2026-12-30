@@ -122,3 +122,45 @@ for (const width of [1440, 1200]) {
     for (const [name, at] of Object.entries(tops)) expect(at, name).toHaveLength(1);
   });
 }
+
+// The four widths are a small laptop, a common one, a 16-inch one (three columns, the narrowest middle) and a monitor.
+test("long titles and senders in Came in take three lines at most at every laptop width, with no word broken (S-3119)", async ({ page, baseURL }) => {
+  const titles = [
+    "Your statement for the storage unit is ready, with a change to what it costs from February",
+    "Reminder: maintenance on the building's water supply this Thursday between nine and noon",
+    "The proof copies have arrived",
+    "Weekly digest: twelve new conversations in the groups that you follow",
+  ];
+  await serveEvening(page, baseURL, { titles, sender: "Northfield Self Storage Customer Service" });
+  await openScreen(page, "today");
+  for (const width of [1280, 1440, 1728, 1920]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expect(page.locator("[data-came-in]")).toHaveCount(titles.length);
+    const found = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll("[data-came-in]")].map((row) => {
+        const title = row.querySelector(".tb-title > span:last-child")!;
+        const text = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+        let broken = 0;
+        for (let node = text.nextNode(); node; node = text.nextNode()) {
+          for (const word of (node.textContent ?? "").matchAll(/\S+/g)) {
+            const range = document.createRange();
+            range.setStart(node, word.index);
+            range.setEnd(node, word.index + word[0].length);
+            if (new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size > 1) broken += 1;
+          }
+        }
+        const line = parseFloat(getComputedStyle(title).lineHeight);
+        return { broken, lines: Math.round(title.getBoundingClientRect().height / line), room: Math.round(row.querySelector(".tb-what")!.getBoundingClientRect().width) };
+      });
+      const card = document.querySelector('[data-col="arrived"]')!.getBoundingClientRect();
+      return { rows, card: Math.round(card.width), sideways: document.documentElement.scrollWidth - window.innerWidth };
+    });
+    const path = shot(`came-in-long-${width}`);
+    if (path) await page.screenshot({ path, fullPage: true });
+    expect.soft(found.sideways, `${width}px sideways`).toBeLessThanOrEqual(0);
+    for (const row of found.rows) {
+      expect.soft(row.broken, `${width}px, words broken: ${JSON.stringify(found)}`).toBe(0);
+      expect.soft(row.lines, `${width}px, lines of a title: ${JSON.stringify(found)}`).toBeLessThanOrEqual(3);
+    }
+  }
+});

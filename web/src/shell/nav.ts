@@ -118,7 +118,6 @@ export function useNav(): NavModel {
     justMe ? (personal ? [{ view: recordView("project", personal), label: t("nav.personal"), icon: "grid" }] : []) : [{ view: "records/projects", label: t("nav.projects"), icon: "grid" }];
   // Stages is listed only while some kind of record has stages; the page still answers when opened by its address.
   const hasStages = useStableHasStages();
-  const did = (waiting?.changed.total ?? 0) + (waiting?.handled.total ?? 0);
   const wait: NavEntry[] = !hasStages
     ? []
     : [
@@ -130,8 +129,9 @@ export function useNav(): NavModel {
     justMe,
     workTitle: t(justMe ? "nav.work.just_me" : "nav.work"),
     work: [
+      // A number in the menu is something that waits for the person, never what was done for them: those lists have none.
       // One entry for what the assistant did; its three tabs (Since yesterday, Changes, Set aside) are inside it.
-      { view: "work/changed", label: t("nav.did"), icon: "inbox", count: some(did), countWords: did ? tn("nav.count.did", did) : undefined },
+      { view: "work/changed", label: t("nav.did"), icon: "inbox" },
       { view: "work/followups", label: t("nav.followups"), icon: "send", count: some(waiting?.followups.total), countWords: waiting?.followups.total ? tn("nav.count.followups", waiting.followups.total) : undefined },
       { view: "work/open", label: t("nav.open"), icon: "check", count: some(waiting?.open.total), countWords: waiting?.open.total ? tn("nav.count.open", waiting.open.total) : undefined },
       ...wait,
@@ -140,7 +140,7 @@ export function useNav(): NavModel {
     projects,
     records: [
       ...projects,
-      { view: "records/people", label: t("nav.people"), icon: "users", count: some(waiting?.people?.total), countWords: waiting?.people?.total ? tn("nav.count.people", waiting.people.total) : undefined },
+      { view: "records/people", label: t("nav.people"), icon: "users" },
       { view: "records/files", label: t("nav.files"), icon: "folder" },
       { view: "records/notes", label: t("nav.notes"), icon: "note", sub: true },
       { view: "records/knowledge", label: t("nav.knowledge"), icon: "book", sub: true },

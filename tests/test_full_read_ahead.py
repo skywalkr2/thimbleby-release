@@ -257,7 +257,29 @@ def test_a_reach_shows_one_cost_for_the_first_window_and_the_older_mail_together
     assert month.estimate_max_usd == pytest.approx(
         (older.estimate_max_usd or older.estimate_usd) + window.at_most, abs=1e-3
     )
-    assert covered.count == 0 and covered.estimate_usd is None  # no number, so no cost is shown for it
+    # A reach the first read covers brings nothing older, but it starts what the first read found: that much is said.
+    assert covered.count == 0 and covered.held == month.held == window.count
+    assert covered.estimate_usd == pytest.approx(window.likely, abs=1e-3)
+    assert covered.estimate_max_usd == pytest.approx(window.at_most, abs=1e-3)
+
+
+def test_not_now_leaves_the_same_choice_in_settings_and_the_first_week_is_read_when_it_is_picked_there(env):
+    ws, cfg, store = env
+    source = cfg.watch.sources[0]
+    refresh(ws, store, cfg, source.id, NOW)
+    held = source_intake.waiting(store.read(), source.id)
+    assert held and not source_intake.full_read_later(cfg, store, source)  # nothing answered yet: setup asks it
+
+    source_intake.answer_full_read(ws, store, cfg, source.id, 0, NOW)
+    assert not source_intake.full_read_open(ws, store, cfg, source)  # it isn't asked again
+    assert source_intake.full_read_later(cfg, store, source)  # but the choice still stands
+    assert len(source_intake.waiting(store.read(), source.id)) == len(held)
+
+    first = source_intake.full_read_options(ws, store, cfg, source.id, NOW)[0]
+    assert first.held == len(held) and first.estimate_usd
+    source_intake.answer_full_read(ws, store, cfg, source.id, first.days, NOW)
+    assert source_intake.waiting(store.read(), source.id) == []
+    assert not source_intake.full_read_later(cfg, store, source)
 
 
 def test_choosing_a_reach_is_the_go_for_the_first_window_and_for_what_the_older_read_brings(env):

@@ -272,6 +272,7 @@ def take_in(
     the requests made."""
     days = 0 if from_now else None
     waits = not from_now and older_mail_waits(cfg, store, source)
+    asked = waits and not account_started(cfg, store, source)
     # The window is kept before anything is handed in, so a stop between the two never leaves a window with no bound
     # kept (its later mail would then read as ordinary new mail); the estimate is added once the requests are priced.
     _authorize_first_window(store, source, [], now, days, held=waits)
@@ -285,11 +286,43 @@ def take_in(
         (lambda _data: False) if from_now else _onboarding_accept(store, source, now, back_to),
         go=not waits,
         scope=FIRST_WINDOW,
-        awaits_reach=waits,
+        awaits_reach=asked,
     )
     if made:
         _authorize_first_window(store, source, made, now, days, held=waits)
     return made
+
+
+def full_read_later(cfg: Any, store: Any, source: Any) -> bool:
+    """Whether the person answered "not now" to how far back to read, so the choice still stands for them to make: older
+    mail waits, and nothing asks about it again."""
+    run = intake_run(store.read(), source.id)
+    return run is not None and run.data.get("full_read") == 0 and reach_unanswered(cfg, store, source)
+
+
+def reach_unanswered(cfg: Any, store: Any, source: Any) -> bool:
+    """Whether the person has yet to say how far back to read for this source. Starting another source of its account
+    answers it, unless this one still holds mail for the answer."""
+    if not older_mail_waits(cfg, store, source):
+        return False
+    held = waiting(store.read(), source.id)
+    return not account_started(cfg, store, source) or any(r.data.get("awaits_reach") for r in held)
+
+
+def account_started(cfg: Any, store: Any, source: Any) -> bool:
+    """Whether the person started older mail of another source of the same account: they answered for the account, so
+    what this one still holds has its own go and never waits for an answer nobody asks for."""
+    view = store.read()
+    return bool(source.account) and any(
+        _started_by_person(view, other.id)
+        for other in cfg.watch.sources
+        if other.id != source.id and other.account == source.account
+    )
+
+
+def _started_by_person(view: Any, source_id: str) -> bool:
+    by = (authorization_of(view, source_id, FIRST_WINDOW) or {}).get("by")
+    return bool(by) and by != CONNECT
 
 
 def older_mail_waits(cfg: Any, store: Any, source: Any) -> bool:
@@ -301,7 +334,7 @@ def older_mail_waits(cfg: Any, store: Any, source: Any) -> bool:
     run = intake_run(store.read(), source.id)
     if run is None:
         return True
-    if run.data.get("from_now"):
+    if run.data.get("from_now") or _started_by_person(store.read(), source.id):
         return False
     return not run.data.get("full_read")
 
@@ -401,7 +434,8 @@ def take_late(ws: Any, store: Any, cfg: Any, source: Any, now: datetime, router:
         )
 
     waits = older_mail_waits(cfg, store, source)
-    return _take(ws, store, cfg, source, now, router, accept, go=not waits, scope=FIRST_WINDOW, awaits_reach=waits)
+    asked = waits and not account_started(cfg, store, source)
+    return _take(ws, store, cfg, source, now, router, accept, go=not waits, scope=FIRST_WINDOW, awaits_reach=asked)
 
 
 def _take(
@@ -615,8 +649,35 @@ def grant_go(
             if attempt == GO_TRIES - 1:
                 raise
     if scope is None and by and started:
-        _adopt_reach(ws, store, cfg, source_id, by, now or datetime.now(UTC))
+        now = now or datetime.now(UTC)
+        _adopt_reach(ws, store, cfg, source_id, by, now)
+        _stamp_first_window_go(store, source_id, by, now)
     return started
+
+
+def start_account(ws: Any, store: Any, cfg: Any, source_id: str, router: Any = None, by: str | None = None) -> int:
+    """The person's Start on Today's line for a source: everything held for its account starts, what waited for the
+    answer to how far back included, because the line counts and prices all of it. Returns how many started."""
+    return sum(grant_go(ws, store, cfg, each, router, by=by) for each in account_sources(cfg, source_id))
+
+
+def account_waiting_cost(ws: Any, store: Any, cfg: Any, source_id: str, router: Any = None) -> WaitingCost:
+    """What `start_account` would start for a source's account, as one count and one cost."""
+    costs = [waiting_cost(ws, store, cfg, each, router) for each in account_sources(cfg, source_id)]
+    likely = [c.likely for c in costs if c.likely is not None]
+    most = [c.at_most for c in costs if c.at_most is not None]
+    return WaitingCost(
+        sum(c.count for c in costs),
+        round(sum(likely), 4) if likely else None,
+        round(sum(most), 4) if most else None,
+        sum(c.unpriced for c in costs),
+    )
+
+
+def account_sources(cfg: Any, source_id: str) -> list[str]:
+    """The sources one Start covers: the source and every other source of its account, in the order they are kept."""
+    account = next((s.account for s in cfg.watch.sources if s.id == source_id), None)
+    return [s.id for s in cfg.watch.sources if s.account == account] if account else [source_id]
 
 
 def _adopt_reach(ws: Any, store: Any, cfg: Any, source_id: str, by: str, now: datetime) -> None:
@@ -1471,6 +1532,7 @@ class FullReadOption:
     unknown: bool = False  # how many there are isn't known, so the two below are what the choice agrees to
     most_items: int = 0  # the most messages it can take in, what the first window holds included
     most_usd: float | None = None  # and the most they could cost; None when no price is known
+    held: int = 0  # what the first read already found and holds for the go, which any reach starts
 
 
 def full_read_pending(store: Any, cfg: Any, source: Any) -> bool:
@@ -2017,8 +2079,9 @@ def _with_first_window(
     ws: Any, store: Any, cfg: Any, source_id: str, options: list[FullReadOption], router: Any = None
 ) -> list[FullReadOption]:
     """The choices with what the source's first window still holds for the go added to each reach's cost: choosing a
-    reach is also the go for that window, so the one figure shown is both amounts together. A reach with no number
-    (nothing more to read, or no count, whose ceiling holds the window already) is left as it is."""
+    reach is also the go for that window, so the one figure shown is both amounts together, with how many messages the
+    window holds. A reach the first read covers costs what the window does. One with no count, whose ceiling holds the
+    window already, is left as it is."""
     held = waiting_cost(ws, store, cfg, source_id, router)
     if not held.count:
         return options
@@ -2034,8 +2097,9 @@ def _with_first_window(
                 o.estimate_max_usd if o.estimate_max_usd is not None else o.estimate_usd, held.at_most
             ),
             unpriced=o.unpriced + held.unpriced,
+            held=held.count,
         )
-        if o.count > 0 and not o.unknown
+        if not o.unknown
         else o
         for o in options
     ]

@@ -113,7 +113,8 @@ material until you change that in Settings.
 where it stops for the day (it starts at $2.00). You can change both here or later in Settings.
 
 **Continue** saves the account, checks it for each kind of work, and stays on this screen for one last choice:
-**Turn Reginald on**, with about what a day of sorting your mail costs. Press **Turn on**. This is your go for the
+**Turn Reginald on**, with about what sorting a day of mail costs (reading what matters and working on it costs
+more, up to your limit for the day). Press **Turn on**. This is your go for the
 assistant's work: from here on it reads what you connect or hand in, and work estimated below your amount starts without
 asking. **Continue** goes on only once it is on.
 
@@ -140,10 +141,10 @@ The screen lists the services you can connect; **What it can access** says who m
 
 After you sign in, the screen lists the accounts (your inbox and your main calendar). If you named a job or a business, it
 asks **What is this account for?** for each; **I'll say later** leaves it open. Newsletters, sales and mailing lists are
-set aside by default; **Change how mail is sorted** turns that off. Connecting an account starts reading its first window:
-your last 7 days of mail by default, never more than 14 days or 500 messages, within the spending limits, even when the
-price of the work isn't known (the app says so; it never counts it as free). Older mail is its own choice, with its cost
-shown, and **From now on** reads nothing older. That read may start only once the app restarts; the screen says so, and that can
+set aside by default; **Change how mail is sorted** turns that off. New mail is read from then on. Mail
+from before you signed in, your last 7 days too, waits until you choose how far back to read: each choice shows how many
+messages it is and what they cost (when the price isn't known the app says so; it never counts it as free). After **Not
+now** the choice stays in Settings, under Connections, and **From now on** reads nothing older. That read may start only once the app restarts; the screen says so, and that can
 wait until setup is done. The app's daily and monthly limits are its own limits on what it starts, from its estimates;
 they are not limits on what a service bills. **Connect another account** adds a second one. You can choose other folders
 or calendars later in Settings, under Connections.

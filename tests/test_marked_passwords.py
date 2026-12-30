@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from datetime import date
 
@@ -472,7 +473,9 @@ def test_one_picked_in_a_to_do_stays_out_of_the_files_when_the_to_do_is_worded_a
 
     def files(folder) -> str:
         export_data(store, tmp_path / folder)
-        return "\n".join(p.read_text("utf-8") for p in sorted((tmp_path / folder).rglob("*")) if p.is_file())
+        text = "\n".join(p.read_text("utf-8") for p in sorted((tmp_path / folder).rglob("*")) if p.is_file())
+        # The app's own times end in six digits of a second, which now and then hold the four digits looked for.
+        return re.sub(r"(T\d\d:\d\d:\d\d)\.\d{6}(?=Z|[+-]\d\d:)", r"\1", text)
 
     def left(text) -> int:
         return text.count(value) - sum(text.count(o) for o in others if value in o)

@@ -33,6 +33,16 @@ def sending_accounts(store: Any, cfg: Any) -> list[str]:
     return list(found.values())
 
 
+def side_account(store: Any, cfg: Any, on: list[str | None]) -> str | None:
+    """The mailbox that serves the one side a message is about (`on` holds the side of each thing in it), when it
+    serves no other side; the first listed of several. None when the message is about more than one side or none, or no
+    mailbox is that side's own."""
+    if len(set(on)) != 1 or on[0] is None:
+        return None
+    named = {s.id: set(s.sides) for s in _mail_sources(store, cfg)}
+    return next((_address(s) for s in _mail_sources(store, cfg) if named[s.id] == {on[0]} and _address(s)), None)
+
+
 def _latest_by_sender(view: Any, by_source: dict[str, str | None]) -> dict[str, tuple[Any, int, str]]:
     """The latest mail read from each sender's address: when it was received, its place among the saved messages (the
     earlier one wins between two of the same moment) and the mailbox it was read in. One pass over the saved mail."""

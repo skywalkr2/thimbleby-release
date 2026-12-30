@@ -16,10 +16,10 @@
 :where([data-columns="2"], [data-columns="3"]) .rail[data-sticky] { position: sticky; top: calc(var(--header-h) + var(--gutter)); }
 /* Each column ends at its own last row: a card never stretches to the other column's height. */
 :where([data-columns="2"], [data-columns="3"]) .inspector { align-self: start; }
-/* The day's cards stand side by side under the queue, and one over the other where the middle is too narrow for two (beside an
-   open review). */
+/* The day's cards stand side by side under the queue where each has room for a message's title, and one over the other where the
+   middle is too narrow for two (the three columns of a laptop, or beside an open review). */
 :where([data-columns="2"], [data-columns="3"]) .daySlot { min-width: 0; margin-top: calc(var(--gutter) - var(--space-3)); }
-:where([data-columns="2"], [data-columns="3"]) .daySlot > .day { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15.5rem), 1fr)); }
+:where([data-columns="2"], [data-columns="3"]) .daySlot > .day { grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); }
 /* A right column that has answered and holds nothing gives its width to the middle, until a line opens in it. */
 .today:where([data-columns="2"], [data-columns="3"]):has(> .rail[data-settled]):not(:has(> .rail .railCards > :not(.railSlot), > .rail .railSlot > *)) { grid-template-columns: minmax(0, 1fr); }
 :where([data-columns="2"], [data-columns="3"]) .rail[data-settled]:not(:has(.railCards > :not(.railSlot), .railSlot > *)) { display: none; }

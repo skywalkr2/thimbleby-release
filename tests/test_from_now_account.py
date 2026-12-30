@@ -272,3 +272,49 @@ def test_a_first_read_that_is_throttled_and_retried_after_from_now_on_was_answer
         assert progress.reading == "from_now"
     finally:
         store.close()
+
+
+def _held_for_the_account(account):
+    """Both folders read once and "not now" said to how far back, for each; then the inbox looked further back."""
+    ws, cfg, store = account
+    inbox, other = cfg.watch.sources
+    for source in (inbox, other):
+        refresh(ws, store, cfg, source.id, NOW)
+        source_intake.answer_full_read(ws, store, cfg, source.id, 0, NOW, by="the-person")
+        assert source_intake.reach_unanswered(cfg, store, source)
+        assert _states(store, source.id) == {"needs_you"}
+    return ws, cfg, store, inbox, other
+
+
+def _lines(ws, cfg, store):
+    from engine.today_queue import queue
+
+    return [x for x in queue(ws, store, cfg, NOW) if x.kind == "intake_go"]
+
+
+def test_one_start_sets_off_everything_held_for_the_account_and_its_line_counts_and_prices_all_of_it(account):
+    ws, cfg, store, inbox, other = _held_for_the_account(account)
+    cfg.ai.budgets.confirm_above_usd = 0.0  # however little it costs, only the line's own Start sets it off
+    assert _lines(ws, cfg, store) == []  # not now: nothing is offered until something of the account is asked for
+    with store.transaction() as tx:  # the inbox was looked further back, so its line stands on Today
+        for r in _taken(store, inbox.id):
+            tx.update("request", r.id, {"awaits_reach": False}, source_intake._GO, read_version=r.version)
+    both = [source_intake.waiting_cost(ws, store, cfg, s.id) for s in (inbox, other)]
+    (line,) = _lines(ws, cfg, store)
+    assert line.sources == [inbox.id, other.id] and line.subject == ACCOUNT
+    assert line.count == sum(c.count for c in both) and all(c.count for c in both)
+    assert line.estimate_max_usd == pytest.approx(sum(c.at_most for c in both), abs=0.001)
+    assert source_intake.start_account(ws, store, cfg, inbox.id, by="the-person") == line.count
+    for source in (inbox, other):
+        assert _states(store, source.id) == {"queued"}
+        assert not source_intake.reach_unanswered(cfg, store, source)
+        assert not source_intake.full_read_later(cfg, store, source)
+    assert _lines(ws, cfg, store) == []
+
+
+def test_start_for_one_account_starts_nothing_of_another_account(account):
+    ws, cfg, store, inbox, other = _held_for_the_account(account)
+    other.account = "another@example.com"
+    source_intake.start_account(ws, store, cfg, inbox.id, by="the-person")
+    assert _states(store, inbox.id) == {"queued"} and _states(store, other.id) == {"needs_you"}
+    assert source_intake.reach_unanswered(cfg, store, other)

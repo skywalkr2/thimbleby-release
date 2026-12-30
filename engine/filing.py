@@ -220,6 +220,18 @@ def _beside(view: Any, cfg: Any, where: list[str], reason: dict[str, Any], other
     return side if side in others else None
 
 
+def _put_by_person(view: Any, record: Any, personal: str) -> bool:
+    """Whether the person put an item under Personal themselves, on whichever screen: they have decided, so it is no
+    guess. An Undo that brings it back there decides nothing; what put it there before does."""
+    if record.version == 1:
+        return False
+    name = KINDS[record.kind][1]
+    there = [personal] if name == "projects" else personal
+    steps = view.ledger(kind=record.kind, record_id=record.id, fields=(name,))
+    last = next((s for s in reversed(steps) if s["op"] != "undo" and s["after"] == there), None)
+    return last is not None and last["actor"] == PERSON
+
+
 def waiting(view: Any, cfg: Any) -> list[Waiting]:
     """Every open item the assistant put under Personal on a guess, and every one the rules filed beside the person's
     side on a guess, newest first. None without a personal project or another side."""
@@ -253,6 +265,7 @@ def waiting(view: Any, cfg: Any) -> list[Waiting]:
                 or (kind == "fact" and record.id in replaced)
                 or (kind == "note" and from_input(view, data))
                 or (since is not None and at and _at(at) < since)
+                or (where == [personal] and _put_by_person(view, record, personal))
             ):
                 continue
             could = _could_be(view, cfg, data, other_ids) if beside is None else [p for p in every if p != beside]

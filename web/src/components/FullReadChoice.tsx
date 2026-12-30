@@ -50,21 +50,25 @@ export function summed(views: S["FullReadView"][], counting = false): Reach[] {
       estimate_usd: priced.length > 0 ? priced.reduce((n, x) => n + (x.estimate_usd ?? 0), 0) : null,
       estimate_max_usd: priced.length > 0 ? priced.reduce((n, x) => n + (x.estimate_max_usd ?? x.estimate_usd ?? 0), 0) : null,
       // A source with a count but no price, or a priced one with some work unpriced, leaves part of the work with no known price.
-      unpriced: same.reduce((n, x) => n + x.unpriced, 0) + same.filter((x) => x.count > 0 && x.estimate_usd == null).length,
+      unpriced: same.reduce((n, x) => n + x.unpriced, 0) + same.filter((x) => taking(x) > 0 && x.estimate_usd == null).length,
+      held: same.reduce((n, x) => n + (x.held ?? 0), 0),
       capped: same.some((x) => x.capped),
       estimate: same.some((x) => x.estimate),
       unknown: same.some((x) => x.unknown),
-      most_items: same.reduce((n, x) => n + (x.unknown ? x.most_items : x.count), 0),
+      most_items: same.reduce((n, x) => n + (x.unknown ? x.most_items : taking(x)), 0),
       most_usd: same.some((x) => mostOf(x) === null) ? null : same.reduce((n, x) => n + (mostOf(x) ?? 0), 0),
       partial: counting || same.some((x) => x.unknown),
     };
   });
 }
 
+/** How many messages choosing a reach has read: the older ones, and those the first read found and holds for this word. */
+const taking = (o: Pick<Option, "count" | "held">): number => o.count + (o.held ?? 0);
+
 /** The most one source's part of a reach could cost: null when it has work with no known price. */
 function mostOf(o: Option): number | null {
   if (o.unknown) return o.most_usd ?? null;
-  if (o.count === 0) return 0;
+  if (taking(o) === 0) return 0;
   return o.unpriced > 0 ? null : (o.estimate_max_usd ?? o.estimate_usd ?? null);
 }
 
@@ -92,14 +96,14 @@ export function ceilingCost(o: Reach, t: T, money: (usd: number) => string, dayS
     : t("walkthrough.mail.full_read.cost.ceiling", { most });
 }
 
-export function FullReadChoice(props: { sources: Source[]; account: string }) {
+export function FullReadChoice(props: { sources: Source[]; account: string; later?: boolean }) {
   const { t, tn } = useWords();
   const act = useAct();
   const { push } = useToasts();
   const client = useQueryClient();
   const estimate = useEstimate();
   const money = useMoney();
-  const open = props.sources.filter((s) => s.full_read_open);
+  const open = props.sources.filter((s) => s.full_read_open || (props.later && s.full_read_later));
   const [picked, setPicked] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const saidId = useId();
@@ -163,13 +167,14 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
   const label = t("walkthrough.mail.full_read.label");
   // What a reach would take in and cost: the words of its line in the list, and of the line under the list once it is picked.
   const foundWords = (o: Reach): string => {
-    const cost = o.unknown ? ceilingCost(o, t, money, dayStop) : o.count === 0 ? "" : reachCost(o, estimate, t, money, dayStop);
-    if (o.count === 0) {
+    const cost = o.unknown ? ceilingCost(o, t, money, dayStop) : taking(o) === 0 ? "" : reachCost(o, estimate, t, money, dayStop);
+    const count = taking(o);
+    if (count === 0) {
       if (o.unknown) return tn("walkthrough.mail.full_read.found_ceiling", o.most_items, { cost });
       return t(o.partial ? "walkthrough.mail.full_read.counting" : "walkthrough.mail.full_read.covered");
     }
-    if (o.partial) return tn("walkthrough.mail.full_read.found_some", o.count, { cost });
-    return tn(o.capped ? "walkthrough.mail.full_read.found_capped" : o.estimate ? "walkthrough.mail.full_read.found_about" : "walkthrough.mail.full_read.found", o.count, { cost });
+    if (o.partial) return tn("walkthrough.mail.full_read.found_some", count, { cost });
+    return tn(o.capped ? "walkthrough.mail.full_read.found_capped" : o.estimate ? "walkthrough.mail.full_read.found_about" : "walkthrough.mail.full_read.found", count, { cost });
   };
   // The closed list has room for the start of its line only, so what the person is agreeing to is said whole under it.
   const chosen = options.find((o) => o.days === picked);
@@ -184,7 +189,7 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
         </span>
       ) : (
         <>
-          <Select className={styles.pick} aria-label={t("walkthrough.mail.full_read.name", { account: props.account })} value={picked === null ? "" : String(picked)} aria-describedby={chosen ? saidId : undefined} disabled={busy} onChange={(e) => setPicked(e.target.value === "" ? null : Number(e.target.value))}>
+          <Select className={styles.pick} aria-label={t("walkthrough.mail.full_read.name", { account: props.account })} value={picked === null ? "" : String(picked)} aria-describedby={chosen || picked === NOT_NOW ? saidId : undefined} disabled={busy} onChange={(e) => setPicked(e.target.value === "" ? null : Number(e.target.value))}>
             <option value="">{t("walkthrough.mail.full_read.choose")}</option>
             {options.map((o) => (
               <option key={o.days} value={String(o.days)}>
@@ -200,6 +205,11 @@ export function FullReadChoice(props: { sources: Source[]; account: string }) {
           {chosen && (
             <p id={saidId} className={styles.chosen} data-full-read-chosen="">
               {foundWords(chosen)}
+            </p>
+          )}
+          {picked === NOT_NOW && (
+            <p id={saidId} className={styles.chosen} data-full-read-chosen="">
+              {t("walkthrough.mail.full_read.not_now_note")}
             </p>
           )}
           {counting && (

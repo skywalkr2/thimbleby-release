@@ -233,12 +233,11 @@ test("a follow-up with no dated to-do reads as waiting: the count and the longes
   expect(await screen.findByRole("group", { name: "Follow up with Robin Sample" })).toHaveTextContent("Waiting 6 days · 2 items awaiting a reply");
 });
 
-test("a follow-up that went out today says so, never a wait of zero days", async () => {
+test("a follow-up nobody has waited a day for says nothing was heard yet, never that it was sent or waited zero days", async () => {
   show([line("nudge", { key: "nudge:PER-2", person: "PER-2", person_name: "Robin Sample", count: 2, waiting_days: 0, questions: ["Q-1", "Q-2"] })]);
   const found = await screen.findByRole("group", { name: "Follow up with Robin Sample" });
-  expect(found).toHaveTextContent("Sent today");
-  expect(found).toHaveTextContent("Sent today · 2 items awaiting a reply");
-  expect(found.textContent?.match(/sent today/gi)).toHaveLength(1);
+  expect(found).not.toHaveTextContent("Sent today");
+  expect(found).toHaveTextContent("Nothing heard yet · 2 items awaiting a reply");
   expect(found).not.toHaveTextContent(/0 days/);
 });
 

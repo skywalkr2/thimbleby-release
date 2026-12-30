@@ -173,11 +173,12 @@ def test_a_source_added_after_the_reach_was_answered_takes_the_answer_but_holds_
         assert run.data["full_read"] == reach  # it takes the answer
         assert not run.data["older_read"].get("go")  # not the go
         assert source_intake.authorization_of(store.read(), second.id, "reach") is None
-        # The choice was never shown for it, so its first window waits too (connecting is the go for new mail only); the
-        # reach beyond it is held with it, as one line with its own cost.
+        # The choice was never shown for it, so its first window waits too (connecting is the go for new mail only). The
+        # account is answered, so nothing asks again: its own line offers it at once, and the reach beyond joins it.
         window = source_intake.waiting(store.read(), second.id)
         assert window and {r.data["scope"] for r in window} == {"first_window"}
-        assert all(r.data["awaits_reach"] for r in window)
+        assert not any(r.data.get("awaits_reach") for r in window)
+        assert any(x.source == second.id for x in _intake_lines(ws, cfg, store))
         done = source_intake.continue_older_read(ws, store, cfg, second.id, NOW, force=True, pages=1)
         held = source_intake.waiting(store.read(), second.id)
         assert done is not None and {r.data["scope"] for r in held} == {"first_window", "reach"}
@@ -439,12 +440,12 @@ def test_a_source_that_waited_for_less_than_its_allowance_has_no_line(tmp_path, 
 # ---- G1: the guide and getting-started say what connecting does ------------------------------------------------------
 
 
-def test_the_guide_and_getting_started_say_connecting_reads_the_first_window_and_promise_nothing_about_the_bill():
+def test_the_guide_and_getting_started_say_older_mail_waits_for_the_choice_and_promise_nothing_about_the_bill():
     import pathlib
 
     root = pathlib.Path(source_intake.__file__).parent.parent
     for path in (root / "engine" / "guide" / "guide.md", root / "docs" / "getting-started.md"):
         text = " ".join(path.read_text(encoding="utf-8").split())
         assert "nothing is read until you press Start" not in text, path
-        assert "first window" in text and "From now on" in text and "isn't known" in text, path
+        assert "waits until you choose how far back" in text and "From now on" in text and "isn't known" in text, path
         assert "not limits on what a service bills" in text, path

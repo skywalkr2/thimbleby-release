@@ -21,6 +21,7 @@ import {
   QUESTION_STATES,
   actionsShown,
   forYou,
+  dueToday,
   groupActions,
   questionsShown,
   takeFilters,
@@ -166,12 +167,14 @@ export function OpenItems() {
   // "11 open · 6 overdue · 2 due today": the open count, then what is overdue and what is due today; a part that is 0 is left out, and
   // the parts do not add up to the open count (the menu's badge and the tab count every open to-do). On the questions tab, the
   // questions that wait on the person.
-  const groupCount = (g: string) => groupActions(shownActions, today).find((x) => x.group === g)?.rows.length ?? 0;
+  const inGroup = (g: string) => groupActions(shownActions, today).find((x) => x.group === g)?.rows ?? [];
+  // A day still to be checked that has passed stands under Today, and isn't due today.
+  const [late, dueNow] = [inGroup("overdue").length, dueToday(inGroup("today"), today)];
   const parts =
     tab === "actions"
       ? [
-          groupCount("overdue") > 0 && t("open.subtitle.overdue", { n: groupCount("overdue") }),
-          groupCount("today") > 0 && t("open.subtitle.today", { n: groupCount("today") }),
+          late > 0 && t("open.subtitle.overdue", { n: late }),
+          dueNow > 0 && t("open.subtitle.today", { n: dueNow }),
         ].filter((x): x is string => !!x)
       : [];
   const askedText = tab === "questions" && mine.asked > 0 && mine.asked < total ? ` · ${tn("open.subtitle.asked", mine.asked)}` : "";
@@ -461,7 +464,7 @@ function ActionRowBody(props: ActionRowProps) {
         props.kept?.done(a);
         return result;
       },
-      (result) => ({ message: noted(t("toast.action_done_named", { text: plainTitle(a.text) }), result.request, result.questions_closed), undo: () => undone(api.actionStatus(a.id, "open")), undoInRow: props.kept !== null }),
+      (result) => ({ key: tickedToast(a.id), message: noted(t("toast.action_done_named", { text: plainTitle(a.text) }), result.request, result.questions_closed), undo: () => undone(api.actionStatus(a.id, "open")), undoInRow: props.kept !== null }),
       undefined,
       { fail: { id: a.id, what: plainTitle(a.text) } },
     );
@@ -698,6 +701,9 @@ function GuessLine(props: { action: OpenAction }) {
 }
 
 /** A to-do just ticked: it stays where it was, struck through, with when it was done and Undo, until the person moves on. */
+/** The name of the message about one to-do's tick, so what comes after it takes its place. */
+const tickedToast = (id: string) => `ticked:${id}`;
+
 function DoneRow(props: { action: OpenAction; onUndone: (id: string) => void }) {
   const { t } = useWords();
   const act = useAct();
@@ -709,7 +715,8 @@ function DoneRow(props: { action: OpenAction; onUndone: (id: string) => void }) 
         props.onUndone(a.id);
         return result;
       },
-      undefined,
+      // In the place of the message that it was marked done, which no longer holds.
+      () => ({ message: t("toast.undone"), key: tickedToast(a.id) }),
     );
   return (
     <Row

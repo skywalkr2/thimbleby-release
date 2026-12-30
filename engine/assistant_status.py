@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from engine.ai.account_state import NOT_THE_WORK as _NOT_THE_WORK
+from engine.ai.key_check import CHECKED
 from engine.ai.pricing import is_flat
 from engine.ai.task import NO_WORK_KINDS
 from engine.config import Config
@@ -154,8 +155,8 @@ def assistant_state(
         "run", "started_at", (day_start.astimezone(UTC) - timedelta(days=1)).date().isoformat()
     ):
         run = stored.data
-        if not _reached(run) or _at(run["started_at"]) < day_start:
-            continue
+        if not _reached(run) or _at(run["started_at"]) < day_start or run["provider"] == CHECKED:
+            continue  # a check of a key isn't a task, and the name it runs under is no account's
         count = today.setdefault(run["provider"], [0, 0])
         count[0] += 1
         count[1] += run["outcome"] != "ok"

@@ -6609,7 +6609,8 @@ class QueueLineView(BaseModel):
     )
     sources: list[str] = Field(
         default_factory=list,
-        description="For a sent_folder line that covers several mailboxes: the watched sources' ids, one for each.",
+        description="For a sent_folder line that covers several mailboxes: the watched sources' ids, one for each. For "
+        "an intake_go line: every source of the account its Start sets off.",
     )
     model: str | None = Field(
         None, description="For an account_check line: the short name of the account's model in that chain."
@@ -6934,6 +6935,11 @@ class FullReadOptionView(BaseModel):
     days: int = Field(description="How many days back from today.")
     count: int = Field(
         description="Items it takes in beyond what the first read took; 0 when the first read covers it."
+    )
+    held: int = Field(
+        0,
+        description="Items the first read already found and holds for the person's go, which choosing any reach "
+        "starts. The cost holds theirs too.",
     )
     estimate_usd: float | None = Field(
         None,
@@ -9508,6 +9514,11 @@ class WatchSourceView(BaseModel):
         description="True while the source's first sign-in still has its question open: how far back to read its "
         'mail in full. It stays true until the person answers, "not now" included. The question is open from the '
         "moment the source exists, before its first read.",
+    )
+    full_read_later: bool | None = Field(
+        None,
+        description='True when the person answered "not now" and older mail still waits: the same choice stands in the '
+        "source's settings, and nothing asks about it.",
     )
     full_read_choices: list[int] = Field(
         default_factory=list,

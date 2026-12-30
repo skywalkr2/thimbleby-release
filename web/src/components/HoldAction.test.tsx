@@ -118,6 +118,11 @@ test("a source's own go hold offers nothing when the only go waiting is the work
   expect(screen.getAllByRole("button", { name: /Give the/ })).toHaveLength(1);
 });
 
+test("a source's go is offered on the line of its account, which Start sets off as a whole", async () => {
+  show(<HoldAction why="go" source={SOURCE} />, [goLine({ key: "intake_go:sent", source: "sent", sources: ["sent", SOURCE.id], subject: "person@example.com" })]);
+  expect(await screen.findByRole("button", { name: /Give the go/ })).toBeInTheDocument();
+});
+
 test("a hold on the workspace's first go is named as the first go, shows everything it starts, and starts the first go only on Start", async () => {
   const user = userEvent.setup();
   const calls = show(<HoldAction why="go" source={{ ...SOURCE, item: "first_go" }} />, [goLine(), queueLine("first_go", { count: 5, estimate_usd: 0.1 })], { "POST runs/first-go": () => ({ started: 5 }) });

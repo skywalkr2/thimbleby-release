@@ -496,6 +496,9 @@ function focusMessage(tries = 12): void {
   else if (tries > 0) window.requestAnimationFrame(() => focusMessage(tries - 1));
 }
 
+/** The height of a message's box, in lines: all of a usual message is read at once, and a long one scrolls. */
+const messageRows = (text: string): number => Math.min(16, Math.max(6, text.split("\n").length + 1));
+
 /** Who a person's message goes to, as the exact-send review lists it. */
 function recipientsOf(s: S["FollowupSection"], t: T): ReviewRecipient[] {
   return [
@@ -1126,7 +1129,7 @@ export function PersonSection(props: { section: S["FollowupSection"]; open?: boo
                 <label className="hint" htmlFor={`msg-${key}`}>
                   {t("followups.message_label", { name: s.name })}
                 </label>
-                <textarea id={`msg-${key}`} className="msg" ref={area} rows={Math.min(16, Math.max(6, message.split("\n").length + 1))} value={message} onChange={(e) => words.write(e.target.value)} />
+                <textarea id={`msg-${key}`} className="msg" ref={area} rows={messageRows(message)} value={message} onChange={(e) => words.write(e.target.value)} />
                 <NotInMessage items={missing} onCover={cover} />
                 <Actions align="end">
                   <span className="hint">{t("followups.clean_copy")}</span>
@@ -1566,6 +1569,7 @@ function NudgeCard(props: { section: S["FollowupSection"]; nudge: S["NudgeView"]
           id={`nudge-msg-${key}`}
           className="msg"
           ref={area}
+          rows={messageRows(text)}
           autoFocus={focusBox}
           value={text}
           onChange={(e) => words.write(e.target.value)}

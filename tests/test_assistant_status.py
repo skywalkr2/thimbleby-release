@@ -7,6 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from engine.ai.account_state import CHECK_TASK
+from engine.ai.key_check import CHECKED
 from engine.ai.pauses import Pauses, pauses_path
 from engine.storage import WriteContext
 from engine.workspace import init_workspace
@@ -245,3 +247,12 @@ def test_the_limits_start_over_at_a_time_on_the_persons_own_clock(served):
     # The day is the person's own, so it starts over at midnight in Tokyo, not when a day ends elsewhere.
     assert spend["day_resets_at"].endswith("T00:00:00+09:00")
     assert spend["month_resets_at"].endswith("-01T00:00:00+09:00")
+
+
+def test_the_checks_of_a_key_are_no_account_and_no_task_of_the_day(served):
+    """A new key is tried under a name of the check's own, which is never shown as an account that did work."""
+    client, store, main = served
+    now = datetime.now(UTC)
+    add_run(store, CHECKED, now, task=CHECK_TASK)
+    add_run(store, main, now)
+    assert [(r["account"], r["count"]) for r in assistant(client)["runs_today"]] == [(main, 1)]

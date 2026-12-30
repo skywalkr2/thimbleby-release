@@ -189,6 +189,46 @@ test.describe("the timeline", () => {
     }
   });
 
+  test("a person whose only busy side has a dozen things in ten weeks sees them on the weeks, each title readable (S-3128)", async ({ page }, info) => {
+    await seed(page);
+    await page.route("**/api/schedule/timeline*", async (route) => {
+      const body = await (await route.fetch()).json();
+      const at = (n: number) => new Date(Date.parse(`${body.today}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+      const things = [
+        [0, "Parcel: three signed novels by one author"],
+        [0, "Parcel: a leather edition of the war novel, signed"],
+        [1, "The seller has three working days to answer your request, and the shop steps in if it isn't resolved"],
+        [2, "Pay the cabin maintenance"],
+        [4, "About 1,700 reward points are estimated to expire"],
+        [5, "Leave for the coast"],
+        [6, "The case for three signed novels is on hold, and the shop will send an update"],
+        [9, "Parcel: winter coat"],
+        [12, "The live channel subscription ends"],
+        [13, "The second of four payments is due, taken by itself"],
+        [29, "The third of four payments is due"],
+        [45, "The last of four payments is due"],
+      ].map(([n, title], i) => ({ kind: "target", id: `made-${i}`, title, start: at(n as number), end: at(n as number), state: "open", owners: [], detail: null, entry: null }));
+      await route.fulfill({ json: { ...body, first: at(-1), last: at(68), days: 70, lanes: [{ ...body.lanes[0], items: things }, ...body.lanes.slice(1).map((l: object) => ({ ...l, items: [] }))] } });
+    });
+    for (const width of [1728, 1440, 1280]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await open(page);
+      const lanes = page.locator("main [data-timeline] [data-axis]");
+      await expect(lanes, `the weeks at ${width}`).toBeVisible();
+      await expect(page.locator("main [data-lane-by-week]")).toHaveCount(0);
+      const titles = page.locator("main [data-timeline] [data-lane] [class*='pointTitle']");
+      await expect(titles).toHaveCount(12);
+      const boxes = await titles.evaluateAll((all) => all.map((el) => el.getBoundingClientRect()).map((b) => ({ x: b.x, right: b.right, y: b.y, bottom: b.bottom })));
+      for (const [i, b] of boxes.entries()) {
+        expect(b.right - b.x, `title ${i} at ${width}`).toBeGreaterThan(60);
+        expect(b.right, `title ${i} at ${width}`).toBeLessThanOrEqual(width);
+        for (const other of boxes.slice(i + 1)) expect(b.right <= other.x || other.right <= b.x || b.bottom <= other.y || other.bottom <= b.y, `two titles meet at ${width}`).toBe(true);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: info.outputPath(`one-side-${width}.png`) });
+    }
+  });
+
   test("every lane's name is shown whole beside its lane, and the key says what is drawn in plain words", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await seed(page);

@@ -131,7 +131,8 @@ def test_the_choice_offers_three_estimates_and_chooses_none(env):
     assert source_intake.full_read_pending(store, cfg, source)
     options = source_intake.full_read_options(ws, store, cfg, "m", NOW)
     assert [o.days for o in options] == [7, 14]
-    assert options[0].count == 0 and options[0].estimate_usd is None  # the first read already covers the week
+    # The first read already found the week: nothing older, but what it holds and its cost are said.
+    assert options[0].count == 0 and options[0].held == 6 and options[0].estimate_usd > 0
     assert options[1].count == 3 and options[1].estimate_usd > 0  # the three older messages, one deleted
     run = source_intake.intake_run(store.read(), "m")
     assert run.data.get("full_read") is None and source_intake.full_read_pending(store, cfg, source)

@@ -1843,8 +1843,8 @@ function QueueRow(props: {
               : tn("queue.nudge.meta", line.count, { days });
         const replied = (line.replies ?? 0) > 0 ? repliedWords(line.replies ?? 0, line.person_name ?? "", t) : "";
         return {
-          // Nothing has waited a day yet: it went out today.
-          pill: days === 0 ? t("queue.pill.sent_today") : tn("queue.pill.waiting_days", days),
+          // Nothing has waited a day yet. It may be something they promised, so it never says that anything was sent.
+          pill: days === 0 ? t("queue.pill.no_word") : tn("queue.pill.waiting_days", days),
           tone: "warn",
           meta: meta([words, replied].filter(Boolean).join(" · ")),
           primary: { label: t("queue.act.follow_up") },

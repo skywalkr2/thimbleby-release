@@ -14,7 +14,7 @@ const messages = ["Spine options for the hardcover", "Your order is on its way",
 
 /** Serves the quiet evening. `held` answers a read later, by the last part of its address, for a check of the page as it loads.
  * `right` false leaves nothing for the right column but what setup has. */
-export async function serveEvening(page: Page, base: string | undefined, over: { held?: Record<string, number>; right?: boolean } = {}) {
+export async function serveEvening(page: Page, base: string | undefined, over: { held?: Record<string, number>; right?: boolean; titles?: string[]; sender?: string } = {}) {
   const today = await serverDay(base);
   const answer = (path: string, json: unknown) =>
     page.route(new RegExp(`/api/${path}(\\?.*)?$`), async (route: Route) => {
@@ -30,7 +30,7 @@ export async function serveEvening(page: Page, base: string | undefined, over: {
     : { form: null, day: today, forms: [], quiet: true, afternoon_from_hour: 0, on_today: 0, sections: [], goals: null, message: null });
   await answer("week-ahead", { first: today, last: today, state: "empty", sentence: null, rows: [], read_again: true, days_off: right ? [{ day: today, reason: "Founders' Day" }] : [], working_days: 4 });
   await answer("today/agenda", [{ snapshot: "EVT-1", source: "", title: "Bookshop delivery: three signed novels", start: today, end: null, all_day: true, where: null, link: null, cancelled: false, days: [today], own: true, open_items: 0, agenda: [], views: [], also_in: [] }]);
-  await answer("today/arrived", { items: messages.map((title, n) => ({ snapshot: `SNAP-${n}`, source: "mail-1", title, sender: "Robin Sample", received: `${today}T0${n + 1}:15:00`, unread: n < 2, version: 1 })), total: 4, mailboxes: [{ source: "mail-1", count: 4 }], left_out: 0, set_aside: 0 });
+  await answer("today/arrived", { items: (over.titles ?? messages).map((title, n) => ({ snapshot: `SNAP-${n}`, source: "mail-1", title, sender: over.sender ?? "Robin Sample", received: `${today}T0${n + 1}:15:00`, unread: n < 2, version: 1 })), total: 4, mailboxes: [{ source: "mail-1", count: 4 }], left_out: 0, set_aside: 0 });
 }
 
 export interface Box { left: number; right: number; top: number; bottom: number }
@@ -56,7 +56,11 @@ export const places = (page: Page): Promise<Places> =>
     };
   });
 
-/** What is wrong with the columns at the window's width: beside each other from the width that holds both, one under the other below it. */
+/** The least room the schedule and Came in each need to stand beside each other (`.daySlot > .day` in Today.module.css, 21rem). */
+export const CARD_MIN = 336;
+
+/** What is wrong with the columns at the window's width: the schedule and Came in beside each other where the list's own width holds
+ * both, one under the other where it doesn't, and the right column from the width that holds one. */
 export function wrongColumns(p: Places): string[] {
   const wrong: string[] = [];
   const say = (bad: boolean, what: string) => void (bad && wrong.push(`${p.width}px: ${what}`));
@@ -66,7 +70,11 @@ export function wrongColumns(p: Places): string[] {
   say(p.week.top < p.brief.bottom, "This week is under the wrap-up");
   say(p.setup.top < p.week.bottom, "setup is under This week");
   if (p.width >= PANE_FROM) {
-    say(p.schedule.top !== p.cameIn.top || p.cameIn.left < p.schedule.right, "the schedule and Came in stand side by side");
+    if (p.list.right - p.list.left >= 2 * CARD_MIN + 32) {
+      say(p.schedule.top !== p.cameIn.top || p.cameIn.left < p.schedule.right, "the schedule and Came in stand side by side");
+    } else if (p.list.right - p.list.left < 2 * CARD_MIN) {
+      say(p.cameIn.top < p.schedule.bottom, "Came in is under the schedule, where the two have no room beside each other");
+    }
     say(p.schedule.left !== p.list.left || p.cameIn.right !== p.list.right, "the two are as wide as the list together");
     say(p.brief.left < p.list.right || p.brief.top !== p.list.top, "the wrap-up is first in the right column");
   } else {

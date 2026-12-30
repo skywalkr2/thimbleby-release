@@ -398,7 +398,8 @@ class Line:
     #: For a credential line of a sign-in: the address of the account to sign in again, when the add-on names one.
     credential_account: str | None = None
     places: list[str] = field(default_factory=list)
-    #: For a sent_folder line that covers several mailboxes, their sources' ids (their names are in `names`).
+    #: For a sent_folder line that covers several mailboxes, their sources' ids (their names are in `names`); for an
+    #: intake_go line, every source of the account its Start sets off.
     sources: list[str] = field(default_factory=list)
     names: list[str] = field(default_factory=list)
     #: For an addon_update line: the version offered.
@@ -1742,11 +1743,20 @@ def _lines_of_everything(
             )
         )
 
+    told: set[str] = set()
     for source_id, held_for_go in sorted(intake_go.items()):
-        # One line for each newly added source, with the total of everything its go starts.
-        cost = source_intake.waiting_cost(ws, store, cfg, source_id)
+        # One line for each account with something held, with the total of everything its go starts: all its sources.
+        if source_id in told:
+            continue
+        held_in = [s for s in source_intake.account_sources(cfg, source_id) if source_intake.waiting(reader, s)]
+        told.update(held_in)
+        cost = source_intake.account_waiting_cost(ws, store, cfg, source_id)
         count = cost.count
-        label = next((s.label or s.id for s in cfg.watch.sources if s.id == source_id), source_id)
+        source = next((s for s in cfg.watch.sources if s.id == source_id), None)
+        label = (source.label or source.id) if source is not None else source_id
+        if len(held_in) > 1 and source is not None and source.account:
+            label = source.account
+        days = [d for d in (source_intake.days_taken(reader, s) for s in held_in or [source_id]) if d is not None]
         lines.append(
             Line(
                 key=f"intake_go:{source_id}",
@@ -1755,7 +1765,8 @@ def _lines_of_everything(
                 count=count or len(held_for_go),
                 source=source_id,
                 subject=label,
-                days=source_intake.days_taken(reader, source_id),
+                sources=held_in or [source_id],
+                days=max(days) if days else None,
                 estimate_usd=cost.likely,
                 estimate_max_usd=cost.at_most,
                 unpriced=cost.unpriced,

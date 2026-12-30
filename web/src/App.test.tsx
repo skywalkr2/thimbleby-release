@@ -502,6 +502,9 @@ test("Back after taking a side offer puts the cursor on the same control of its 
 
 // Following the Handled badge opens the list that holds the rows it counts; with no number it opens what the assistant did.
 describe("the Handled count and where it leads", () => {
+  /** The answer that says how many rows are new is in; the menu shows no number for them, since nothing waits for the person. */
+  const countsKnown = (client: ReturnType<typeof renderApp>["client"], total: number) =>
+    waitFor(() => expect(client.getQueriesData<S["WaitingCounts"]>({ queryKey: ["waiting"] }).some(([, data]) => data?.handled.total === total)).toBe(true));
   const handledRow = (id: string): S["HandledRow"] =>
     ({ id, version: 1, tab: "read", kind: "other", title: `Statement ${id}`, sender: null, source: "Inbox", received: "2026-10-11T08:30:00+00:00", reason: null, link: null, preview: [], saved: null, address: "", domain: null, section: "notices", request: null, item: "mail", rule: null, change: null, older_version: false, sender_group: "", sender_name: "" }) as S["HandledRow"];
   const list = (tab: "set_aside" | "read", ids: string[]): S["HandledView"] => ({
@@ -519,7 +522,7 @@ describe("the Handled count and where it leads", () => {
   const waitingWith = (handled: S["WaitingCount"]): S["WaitingCounts"] => ({ changed: { total: 0, sides: [] }, followups: { total: 0, sides: [] }, open: { total: 0, sides: [] }, handled });
   const work = { query: "", kept_days: 30, page_rows: 25, counts: { set_aside: 0, read: 2, work: 0 }, days: [], unread: [] };
 
-  test("a badge of two new read messages opens the Read list holding those two", async () => {
+  test("two new read messages open the Read list holding those two", async () => {
     window.location.hash = "#today";
     const calls = fakeApi({
       ...quiet,
@@ -529,8 +532,8 @@ describe("the Handled count and where it leads", () => {
       "GET handled/work": () => work,
       "GET silent-closes": () => ({ count: 0, closes: [], measure: { days: 14, since: "", until: "", total: 0, silent: 0, by_person: 0, approved: 0, rate: null, kinds: [] } }),
     });
-    renderApp(<App rc={rc()} />);
-    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /^What .+ did, 2 things/ });
+    const { client } = renderApp(<App rc={rc()} />);
+    await countsKnown(client, 2);
     window.location.hash = "#work/handled";
     expect(await screen.findByRole("heading", { level: 1, name: /^What .+ did$/ })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /^Read\b/ })).toHaveAttribute("aria-pressed", "true");
@@ -539,7 +542,7 @@ describe("the Handled count and where it leads", () => {
     expect(calls.some((c) => c.route.startsWith("GET handled/work") && !c.route.startsWith("GET handled/work/new"))).toBe(false);
   });
 
-  test("one new Set aside row and one new Read row: the badge says 2, the screen opens on Set aside and the Read tab says one is new", async () => {
+  test("one new Set aside row and one new Read row: the screen opens on Set aside and the Read tab says one is new", async () => {
     window.location.hash = "#today";
     let looked = false;
     fakeApi({
@@ -556,7 +559,7 @@ describe("the Handled count and where it leads", () => {
     });
     const { client } = renderApp(<App rc={rc()} />);
     const user = userEvent.setup();
-    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /^What .+ did, 2 things/ });
+    await countsKnown(client, 2);
     window.location.hash = "#work/handled";
     const aside = await screen.findByRole("button", { name: /^Set aside/ });
     expect(aside).toHaveAttribute("aria-pressed", "true");
@@ -568,7 +571,7 @@ describe("the Handled count and where it leads", () => {
     window.dispatchEvent(new Event("pagehide"));
     await waitFor(() => expect(looked).toBe(true));
     await act(() => client.invalidateQueries({ queryKey: ["waiting"] }));
-    await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Views" })).queryByRole("link", { name: /^What .+ did, 2 things/ })).toBeNull());
+    await countsKnown(client, 0);
     expect(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: /^What .+ did/ })).toBeInTheDocument();
     expect(within(screen.getByRole("group", { name: "Which list" })).queryByRole("button", { name: /^What .+ did.*new/ })).toBeNull();
     await user.click(read);
@@ -612,7 +615,7 @@ describe("the Handled count and where it leads", () => {
     });
     const { client } = renderApp(<App rc={rc()} />);
     const user = userEvent.setup();
-    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /^What .+ did, 2 things/ });
+    await countsKnown(client, 2);
     window.location.hash = "#work/handled";
     const read = await screen.findByRole("button", { name: /^Read\b/ });
     expect(read).toHaveAttribute("aria-pressed", "true");
@@ -655,12 +658,12 @@ describe("the Handled count and where it leads", () => {
       "GET handled?tab=set_aside&q=": () => list("set_aside", ["a", "b"]),
       "GET handled/work": () => work,
     });
-    renderApp(<App rc={rc()} />);
+    const { client } = renderApp(<App rc={rc()} />);
     const workTab = await within(await screen.findByRole("group", { name: "Which list" })).findByRole("button", { name: /^What .+ did/ });
     expect(workTab).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => expect(answer).not.toBeNull());
     await act(async () => answer!());
-    await within(screen.getByRole("navigation", { name: "Views" })).findByRole("link", { name: /^What .+ did, 2 things/ });
+    await countsKnown(client, 2);
     expect(within(screen.getByRole("group", { name: "Which list" })).getByRole("button", { name: /^What .+ did/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: /^Set aside/ })).toHaveAttribute("aria-pressed", "false");
   });

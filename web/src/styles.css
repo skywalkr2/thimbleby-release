@@ -36,8 +36,9 @@ h1 { font-size: var(--text-xl); line-height: var(--lh-xl); }
 h2 { font-size: var(--text-section); line-height: var(--lh-section); }
 h3, h4, h5 { font-size: var(--text-md); line-height: var(--lh-md); }
 h1:focus, h2:focus, h3:focus, main:focus { outline: none; }
-/* A heading takes focus only when a screen opens or changes, for screen readers; it is not something to press, so it shows no ring. */
-h1:focus-visible, h2:focus-visible, h3:focus-visible, h4:focus-visible, h5:focus-visible { box-shadow: none; outline: none; }
+/* A heading takes focus only when a screen opens or changes, for screen readers, and the page itself when the button that had the cursor
+   is gone; neither is something to press, so neither shows a ring. */
+h1:focus-visible, h2:focus-visible, h3:focus-visible, h4:focus-visible, h5:focus-visible, main:focus-visible { box-shadow: none; outline: none; }
 main p { max-width: var(--measure); }
 
 /* Page: the content area fills its width; only running prose is limited, by the measure */

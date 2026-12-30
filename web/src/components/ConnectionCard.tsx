@@ -278,7 +278,7 @@ export function ConnectionCardView(props: {
             </p>
           )}
           <OlderReadWaiting sources={card.sources} leaveRestart />
-          <FullReadChoice sources={card.sources} account={accountName} />
+          <FullReadChoice sources={card.sources} account={accountName} later />
           {card.address && signedIn && <AccountActing address={card.address} />}
         </div>
       )}

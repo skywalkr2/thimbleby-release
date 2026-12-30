@@ -272,3 +272,16 @@ test("someone the person never wrote to reads Not added, with why, and nothing a
   expect(row).toHaveTextContent(reason);
   expect(screen.queryByText("Not answered")).toBeNull();
 });
+
+test("the row of a mail never says somebody was added who wasn't, nor counts a step that was taken back", async () => {
+  besidePane({ room: true });
+  const fact = op({ index: 1, op: "fact", title: "The hall opens at nine" });
+  const person = op({ index: 0, op: "person.add", status: "undone", lapsed: "not_added", title: "Wren Harrow", reason: "You haven't written to them, so I didn't add them to People" });
+  const taken = op({ index: 2, op: "action.add", status: "undone", title: "Ring the hall" });
+  const rows = [change("REQ-1", "Hall notes", [person, fact, taken]), change("REQ-2", "Maps of the town", [person])];
+  fakeApi({ ...ROUTES, "GET changes": () => rows, "GET changes/REQ-1": () => rows[0], "GET changes/REQ-2": () => rows[1] });
+  renderApp(<WhatChanged />);
+  expect(await screen.findByText(/Recorded “The hall opens at nine”/)).toBeInTheDocument();
+  expect(screen.getByText(/Nothing recorded/)).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/Added 1 person|Added person|Added to-do/);
+});

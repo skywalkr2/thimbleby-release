@@ -9,7 +9,8 @@ waits is filed from it in the same step, and what they send next is filed with n
 or a business is asked about once by its address, and the answer is the rule that says where its mail goes. The item
 itself is asked about only when knowing the sender can't tell: they are on several sides, the people on the item are on
 different ones, nobody sent it, or the receiving mail service found the sender forged. An answer about a forged message
-files that message and teaches nothing.
+files that message and teaches nothing. What the person wrote themselves turns on whoever it is about in the same way:
+first who they are, then their side, which files all of it; a note that names nobody is one question for the whole note.
 
 The questions are worked out from the records each time they are read; none is stored. One question stands for one
 sender, however many items wait for it. Only a to-do or a question is worth asking about: facts and notes of the same
@@ -114,6 +115,15 @@ def _message(view: Any, data: dict[str, Any]) -> dict[str, Any]:
         return {}
     snap = next(iter(view.find("snapshot", {"source": watched["source"], "key": watched["key"]})), None)
     return (snap.data.get("message") if snap is not None else None) or {}
+
+
+def _is_entry(view: Any, source: Any) -> bool:
+    """Whether a saved input is an entry of a watched calendar: something nobody sent, unless it names who did."""
+    watched = (source.data.get("watched") if source is not None else None) or {}
+    if not watched.get("source") or not watched.get("key"):
+        return False
+    snap = next(iter(view.find("snapshot", {"source": watched["source"], "key": watched["key"]})), None)
+    return snap is not None and bool(snap.data.get("event"))
 
 
 def participants(view: Any, source_id: str | None) -> list[str]:
@@ -329,12 +339,13 @@ def asks(store: Any, cfg: Any, view: Any = None) -> list[Ask]:
         return []
     people = People(store, cfg)
     linked, asked_names = _asked_elsewhere(view)
+    unnamed = _waits_on_a_name(view)
     found: dict[str, Ask] = {}
     given: dict[str, dict[str, str]] = {}  # the names the messages give each sender nobody knows
     for item in items:
         data = view.get(item.kind, item.id).data
         source = _source_of(view, data)
-        if source is not None and source.id in linked:
+        if (source is not None and source.id in linked) or (item.kind == "action" and item.id in unnamed):
             continue
         sender = sender_of(view, people, source)
         ask = _ask_for(view, cfg, people, item, source, sender)
@@ -346,7 +357,7 @@ def asks(store: Any, cfg: Any, view: Any = None) -> list[Ask]:
             given.setdefault(ask.key, {}).setdefault(name_key(sender.name), sender.name)
         if source is not None and source.id not in ask.sources:
             ask.sources.append(source.id)
-        if ask.about == "side" and (before := _who_key(item, source, sender)) not in ask.replaces:
+        if ask.about == "side" and not sender.own and (before := _who_key(item, source, sender)) not in ask.replaces:
             ask.replaces.append(before)
     standing = [a for a in found.values() if any(i.kind in _ASKED for i in a.items)]
     for ask in standing:
@@ -365,8 +376,10 @@ def _ask_for(view: Any, cfg: Any, people: People, item: Unfiled, source: Any, se
     """The question an item waits on, with no items yet; None for one that is about to be filed (`settle`)."""
     place = f"item:{source.id}" if source is not None else f"item:{item.kind}:{item.id}"
     shown = {"name": sender.name or sender.address, "address": sender.address}
-    if sender.own or sender.forged:
-        return Ask(place, "item", forged=sender.forged, **shown)
+    if sender.own:
+        return _ask_of_own(view, cfg, people, item, place if source is not None else _note_of(view, item))
+    if sender.forged:
+        return Ask(place, "item", forged=True, **shown)
     if len(_sides_named(view, cfg, people, sender, item)) > 1:
         return Ask(place, "item", person=sender.person, **shown)
     if sender.person:
@@ -374,9 +387,63 @@ def _ask_for(view: Any, cfg: Any, people: People, item: Unfiled, source: Any, se
         if not held:
             return Ask(f"side:{sender.person}", "side", person=sender.person)
         return Ask(place, "item", person=sender.person) if len(held) > 1 else None
+    if _nobody_sent(view, sender, source):
+        # Who it is from can't be answered: where it goes can, unless its calendar says (`settle`).
+        return None if _calendar_side(view, cfg, people, item, source) else Ask(place, "item", **shown)
     if sender.address and _is_service(view, cfg, sender):
         return None if ruled_side(view, cfg, sender.address) else Ask(f"sender:{sender.address}", "sender", **shown)
     return Ask(_who_key(item, source, sender), "who", **shown)
+
+
+def _ask_of_own(view: Any, cfg: Any, people: People, item: Unfiled, place: str) -> Ask | None:
+    """The question for something the person wrote themselves. It turns on whoever it is about, as a message does on who
+    sent it: someone with no side yet is asked about, and their side files everything of theirs; one side between
+    them files it with no question (`settle`). Only what names nobody, or people of several sides, is asked about."""
+    others = _others_on(view, people, item)
+    named = {p: sides.sides_of_person(view, cfg, people, p) for p in others}
+    known = _sides_named(view, cfg, people, Sender(own=True), item)
+    if len(known) == 1:
+        return None
+    unplaced = sorted(p for p, held in named.items() if not held)
+    if not known and len(unplaced) == 1 and len(others) == 1:
+        return Ask(f"side:{unplaced[0]}", "side", person=unplaced[0])
+    return Ask(place, "item")
+
+
+def _others_on(view: Any, people: People, item: Unfiled) -> set[str]:
+    """The people on file an item names, the person themselves aside."""
+    return {p for p in _people_on(view.get(item.kind, item.id).data) if p in people.records} - {people.pm}
+
+
+def _note_of(view: Any, item: Unfiled) -> str:
+    """The key of the question about a typed note: one for everything the note made, however many items."""
+    steps = view.ledger(kind=item.kind, record_id=item.id)
+    made = steps[0]["changeset"] if steps else None
+    return f"item:{made}" if made else f"item:{item.kind}:{item.id}"
+
+
+def _waits_on_a_name(view: Any) -> set[str]:
+    """The to-dos made while a "who is this?" question is open about someone on them: who it is comes first, and may say
+    where they go."""
+    return {
+        action
+        for q in view.list("question")
+        if q.data.get("status") in ("open", "sent") and (q.data.get("resolves") or {}).get("kind") == "held-op"
+        for action in q.data["resolves"].get("actions") or []
+    }
+
+
+def _nobody_sent(view: Any, sender: Sender, source: Any) -> bool:
+    return not sender.address and not sender.name and _is_entry(view, source)
+
+
+def _calendar_side(view: Any, cfg: Any, people: People, item: Unfiled, source: Any) -> str | None:
+    """The one side the calendar an entry was read from is for; None when it is for several, when that isn't said yet
+    or when somebody the item names is on another side."""
+    served, _ = sides.source_sides(view, cfg, source.id)
+    if len(served) != 1 or _sides_named(view, cfg, people, Sender(), item) - set(served):
+        return None
+    return served[0]
 
 
 def _who_key(item: Unfiled, source: Any, sender: Sender) -> str:
@@ -635,7 +702,9 @@ def _kept_on_person(
 
 def settle(store: Any, cfg: Any) -> int:
     """File what waited for its sender once they are known to be on one side by another way (their page, the list of
-    people to add, a yes to "is this them?"), or once a rule says where their mail goes. Returns how many were filed."""
+    people to add, a yes to "is this them?"), or once a rule says where their mail goes; and what came from a calendar
+    entry nobody sent, once its calendar is for one side. What the person wrote themselves is filed once the people it
+    is about say one side. Returns how many were filed."""
     with store.read_scope():
         view = store.read()
         items = _open_items(view, cfg)
@@ -644,16 +713,28 @@ def settle(store: Any, cfg: Any) -> int:
         people = People(store, cfg)
         found: list[tuple[Unfiled, str, dict[str, Any]]] = []
         for item in items:
-            sender = sender_of(view, people, _source_of(view, view.get(item.kind, item.id).data))
-            if sender.own or sender.forged:
+            source = _source_of(view, view.get(item.kind, item.id).data)
+            sender = sender_of(view, people, source)
+            if sender.forged:
                 continue
-            if sender.person:
+            if sender.own:
+                named = _sides_named(view, cfg, people, sender, item)
+                if len(named) != 1:
+                    continue
+                (side,) = named
+                who = sorted(
+                    p for p in _others_on(view, people, item) if sides.sides_of_person(view, cfg, people, p) == [side]
+                )
+                reason = _reason("people", side, person=who[0])
+            elif sender.person:
                 held = sides.sides_of_person(view, cfg, people, sender.person)
                 if len(held) != 1 or _sides_named(view, cfg, people, sender, item) != set(held):
                     continue
                 reason = _reason("people", held[0], person=sender.person)
             elif side := ruled_side(view, cfg, sender.address):
                 reason = _reason("sender", side, word=sender.address)
+            elif _nobody_sent(view, sender, source) and (side := _calendar_side(view, cfg, people, item, source)):
+                reason = _reason("source", side, word=sides.source_sides(view, cfg, source.id)[1])
             else:
                 continue
             found.append((item, reason["project"], reason))

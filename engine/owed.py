@@ -190,9 +190,10 @@ class Owing:
     def _clock(self, record: Any, told: date | None) -> Owed:
         """How long something out with someone has waited, from the word to them, the word from them and its day. With
         a day, it is due a follow-up from `action_due_within_days` before it, once `question_after_days` passed since
-        the last word to them; with none, after `undated_after_days` with no word either way. Real news answers a dated
-        one until its day has passed, and one that is past it for as long as an undated one waits (a promise the person
-        never wrote about then has its own quiet line). The first reply that doesn't answer restarts the wait once;
+        the last word to them (or since it was promised, when nobody wrote about it); with none, after
+        `undated_after_days` with no word either way. Real news answers a dated one until its day has passed, and one
+        that is past it for as long as an undated one waits (a promise the person never wrote about then has its own
+        quiet line). The first reply that doesn't answer restarts the wait once;
         a second brings the item back with the replies counted."""
         rule, today = self.cfg.ui.followups, self.today
         news = [(date.fromisoformat(str(n["on"])), bool(n.get("non_answer"))) for n in record.data.get("news") or []]
@@ -217,6 +218,11 @@ class Owing:
         opens = due - timedelta(days=rule.action_due_within_days)
         sent_wait = told + timedelta(days=rule.question_after_days) if told else None
         when = max(opens, sent_wait) if sent_wait else opens
+        if told is None and not news and (made := self._made(record.id)) is not None:
+            # A promise nobody wrote about yet is left alone while it is new, but never past the day after it was due.
+            when = max(opens, min(made + timedelta(days=rule.question_after_days), due + timedelta(days=1)))
+            if today < when:
+                return stands(WAITING, "dated", last, when)
         if today < opens:
             return stands(WAITING, "dated", last, when)
         past = due < today

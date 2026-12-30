@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from engine import provenance
+from engine.id_words import ID
 from engine.language_words import language_words
 from engine.local_day import day_of, zone_of
 from engine.ops import ChangesetIn
@@ -102,6 +103,12 @@ KIND_WORDS = {
 
 #: The kinds of correction whose note is the app's own record of what the person did, not words they wrote.
 APP_NOTE_KINDS = ("pulled_back", "set_aside", "undone", "not_needed")
+#: The kinds of correction whose note is the app's record of each field's old and new value. What the person typed into
+#: a field may be in it, so its words can be quoted; its form ("project: was …, now …") and its ids never are.
+MOVED_NOTE_KINDS = ("edited", "reworded")
+_MOVED = re.compile(
+    r"\b[a-z_]+: (?:was|now) |\bwas (?:none\b|['\"\[{])|\bnow (?:none\b|['\"\[{])",
+)
 #: The kinds of correction whose note is what the person wrote.
 _THEIR_NOTE_KINDS = ("sent_back", "draft_edited", "answered_assistant", "missed", "dropped")
 
@@ -138,7 +145,10 @@ def evidence_is_app_words(reader: Any, request_data: Mapping[str, Any], op: Any)
     if not quote or signal is None:
         return None
     said = _plain(quote)
-    if any(said and said in _plain(words) for words in app_words(reader, signal.data)):
+    moved = signal.data.get("kind") in MOVED_NOTE_KINDS and said in _plain(signal.data.get("note"))
+    if (moved and (_MOVED.search(said) or any(kind_of_id(REGISTRY, i) for i in ID.findall(quote)))) or any(
+        said and said in _plain(words) for words in app_words(reader, signal.data)
+    ):
         return (
             "the quote is the app's own wording about the correction, not the person's words or the message's: "
             "quote the person's note or the message, or leave the evidence out"
@@ -1072,6 +1082,11 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
         # A declined change's note is the change's own description, not words the person wrote.
         source = "the change they declined" if data["kind"] == "held_declined" else "the note"
         correction.append(f'<untrusted source="{source}">\n{_marked(_cut(note, limit))}\n</untrusted>')
+        if data["kind"] in MOVED_NOTE_KINDS:
+            correction.append(
+                "That is the app's record of each field before and after. Quote only words the person typed into "
+                'a field, never its "was" and "now", or an id; when they typed none, leave the evidence out.'
+            )
     people = PacketPeople(store, cfg)
     named = [i for i in data.get("refs") or [] if kind_of_id(store.plugins.records, i) == "person"]
     if named:

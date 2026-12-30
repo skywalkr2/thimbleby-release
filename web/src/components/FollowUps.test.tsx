@@ -1177,6 +1177,8 @@ test("a person who hasn't answered gets a drafted nudge: the items, the box with
   const box = screen.getByRole("textbox", { name: /Message to Quinn Sample/ });
   expect(box).toHaveFocus();
   expect(box).toHaveValue(nudgeText);
+  // All of a usual message is in view: the box is as many lines high as its words, never two.
+  expect(Number(box.getAttribute("rows"))).toBeGreaterThan(nudgeText.split("\n").length);
   const card = box.closest("[data-nudge]") as HTMLElement;
   expect(within(card).getByText("Do we have written permission for the epigraph?", { selector: "li *, li" })).toBeInTheDocument();
   expect(within(card).getByText("1st follow-up")).toBeInTheDocument();

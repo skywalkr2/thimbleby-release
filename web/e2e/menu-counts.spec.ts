@@ -33,8 +33,10 @@ for (const text of ["11", "100", "999+"]) {
     await page.setViewportSize({ width: 1024, height: 768 });
     await openScreen(page, "schedule");
     await expect(menu(page).getByRole("link", { name: "Visits" })).toHaveCount(1);
-    const counted = menu(page).locator("a[data-view='work/changed'], a[data-view='work/followups'], a[data-view='work/open'], a[data-view='records/people']");
-    await expect(counted.locator("[data-nav-count]")).toHaveCount(4);
+    const counted = menu(page).locator("a[data-view='work/followups'], a[data-view='work/open']");
+    await expect(counted.locator("[data-nav-count]")).toHaveCount(2);
+    // What was done for the person and who was added wait for nothing: their entries have no number (S-3150).
+    await expect(menu(page).locator("a[data-view='work/changed'] [data-nav-count], a[data-view='records/people'] [data-nav-count]")).toHaveCount(0);
     for (const spacing of ["", "0.08em"]) {
       await menu(page).evaluate((nav, s) => nav.querySelectorAll<HTMLElement>("*").forEach((e) => (e.style.letterSpacing = s)), spacing);
       const found = await menu(page).evaluate((nav) => {

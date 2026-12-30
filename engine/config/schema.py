@@ -2556,6 +2556,8 @@ MESSAGE_BLANKS: dict[str, tuple[str, ...]] = {
     "nudge_promise_intro_one": ("date",),
     "nudge_promise_intro_undated": ("count",),
     "nudge_overdue": ("date",),
+    "nudge_due": ("date",),
+    "nudge_promise_ask_dated_one": ("date",),
     "nudge_second_intro": ("date",),
     "called_off_notice": ("item",),
     "source_by_person": ("who", "date"),
@@ -2643,6 +2645,15 @@ class MessageSettings(ConfigModel):
         "When do you expect it to be ready?",
         description="The same line when the follow-up message lists one promise.",
     )
+    nudge_promise_ask_dated: str = Field(
+        "Are these still on track?",
+        description="The line under the list in a follow-up message about promises made to you, when each has a day "
+        "that is still ahead.",
+    )
+    nudge_promise_ask_dated_one: str = Field(
+        "Is it still on track for {date}?",
+        description="The same line when the follow-up message lists one promise: {date} is the day it is promised for.",
+    )
     nudge_ask: str = Field(
         "A quick yes or no, or a date, for each is plenty.",
         description="The line under the list in a follow-up message, asking for the smallest useful reply.",
@@ -2654,6 +2665,11 @@ class MessageSettings(ConfigModel):
     nudge_overdue: str = Field(
         "(it was due {date})",
         description="What follows an action in a follow-up message when its due date has passed: {date} is that date.",
+    )
+    nudge_due: str = Field(
+        "(due {date})",
+        description="What follows an action in a follow-up message that lists several, when its day is still ahead: "
+        "{date} is that date.",
     )
     nudge_second_intro: str = Field(
         "Checking in again on what I first asked on {date}:",
@@ -3080,6 +3096,10 @@ class ToYou(ConfigModel):
     how_often: list[str] | None = word_list('Words that may stand between the person and the verb ("always carries").')
     clause_words: list[str] | None = word_list(
         'Words that start a part of a sentence, right before who does what ("because").'
+    )
+    own_verbs: list[str] | None = word_list(
+        'Words that, right after "you", show that it is the person who does something ("the plan you sent"), so that a '
+        'message in their name says "I" there and not "me".'
     )
     name_mentions: list[str] | None = word_list(
         'Words that mark a sentence about a name itself ("booked in the name of ..."), which keeps the person\'s name.'

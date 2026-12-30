@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
+from engine import to_you
 from engine.contacts import first_value
 from engine.language_words import language_words
 from engine.local_day import zone_of
@@ -178,9 +179,9 @@ def told_people(view: Any, cfg: Any, pm: str | None, action: Any) -> list[str]:
     ]
 
 
-def called_off_line(cfg: Any, action: Any) -> str:
+def called_off_line(view: Any, cfg: Any, action: Any) -> str:
     """The one line for someone told about an action that is called off (`language.messages.called_off_notice`)."""
-    item = " ".join(str(action.data["text"]).split())
+    item = " ".join(to_you.item_words(view, cfg, action.id, str(action.data["text"])).split())
     return cfg.language.messages.called_off_notice.format(item=item)
 
 

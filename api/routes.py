@@ -5465,6 +5465,9 @@ def _section(
     person = store.read().get("person", s.person)
     mailboxes = send_accounts.sending_accounts(store, cfg)
     came_through = send_accounts.conversation_account(store, cfg, person.data) if person is not None else None
+    in_message = [row for row in (*s.questions, *s.actions) if row.get("to_send") or row.get("status") == "open"]
+    in_message += [row for row in (*s.questions, *s.actions) if row.get("chase_due")]
+    came_through = came_through or send_accounts.side_account(store, cfg, [row.get("side") for row in in_message])
     nudge_held = (
         None
         if s.is_pm or s.nudge is None

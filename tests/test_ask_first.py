@@ -16,6 +16,7 @@ from engine import filed_rows, filing, notifications, people_to_add, side_needed
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.applier import apply_as_person, release, undo
+from engine.config.schema import WatchSource
 from engine.dispatcher import process
 from engine.intake import hand_in
 from engine.names import People
@@ -837,6 +838,72 @@ def test_the_persons_own_words_that_say_no_side_are_asked_about_as_the_item(env)
     assert of(env, item)["project"] == PERSONAL_ID and whose.asks(store, cfg) == []
 
 
+CALL = (
+    "Call with Dana Lark about the office move. She will send me the floor plan by Thursday. I promised her the budget."
+)
+
+
+def typed(env, *, known: bool = False) -> tuple[list[str], str]:
+    """A note the person typed about someone new, which gives a to-do each way; the to-dos and the change they are in.
+    `known` adds the person in the same step."""
+    ws, cfg, store = env
+    me = store.read().get("person", People(store, cfg).pm).data["full_name"]
+    theirs = {"text": "Send the floor plan", "owners": ["Dana Lark"], "promised_to": [me]}
+    mine = {"text": "Send Dana Lark the budget", "owners": [me], "promised_to": ["Dana Lark"]}
+    quotes = ("She will send me the floor plan by Thursday.", "I promised her the budget.")
+    ops = [{"op": "action.add", **op, "evidence": {"quote": q}} for op, q in zip((theirs, mine), quotes, strict=True)]
+    if known:
+        ops.insert(0, {"op": "person.add", "full_name": "Dana Lark", "evidence": {"quote": "Call with Dana Lark"}})
+    set_responder(lambda task: json.dumps({"ops": ops}))
+    before = {a.id for a in store.read().list("action")}
+    process(
+        ws, store, cfg, Router(cfg, store, env={}), hand_in(ws, store, note=CALL, now=NOW, cfg=cfg).request, now=NOW
+    )
+    made = [a.id for a in store.read().list("action") if a.id not in before]
+    assert len(made) == 2 and unfiled(store.read())
+    return made, store.read().ledger(kind="action", record_id=made[0])[0]["changeset"]
+
+
+def test_a_typed_note_about_someone_new_asks_who_they_are_then_their_side_and_files_everything_from_it(env):
+    ws, cfg, store = env
+    made, change = typed(env)
+    # Who it is comes first, alone: nothing asks where each to-do goes.
+    assert whose.asks(store, cfg) == []
+    asked = [line for line in queue(ws, store, cfg, NOW) if line.kind in ("whose", "who_is")]
+    assert [line.kind for line in asked] == ["who_is"]
+    apply_as_person(store, cfg, [{"op": "person.add", "full_name": "Dana Lark"}], "Their page")
+    who = next(p.id for p in store.read().list("person") if p.data["full_name"] == "Dana Lark")
+    release(store, cfg, change, 0, person=who, now=NOW)
+    # Then the one thing still open: their side, which settles both to-dos.
+    ask = one(env, "side")
+    assert ask.person == who and sorted(i.id for i in ask.items) == sorted(made)
+    whose.answer(store, cfg, ask.key, on=[BUSINESS_ID], now=NOW)
+    assert [of(env, m)["project"] for m in made] == [BUSINESS_ID] * 2 and whose.asks(store, cfg) == []
+
+
+def test_a_typed_note_about_someone_whose_side_becomes_known_is_filed_with_no_question(env):
+    _, cfg, store = env
+    made, _ = typed(env, known=True)
+    ask = one(env, "side")
+    apply_as_person(store, cfg, [{"op": "person.join", "id": ask.person, "side": BUSINESS_ID}], "Their page")
+    assert whose.asks(store, cfg) == [] and whose.settle(store, cfg) == 2
+    assert [of(env, m)["project"] for m in made] == [BUSINESS_ID] * 2
+
+
+def test_a_typed_note_that_names_nobody_is_one_question_for_all_of_it(env):
+    ws, cfg, store = env
+    me = store.read().get("person", People(store, cfg).pm).data["full_name"]
+    words = ("Pick up the keys.", "Return the ladder.")
+    ops = [{"op": "action.add", "text": w[:-1], "owners": [me], "evidence": {"quote": w}} for w in words]
+    set_responder(lambda task: json.dumps({"ops": ops}))
+    asked = hand_in(ws, store, note=" ".join(words), now=NOW, cfg=cfg).request
+    process(ws, store, cfg, Router(cfg, store, env={}), asked, now=NOW)
+    ask = one(env, "item")
+    assert len(ask.items) == 2
+    whose.answer(store, cfg, ask.key, on=[PERSONAL_ID], now=NOW)
+    assert whose.asks(store, cfg) == []
+
+
 def test_the_screen_asks_answers_and_puts_off_through_its_own_addresses(env):
     ws, cfg, store = env
     (item,) = read(env, mail("The spring booking"))
@@ -993,6 +1060,47 @@ def test_mail_in_a_watched_mailbox_from_a_known_name_at_an_unknown_address_is_as
     apply(store, cfg, [add], origin="input", trust="untrusted", source_id=made_from, raw=f"From: {entry}\n\n{words}")
     (item,) = [a for a in store.read().list("action") if a.data.get("source") == made_from]
     assert item.data["project"] is None and one(env, "who").address == "second.address@elsewhere.example.org"
+
+
+def _from_a_calendar(env, owner: str) -> str:
+    """A to-do made from an entry of the person's own on a watched calendar: nothing in it says who sent it."""
+    _, cfg, store = env
+    if not any(s.id == "diary" for s in cfg.watch.sources):
+        cfg.watch.sources.append(WatchSource(id="diary", label="Diary", connector="folder", settings={}))
+    words = "Pay the maintenance"
+    with store.transaction() as tx:
+        seen = {"source": "diary", "key": "e-1", "seen_at": NOW, "title": words, "content_hash": "0" * 64}
+        tx.create("snapshot", {**seen, "event": {"start": "2026-10-20", "end": "2026-10-21", "all_day": True}}, WATCH)
+    made_from = source(store, kind="watched:diary", watched={"source": "diary", "key": "e-1", "change": "new"})
+    add = {"op": "action.add", "text": words, "owners": [owner], "evidence": {"quote": words}}
+    apply(store, cfg, [add], origin="input", trust="untrusted", source_id=made_from, raw=words)
+    (item,) = [a for a in store.read().list("action") if a.data.get("source") == made_from]
+    return item.id
+
+
+def test_an_entry_of_ones_own_calendar_is_asked_for_its_side_never_who_sent_it(env):
+    item = _from_a_calendar(env, WEEK_PERSON["name"])
+    ask = one(env, "item")
+    assert [i.id for i in ask.items] == [item] and not ask.unknown
+
+
+def test_an_entry_of_a_calendar_for_one_side_goes_there_with_no_question(env):
+    _, cfg, store = env
+    item = _from_a_calendar(env, WEEK_PERSON["name"])
+    cfg.watch.sources[-1].sides = [PERSONAL_ID]  # said in setup after the calendar was first read
+    assert whose.asks(store, cfg) == []
+    assert whose.settle(store, cfg) == 1
+    filed = of(env, item)
+    assert filed["project"] == PERSONAL_ID and filed["filed_by"]["by"] == "source"
+    assert whose.settle(store, cfg) == 0
+
+
+def test_an_entry_that_names_someone_of_another_side_goes_to_theirs_whatever_its_calendar_is_for(env):
+    _, cfg, store = env
+    item = _from_a_calendar(env, shared.BUSINESS_PEOPLE[0]["full_name"])
+    cfg.watch.sources[-1].sides = [PERSONAL_ID]
+    assert whose.settle(store, cfg) == 0 and whose.asks(store, cfg) == []
+    assert of(env, item)["project"] == BUSINESS_ID
 
 
 def test_editing_what_refers_to_someone_in_the_same_change_never_lets_them_be_deleted_while_it_still_does(env):

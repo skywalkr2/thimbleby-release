@@ -11,9 +11,10 @@ from datetime import timedelta
 import pytest
 
 from engine import filing, sides
-from engine.applier import undo
+from engine.applier import apply_as_person, undo
 from engine.names import People
 from engine.records import Scope
+from engine.storage import WriteContext
 from engine.unfiled import unfiled
 from tests import test_sides as shared
 from tests.conftest import DEMO_B
@@ -136,6 +137,44 @@ def test_keep_leaves_the_items_under_personal_and_they_are_never_asked_again(env
     view = store.read()
     assert all(view.get(kind, rid).data["project"] == PERSONAL_ID for kind, rid, _ in kept)
     assert personal_questions(view, cfg, NOW + timedelta(days=3)) == []
+
+
+@pytest.mark.parametrize("kind", ["action", "question"])
+def test_what_the_person_filed_under_personal_by_hand_is_never_asked_about(env, kind):
+    _, cfg, store = env
+    who = store.read().list("person")[0].id
+    fields = {
+        "action": {"text": "Pay the yearly fee", "owners": [{"person": who}], "status": "open"},
+        "question": {"title": "Is the yearly fee paid?", "to": who, "status": "open"},
+    }[kind]
+    with store.transaction() as tx:
+        item = tx.create(kind, fields, WriteContext(actor="assistant", trust="untrusted", op="test.file"))
+
+    def asked():
+        view = store.read()
+        return item.id in {i.id for i in filing.waiting(view, cfg)}
+
+    def file(side):
+        view = store.read()
+        value = [side] if kind == "question" else side
+        field = "projects" if kind == "question" else "project"
+        op = {"op": "record.edit", "record": {"kind": kind, "id": item.id}, "fields": {field: value}}
+        return apply_as_person(store, cfg, [op | {"read_version": view.get(kind, item.id).version}], "Filed")
+
+    file(PERSONAL_ID)
+    assert not asked()
+    # Moved away and brought back by Undo, it is still where the person put it.
+    undo(store, file(BUSINESS_ID))
+    assert not asked()
+
+
+def test_a_guess_moved_away_and_brought_back_by_undo_is_asked_about_again(env):
+    _, cfg, store = env
+    guessed_week(env)
+    first = personal_questions(store.read(), cfg, NOW)[0].items[0]
+    done = filing.move(store, cfg, BUSINESS_ID, [(first.kind, first.id, first.version)], NOW)
+    undo(store, done.changeset)
+    assert first.id in {i.id for i in filing.waiting(store.read(), cfg)}
 
 
 def test_a_move_is_refused_for_an_item_no_longer_under_personal(env):

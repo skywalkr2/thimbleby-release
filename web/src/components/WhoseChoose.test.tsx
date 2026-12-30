@@ -110,6 +110,17 @@ test("a forged message says so and asks only where what is listed goes", async (
   expect(screen.queryByRole("button", { name: "More than one" })).toBeNull();
 });
 
+test("a question about one item doesn't say its words again, and says what an answer does; one about two lists both", async () => {
+  const [first, second] = question({}).items;
+  open(question({ key: "item:ACT-1", about: "item", items: [first], candidates: [] }));
+  expect(await screen.findByText("Nothing in it says which. Your answer files this one and nothing else.")).toBeInTheDocument();
+  expect(screen.queryByText(first.text)).toBeNull();
+  open(question({ key: "item:SRC-1", about: "item", items: [first, second], candidates: [] }));
+  expect(await screen.findByText("Nothing in it says which. Your answer files these and nothing else.")).toBeInTheDocument();
+  expect(screen.getByText(first.text)).toBeInTheDocument();
+  expect(screen.getByText(second.text)).toBeInTheDocument();
+});
+
 test("a question that was answered already says it is gone", async () => {
   open(question(), { "GET whose": () => ({ questions: [], sides: [HOME, SHOP] }) });
   await waitFor(() => expect(screen.queryByRole("button", { name: "It's Wren Aldous" })).toBeNull());

@@ -3906,7 +3906,7 @@ describe("Mail and calendar", () => {
     open();
     const rows = await screen.findByRole("list", { name: /^(The accounts being read|What you connected)$/ });
     await user.click(await within(rows).findByRole("combobox", { name: "Read in full from: ada@example.com" }));
-    expect(await screen.findByRole("option", { name: /1 month: 17 more messages/ })).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /1 month: 17 messages/ })).toBeInTheDocument();
     expect(calls.filter((c) => c.route.endsWith("/full-read")).map((c) => c.route)).toEqual(["GET watch/mailbox-1/full-read", "GET watch/mailbox-1-sent/full-read"]);
   });
 

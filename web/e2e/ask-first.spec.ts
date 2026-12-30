@@ -87,6 +87,16 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole("button", { name: "It's a business or a service" })).toBeVisible();
     await expect(page.getByRole("button", { name: "It's someone I know" })).toBeVisible();
     expect(await wider(page)).toBeLessThanOrEqual(0);
+    // The words, what waits and the answers each have room: no two parts of the question touch, nor do two buttons.
+    const room = await page.locator("[data-whose]").evaluate((ask) => {
+      const apart = (parts: Element[]) =>
+        parts.slice(1).map((part, n) => {
+          const [a, b] = [parts[n].getBoundingClientRect(), part.getBoundingClientRect()];
+          return Math.round(Math.max(b.top - a.bottom, b.left - a.right));
+        });
+      return [...apart([...ask.children]), ...apart([...ask.querySelectorAll('ul[aria-label="Choose a side"] button')])];
+    });
+    expect(Math.min(...room), `the room between the parts: ${room.join(", ")}`).toBeGreaterThanOrEqual(8);
     const seen = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
     expect(seen.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
     await choices.getByRole("button", { name: JOB, exact: true }).click();

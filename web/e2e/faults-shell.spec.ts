@@ -177,6 +177,40 @@ test("the most a chosen span of older mail can cost stays in view, and the list'
   }
 });
 
+test("after Not now the last week of mail stands in Connections with its count and cost, and picking it there starts it (S-3118)", async ({ page }) => {
+  const reach = (days: number, count: number, held: number, usd: number) => ({ days, count, held, estimate_usd: usd, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 });
+  let later = true;
+  const sent: unknown[] = [];
+  const source = () => ({
+    id: "e2e-mail", label: "Inbox", connector: "kind-a", connector_label: "Mail", enabled: true, every_minutes: 10, items: 9, last: null, failures: 0, problem: null,
+    account: "alex@example.com", reads: ["mail"], looked_back_to: "2026-10-05", older_waits: later || null, full_read_later: later || null,
+  });
+  await page.route(/\/api\/watch(\?.*)?$/, (route) => (route.request().method() === "GET" ? route.fulfill({ json: [source()] }) : route.fallback()));
+  await page.route("**/api/watch/e2e-mail/full-read", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { answered: 0, can_start_from_now: false, day_stop_usd: 2, options: [reach(7, 0, 34, 0.31), reach(14, 40, 34, 0.7)] } });
+    sent.push(route.request().postDataJSON());
+    later = false;
+    return route.fulfill({ json: { days: 0, from_date: "2026-10-05", count: 0, unpriced: 0, reaches: true } });
+  });
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 844 });
+    await openScreen(page, "settings/connections");
+    const line = page.locator("[data-full-read]");
+    if (!(await line.isVisible())) await page.locator('button[aria-expanded="false"]', { hasText: /alex@example\.com/ }).first().click();
+    await line.getByRole("combobox").click();
+    await expect(page.getByRole("option", { name: /^1 week: 34 messages\./ })).toBeVisible();
+    await expect(page.getByRole("option", { name: /^2 weeks: 74 messages\./ })).toBeVisible();
+    await page.getByRole("option", { name: "Not now", exact: true }).click();
+    await expect(line.locator("[data-full-read-chosen]")).toContainText("Nothing from before you signed in is read");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  }
+  await page.locator("[data-full-read]").getByRole("combobox").click();
+  await page.getByRole("option", { name: /^1 week/ }).click();
+  await page.locator("[data-full-read]").getByRole("button", { name: "Read it", exact: true }).click();
+  await expect.poll(() => sent).toEqual([{ days: 7 }]);
+  await expect(page.locator("[data-full-read]")).toHaveCount(0);
+});
+
 test("words typed in Hand in go as the person's own, and a real paste goes as someone else's, also with a typed line above it (S-1461, S-1991)", async ({ context, page }, testInfo) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const sent: unknown[] = [];

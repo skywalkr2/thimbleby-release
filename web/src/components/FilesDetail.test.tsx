@@ -71,12 +71,12 @@ test("a file nothing refers to says so, and a kind with no preview only offers t
   expect(within(pane).queryByRole("img")).toBeNull();
 });
 
-test("a file a program made says so and that what it holds is from outside, and a newer version names the one it replaces", async () => {
+test("a file the person didn't add says it came from a message or an add-on and that what it holds is from outside, and a newer version names the one it replaces", async () => {
   const user = userEvent.setup();
   open([file("FILE-2", "built-2.pdf", { origin: "tool", replaces: "FILE-1" }), file("FILE-1", "built.pdf")]);
   await user.click(await screen.findByRole("button", { name: "built-2.pdf" }));
   const pane = await detail();
-  expect(within(pane).getByText(/A program made it on /)).toBeInTheDocument();
+  expect(within(pane).getByText(/It was saved for you on .*, from a message or an add-on\./)).toBeInTheDocument();
   expect(within(pane).getByText(/never taken as instructions/)).toBeInTheDocument();
   expect(within(pane).getByText("It is a newer version of built.pdf.")).toBeInTheDocument();
 });

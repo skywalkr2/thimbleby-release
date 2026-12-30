@@ -433,6 +433,9 @@ to_you:
   how_often: [always, sometimes, often, usually, never, also, still, already, just, now, only, probably, rarely, regularly, perhaps]
   # Words a part of a sentence starts with, right before who does what.
   clause_words: [that, because, when, if, while, since, until, after, before, once, where, whether, as, so, but, and, though, although, which, what]
+  # Words after "you" that show it is the person who does something ("the plan you sent"): in their own message it is "I".
+  own_verbs: [will, can, could, would, should, must, may, might, had, did, didn't, don't, can't, won't, sent, bought, got, paid, made, wrote,
+    said, told, went, took, gave, left, lent, found, saw, met, chose, lost, brought]
   # Words of a sentence that is about a name itself.
   name_mentions: [name, named, names, is called, spelled, spelling]
   # First names that are everyday words too: one of them alone, with no "'s", isn't taken for the person.

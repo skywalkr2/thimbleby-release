@@ -20,6 +20,7 @@ import { ItemList } from "../ui/ItemList";
 import { Skeleton } from "../ui/Skeleton";
 import { OnFile, onFile, saysOnFile } from "./OnFile";
 import { PersonPicker } from "./PersonPicker";
+import styles from "./WhoseChoose.module.css";
 
 type Question = S["WhoseQuestion"];
 type Side = S["FilingSide"];
@@ -75,7 +76,7 @@ function PickSide(props: { sides: Side[]; label: string; several?: boolean; onPi
     );
   }
   return (
-    <ItemList aria-label={props.label}>
+    <ItemList aria-label={props.label} className={styles.choices}>
       {props.sides.map((s) => (
         <li key={s.side}>
           <Button onClick={() => props.onPick([s.side])}>{s.name}</Button>
@@ -163,7 +164,7 @@ function Who(props: { question: Question; sides: Side[]; answer: (answer: Answer
   return (
     <>
       {q.candidates.length > 0 && (
-        <ItemList aria-label={t("whose.who.fits")}>
+        <ItemList aria-label={t("whose.who.fits")} className={styles.people}>
           {q.candidates.map((c) => (
             <li key={c.person}>
               <Button onClick={() => answer({ person: c.person })}>{t("whose.who.is", { name: c.name })}</Button> <span className="hint">{t(`whose.why.${c.why}`)}</span>
@@ -207,10 +208,12 @@ function Question(props: { question: Question; sides: Side[]; line: QueueLine })
   const { t, tn } = useWords();
   const { question: q, sides } = props;
   const answer = useAnswer(q, props.line);
+  // A question about one item has that item's words as its title: they are not said again under it.
+  const named = q.about === "item" && !q.forged && q.items.length === 1;
   const name = q.person_name || q.name;
   const from = q.name && q.address && q.name !== q.address ? t("whose.from.both", { name: q.name, address: q.address }) : q.name || q.address;
   return (
-    <div data-whose={q.about}>
+    <div data-whose={q.about} className={styles.ask}>
       {q.forged ? (
         <p>{t("whose.forged", { from })}</p>
       ) : q.about === "who" ? (
@@ -225,13 +228,15 @@ function Question(props: { question: Question; sides: Side[]; line: QueueLine })
       ) : q.about === "sender" ? (
         <p>{t("whose.sender.hint", { from })}</p>
       ) : (
-        <p>{t("whose.item.hint")}</p>
+        <p>{tn("whose.item.hint", q.items.length)}</p>
       )}
-      <ItemList aria-label={tn("whose.items", q.items.length)}>
-        {q.items.map((i) => (
-          <li key={`${i.kind}:${i.id}`}>{shortTitle(i.text)}</li>
-        ))}
-      </ItemList>
+      {!named && (
+        <ItemList aria-label={tn("whose.items", q.items.length)}>
+          {q.items.map((i) => (
+            <li key={`${i.kind}:${i.id}`}>{shortTitle(i.text)}</li>
+          ))}
+        </ItemList>
+      )}
       {q.about === "who" ? <Who question={q} sides={sides} answer={answer} /> : q.about === "new" ? <New sides={sides} answer={answer} /> : <PickSide sides={sides} several={q.about === "side"} label={t("whose.side.pick")} onPick={(picked) => answer({ sides: picked })} />}
     </div>
   );

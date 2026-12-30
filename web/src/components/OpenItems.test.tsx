@@ -602,6 +602,17 @@ test("a to-do with no date ticked with the mouse keeps its row, struck through w
   expect(screen.getByText("1 to-do needs a date")).toBeInTheDocument();
 });
 
+test("Undo on the row takes the message that it was marked done off the screen, and says Undone in its place", async () => {
+  const user = userEvent.setup();
+  keptApi([action("D-1", "Pay the deposit", { due: "2099-10-01" })]);
+  renderApp(<OpenItems />);
+  await user.click(await screen.findByRole("button", { name: /^Mark done: Pay the deposit/ }));
+  expect(await screen.findByText("Marked done: Pay the deposit")).toBeInTheDocument();
+  await user.click(await screen.findByRole("button", { name: "Undo: Pay the deposit" }));
+  expect(await screen.findByText("Undone.")).toBeInTheDocument();
+  expect(screen.queryByText("Marked done: Pay the deposit")).toBeNull();
+});
+
 test("the cursor goes to the row's Undo after a tick, and back to the to-do after Undo, for one with a date and one without", async () => {
   const user = userEvent.setup();
   keptApi([action("D-1", "Pay the deposit", { due: "2099-10-01" }), action("D-2", "Get a quote", { due: "2099-10-02" }), ...undated]);
@@ -1199,6 +1210,14 @@ test("the to-dos are grouped Overdue, Today, Coming up and Waiting on others, ea
   expect(first.querySelector("[data-due=late] [data-icon=alert]")).not.toBeNull();
   expect(within(first).queryByText("Overdue")).toBeNull();
   expect((await rows())[1].querySelector("[data-due=today]")).toHaveTextContent("Due today");
+});
+
+test("a day still to be checked that has passed is not counted as due today", async () => {
+  api({}, { actions: [mixed[1], action("G-8", "Hear the sample", { due: "2026-01-05", due_check: true })] });
+  renderApp(<OpenItems />);
+  await screen.findByRole("list", { name: "Open to-dos" });
+  expect(screen.getByRole("link", { name: "Hear the sample" })).toBeInTheDocument();
+  expect(document.querySelector("[data-open-parts]")).toHaveTextContent("· 1 due today");
 });
 
 test("the counts agree: the tab, the line under the title, the groups with the line for those that need a date, and the footer", async () => {

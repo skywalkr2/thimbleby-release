@@ -9,7 +9,7 @@ import { useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent }
 import type { S } from "../lib/api";
 import { deliveryStatusWord } from "../lib/deliveries";
 import { addDays, dayOfMonth, day, monthDay, monthDays, monthDayLong, weekday } from "../lib/dates";
-import { fitsTimeline, GROUP_ROWS, labelMaxFor, LABEL_W, packLane, PITCH_MIN, runsOf, textWidth, TOUCH, weekStarts, daysBetween, type LabelWords } from "../lib/timeline";
+import { ALONE_ROWS, fitsTimeline, GROUP_ROWS, labelMaxFor, LABEL_W, packLane, PITCH_MIN, runsOf, textWidth, TOUCH, weekStarts, daysBetween, type LabelWords } from "../lib/timeline";
 import { useWidth } from "../lib/media";
 import { recordView, toHash } from "../lib/views";
 import { useWords } from "../lib/wording";
@@ -301,7 +301,9 @@ export function Timeline(props: {
     return date === null || title === null ? null : { date, title };
   };
   const packedOf = (lane: Lane) => packLane(lane.items, data.first, data.days, pitch, (i) => `${shownDay(i, t)} ${i.title}`, labelMaxFor(width), dueDay, wordsOf);
-  const weekLanes = busy.filter((l) => packedOf(l).rows > GROUP_ROWS);
+  // When that would leave no lane at all, a lane is given more rows first: a person with one busy side still sees the weeks.
+  const over = (most: number) => busy.filter((l) => packedOf(l).rows > most);
+  const weekLanes = over(GROUP_ROWS).length < busy.length ? over(GROUP_ROWS) : over(ALONE_ROWS);
   const axisLanes = busy.filter((l) => !weekLanes.includes(l));
   const groups = groupsOf(axisLanes);
   const empty = props.lanes.length === 0 || busy.length === 0;

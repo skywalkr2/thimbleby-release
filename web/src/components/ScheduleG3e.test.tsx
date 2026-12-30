@@ -38,6 +38,22 @@ describe("a lane with many items", () => {
   });
 });
 
+describe("a timeline whose only side has a dozen things close together", () => {
+  test("still draws the weeks with each thing on its day, not a list alone", async () => {
+    window.localStorage.clear();
+    window.localStorage.setItem("cockpit:schedule-view", "timeline");
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
+    Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, get: () => 1400 });
+    const dozen = Array.from({ length: 12 }, (_, n) => item({ title: `The payment number ${n + 1} is due and is taken from the card`, kind: "todo" }, addDays(TODAY, n % 4)));
+    fakeApi(timelineRoutes([lane("PRJ-1", "Personal", dozen), lane("PRJ-2", "Work", [])]));
+    renderApp(<Schedule />);
+    await waitFor(() => expect(document.querySelector("[data-axis]")).not.toBeNull());
+    expect(document.querySelector("[data-lane-by-week]")).toBeNull();
+    const drawn = document.querySelector("[data-axis]")!.parentElement!.querySelector('[data-lane="PRJ-1"]') as HTMLElement;
+    expect(drawn.querySelectorAll("button")).toHaveLength(12);
+  });
+});
+
 describe("a calendar that can't be read", () => {
   test("never says an address and offers one quiet button", async () => {
     window.localStorage.clear();

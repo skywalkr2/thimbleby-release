@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
-from engine import greetings, people_memory, secrets_kept
+from engine import greetings, people_memory, secrets_kept, to_you
 from engine.names import People
 
 
@@ -33,7 +33,7 @@ def draft(store: Any, cfg: Any, action: str, today: date) -> FollowUp | None:
         return None
     words = cfg.language.messages
     people = People(store, cfg)
-    text, gap = secrets_kept.without(quiet.text, cfg, store)
+    text, gap = secrets_kept.without(to_you.item_words(store.read(), cfg, action, quiet.text), cfg, store)
     lines = [
         greetings.opening(cfg, people, quiet.person),
         "",

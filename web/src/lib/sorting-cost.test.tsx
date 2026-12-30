@@ -21,18 +21,18 @@ async function words(cost: Record<string, unknown>) {
 afterEach(() => vi.restoreAllMocks());
 
 test("a pay-per-use account's day is an estimate in money for the day's messages", async () => {
-  expect(await words({ kind: "money", messages: 60, runs: 3, estimate_usd: 0.4, measured: true })).toBe("Estimated at about $0.40 a day for about 60 messages.");
+  expect(await words({ kind: "money", messages: 60, runs: 3, estimate_usd: 0.4, measured: true })).toBe("Sorting about 60 messages a day costs about $0.40. Reading the ones that matter and working on them costs more, up to your limit for the day.");
 });
 
 test("a plan's day is runs a day from the plan, with no money", async () => {
   const said = await words({ kind: "runs", messages: 60, runs: 3, estimate_usd: null, measured: false });
-  expect(said).toBe("Estimated at about 3 runs a day from your plan, for about 60 messages.");
+  expect(said).toBe("Sorting about 60 messages a day takes about 3 runs from your plan. Reading the ones that matter and working on them takes more.");
   expect(said).not.toContain("$");
 });
 
 test("an account whose price isn't known says so, in runs", async () => {
   expect(await words({ kind: "unknown", messages: 1, runs: 1, estimate_usd: null, measured: true })).toBe(
-    "Estimated at about 1 run a day for about 1 message; the price of this account isn't known.",
+    "Sorting about 1 message a day takes about 1 run; the price of this account isn't known. Reading the ones that matter and working on them takes more.",
   );
 });
 
@@ -42,9 +42,9 @@ test("with no account the words say the built-in rules sort", async () => {
   );
 });
 
-test("an amount under a cent reads 'less than a cent a day', never 'about less than a cent'", async () => {
+test("an amount under a cent reads 'less than a cent', never 'about less than a cent'", async () => {
   const said = await words({ kind: "money", messages: 6, runs: 1, estimate_usd: 0.001, measured: false });
-  expect(said).toBe("Estimated at less than a cent a day for about 6 messages.");
+  expect(said).toBe("Sorting about 6 messages a day costs less than a cent. Reading the ones that matter and working on them costs more, up to your limit for the day.");
   expect(said).not.toMatch(/about less/);
 });
 

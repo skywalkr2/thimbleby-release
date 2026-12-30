@@ -79,9 +79,9 @@ handed in before that waits on Today for its Start. The steps are:
 
 It ends with what was set up, what you skipped (each with a Set up button) and optional extras such as a starting template.
 
-The assistant reads your mail and calendar. Connecting a source starts reading its first window: your last 7 days of
-mail by default, at most 14 days or 500 messages, within the spending limits, even when the price isn't known (it says so,
-never that it is free). Reading further back is its own choice, with its cost; From now on reads nothing older. The app's
+The assistant reads your calendar and new mail once you connect. Mail from before that, your last 7 days too, waits until
+you choose how far back: each choice shows its messages and cost, even when the price isn't known (it says so, never that
+it is free). After Not now, the choice stays in Settings, Connections; From now on reads nothing older. The app's
 daily and monthly limits are its own limits on what it starts, not limits on what a service bills. What it reads stays if you
 remove the account later; only Delete everything in Settings, Advanced, deletes it, with all your work in the app.
 

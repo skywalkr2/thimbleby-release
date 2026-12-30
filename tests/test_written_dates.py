@@ -59,6 +59,7 @@ def test_a_message_built_from_followups_names_dates_in_words(tmp_path):
             {
                 "to_send": True,
                 "text": "Lend us the trailer on 2026-11-07.",
+                "to_them": "Lend us the trailer on 2026-11-07.",
                 "project_name": None,
                 "due": "2026-11-07",
                 "links": [],

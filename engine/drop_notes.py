@@ -95,7 +95,7 @@ def draft_grouped_notes(store: Store, cfg: Config, action_ids: list[str]) -> Dra
         action = view.get("action", action_id)
         if action is None:
             continue
-        line = endings.called_off_line(cfg, action)
+        line = endings.called_off_line(view, cfg, action)
         for person in endings.told_people(view, cfg, pm, action):
             lines.setdefault(person, []).append(line)
     made = DraftedNotes()

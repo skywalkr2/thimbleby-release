@@ -72,7 +72,7 @@ export function TodayRail(props: {
     <div className={`${styles.day} ${styles.calm}`} role="group" aria-label={t("today.day.label")} data-region={inMiddle ? "" : undefined} data-today-day="" data-held={dayHeld ? "" : undefined}>
       {schedule.card}
       {(cameIn.drawn || !cameIn.settled) && (
-        <div data-held={!inMiddle && !schedule.settled ? "" : undefined}>{cameIn.card}</div>
+        <div data-held={!schedule.settled ? "" : undefined}>{cameIn.card}</div>
       )}
       {nothing && props.queueEmpty && (
         <p className={styles.railNothing} data-rail-nothing="">

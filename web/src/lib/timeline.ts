@@ -31,9 +31,11 @@ export function rememberRange(range: TimelineRange): void {
   }
 }
 
-/** The width, in pixels, of the column that names each lane. */
 /** A lane that would need more rows than this stands as its items by week instead of a staircase. */
 export const GROUP_ROWS = 8;
+/** The most rows a lane has when no lane would be left on the weeks otherwise. */
+export const ALONE_ROWS = 24;
+/** The width, in pixels, of the column that names each lane. */
 export const LABEL_W = 176;
 /** The size of a button on a lane: the least a finger or a pointer can be asked to hit (WCAG 2.2, 2.5.8). */
 export const TOUCH = 24;

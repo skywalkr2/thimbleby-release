@@ -30,9 +30,9 @@ function source(over: Partial<S["WatchSourceView"]> = {}): S["WatchSourceView"] 
 const offered: S["FullReadView"] = {
   answered: null,
   options: [
-    { days: 14, count: 0, estimate_usd: null, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 },
-    { days: 30, count: 12, estimate_usd: 0.4, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 },
-    { days: 90, count: 40, estimate_usd: 1.2, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 },
+    { days: 14, count: 0, estimate_usd: null, unpriced: 0, held: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 },
+    { days: 30, count: 12, estimate_usd: 0.4, unpriced: 0, held: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 },
+    { days: 90, count: 40, estimate_usd: 1.2, unpriced: 0, held: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 },
   ],
 };
 const done = (taken: number): S["LookBackView"] => ({ days: 30, from_date: "2026-09-19", count: taken, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, expected: 0, expected_estimate: false, gave: 0, short: false, gave_up: false, taken, started: false });
@@ -52,8 +52,8 @@ test("a first sign-in is one line: a list of four choices with an estimate each,
   expect(options.map((o) => o.textContent)).toEqual([
     "Choose how far back…",
     expect.stringContaining("2 weeks: No more mail to read."),
-    expect.stringContaining("1 month: 12 more messages."),
-    expect.stringContaining("3 months: 40 more messages."),
+    expect.stringContaining("1 month: 12 messages."),
+    expect.stringContaining("3 months: 40 messages."),
     "Not now",
   ]);
 });
@@ -111,16 +111,16 @@ test("a reach whose count stopped at the cap says at least, with its cost, and a
   const capped: S["FullReadView"] = {
     answered: null,
     options: [
-      { days: 30, count: 40, estimate_usd: 0.12, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 },
-      { days: 90, count: 100, estimate_usd: 0.31, unpriced: 0, reaches: false, capped: true, estimate: false, unknown: false, most_items: 0 },
+      { days: 30, count: 40, estimate_usd: 0.12, unpriced: 0, held: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 },
+      { days: 90, count: 100, estimate_usd: 0.31, unpriced: 0, held: 0, reaches: false, capped: true, estimate: false, unknown: false, most_items: 0 },
     ],
   };
   fakeApi({ "GET watch/m/full-read": () => capped });
   renderApp(<FullReadChoice sources={[source()]} account="person@example.com" />);
   await user.click(await pickerOf());
   const options = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "");
-  expect(options[1]).toMatch(/^1 month: 40 more messages\./);
-  expect(options[2]).toMatch(/^3 months: At least 100 more messages; only the newest are imported, up to your limit\. At least .*0\.31/);
+  expect(options[1]).toMatch(/^1 month: 40 messages\./);
+  expect(options[2]).toMatch(/^3 months: At least 100 messages; only the newest are imported, up to your limit\. At least .*0\.31/);
 });
 
 test("after Read it, the result line says what was skipped and nothing about skipping when none was", async () => {
@@ -147,12 +147,12 @@ test("a read that skipped nothing says nothing about skipping", async () => {
 
 test("a count the service only estimated says about, in the list of reaches", async () => {
   const user = userEvent.setup();
-  const guessed: S["FullReadView"] = { answered: null, options: [{ days: 30, count: 201, estimate_usd: 0.62, unpriced: 0, reaches: true, capped: false, estimate: true, unknown: false, most_items: 0 }] };
+  const guessed: S["FullReadView"] = { answered: null, options: [{ days: 30, count: 201, estimate_usd: 0.62, unpriced: 0, held: 0, reaches: true, capped: false, estimate: true, unknown: false, most_items: 0 }] };
   fakeApi({ "GET watch/m/full-read": () => guessed });
   renderApp(<FullReadChoice sources={[source()]} account="person@example.com" />);
   await user.click(await pickerOf());
   const options = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "");
-  expect(options[1]).toMatch(/^1 month: About 201 more messages\./);
+  expect(options[1]).toMatch(/^1 month: About 201 messages\./);
 });
 
 test("Read it answers every source of the account that is open and one line names each with its own count", async () => {
@@ -290,21 +290,21 @@ test("the list keeps its choices as elements while a source joins and counts arr
   renderApp(<Harness />);
   const pick = await pickerOf();
   await user.click(pick);
-  const month = await screen.findByRole("option", { name: /1 month: 12 more/ });
+  const month = await screen.findByRole("option", { name: /1 month: 12 messages/ });
   // A second source of the account opens, and its counts are still being asked.
   act(() => setSources([source(), source({ id: "n", label: "Sent" })]));
   expect(screen.getByRole("combobox", { name: "Read in full from: person@example.com", hidden: true })).toBe(pick);
   // While the new source is still being counted the total says at least, never a plain 12.
-  expect(screen.getByRole("option", { name: /1 month: At least 12 more/ })).toBe(month);
+  expect(screen.getByRole("option", { name: /1 month: At least 12 messages/ })).toBe(month);
   release();
   // The counts arrive into the same elements.
-  await waitFor(() => expect(screen.getByRole("option", { name: /1 month: 29 more/ })).toBe(month));
+  await waitFor(() => expect(screen.getByRole("option", { name: /1 month: 29 messages/ })).toBe(month));
   await user.click(month);
   expect(pick).toHaveTextContent("1 month");
   expect(screen.getByRole("button", { name: "Read it" })).toBeEnabled();
 });
 
-const reach = (days: number, over: Partial<S["FullReadOptionView"]> = {}): S["FullReadOptionView"] => ({ days, count: 0, estimate_usd: null, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0, ...over });
+const reach = (days: number, over: Partial<S["FullReadOptionView"]> = {}): S["FullReadOptionView"] => ({ days, count: 0, estimate_usd: null, unpriced: 0, held: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0, ...over });
 
 test("reaches are matched by their days, whatever order or length each source lists them in", async () => {
   const user = userEvent.setup();
@@ -314,8 +314,8 @@ test("reaches are matched by their days, whatever order or length each source li
   renderApp(<FullReadChoice sources={[source(), source({ id: "s", label: "Sent" })]} account="person@example.com" />);
   await user.click(await pickerOf());
   const options = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "");
-  expect(options[1]).toMatch(/^1 month: 10 more messages\./);
-  expect(options[2]).toMatch(/^3 months: 45 more messages\. About \$0\.45 in all/);
+  expect(options[1]).toMatch(/^1 month: 10 messages\./);
+  expect(options[2]).toMatch(/^3 months: 45 messages\. About \$0\.45 in all/);
 });
 
 test("a reach where one source can't count and another can says at least, never a plain total", async () => {
@@ -326,8 +326,8 @@ test("a reach where one source can't count and another can says at least, never 
   renderApp(<FullReadChoice sources={[source(), source({ id: "s", label: "Sent" })]} account="person@example.com" />);
   await user.click(await pickerOf());
   const options = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "");
-  expect(options[1]).toMatch(/^1 month: At least 5 more messages; not every source is counted yet\./);
-  expect(options[1]).not.toMatch(/: 5 more messages/);
+  expect(options[1]).toMatch(/^1 month: At least 5 messages; not every source is counted yet\./);
+  expect(options[1]).not.toMatch(/: 5 messages/);
   // The most both could cost together: the counted one's own cost and the other's ceiling.
   expect(options[1]).toContain("It costs no more than $2.10 in all;");
 });
@@ -371,7 +371,7 @@ test("a source whose count is still being asked makes the others' total an at le
   renderApp(<FullReadChoice sources={[source(), source({ id: "s", label: "Sent" })]} account="person@example.com" />);
   await user.click(await pickerOf());
   const options = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "");
-  expect(options[1]).toMatch(/^1 month: At least 5 more messages; not every source is counted yet\./);
+  expect(options[1]).toMatch(/^1 month: At least 5 messages; not every source is counted yet\./);
 });
 
 test("a reach whose price is unknown for every source never reads as free, zero or a plain total", async () => {
@@ -393,7 +393,7 @@ test("a total with an unknown part says the known part plus that some work has n
   renderApp(<FullReadChoice sources={[source(), source({ id: "s", label: "Sent" })]} account="person@example.com" />);
   await user.click(await pickerOf());
   const text = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "")[1];
-  expect(text).toContain("14 more messages.");
+  expect(text).toContain("14 messages.");
   expect(text).toMatch(/\$0\.10 for the part with a known price; some of the work has no known price\./);
 });
 
@@ -440,4 +440,24 @@ test("the most a picked reach can cost stays in view under the closed list, and 
   await user.click(await pickerOf());
   await user.click(await screen.findByRole("option", { name: "Not now" }));
   await waitFor(() => expect(screen.queryByText(said)).toBeNull());
+});
+
+test("a span the first read already found shows what waits in it and its cost, and Not now says what it means and where to change it (S-3118)", async () => {
+  const user = userEvent.setup();
+  const week = { ...offered, options: offered.options.map((o) => ({ ...o, held: 34, estimate_usd: (o.estimate_usd ?? 0) + 0.3 })) };
+  fakeApi({ "GET watch/m/full-read": () => week });
+  renderApp(<FullReadChoice sources={[source({ full_read_open: false, full_read_later: true })]} account="person@example.com" later />);
+  await user.click(await pickerOf());
+  const options = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "");
+  expect(options[1]).toMatch(/^2 weeks: 34 messages\. .*\$0\.30/);
+  expect(options[2]).toMatch(/^1 month: 46 messages\./);
+  expect(options.join(" ")).not.toContain("No more mail");
+  await user.click(screen.getByRole("option", { name: "Not now" }));
+  expect(screen.getByText("Nothing from before you signed in is read. You can choose later in Settings, under Connections.")).toBeInTheDocument();
+});
+
+test("in setup a choice answered Not now isn't asked again", () => {
+  fakeApi({});
+  renderApp(<FullReadChoice sources={[source({ full_read_open: false, full_read_later: true })]} account="person@example.com" />);
+  expect(screen.queryByRole("combobox")).toBeNull();
 });

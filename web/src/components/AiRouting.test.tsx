@@ -105,7 +105,7 @@ function server(view: View, extra: Record<string, (body: unknown) => unknown> = 
 }
 
 const posted = (calls: ReturnType<typeof fakeApi>) => calls.filter((c) => c.route === "POST settings").map((c) => c.body);
-const NOTES = "Filing what you hand in";
+const NOTES = "Reading your mail and what you hand in";
 const rowOf = (name: string) => document.querySelector(`[data-kind="${name}"]`) as HTMLElement;
 
 test("each kind of work has a list of the models to pick from, named in plain words with the account that does the work", async () => {
@@ -369,7 +369,7 @@ test("after the refusal what changed elsewhere is refreshed and listed with when
   await user.selectOptions(notes, "deep");
   const lines = await screen.findByRole("status", { name: "Refreshed from what is saved now" });
   expect(lines).toHaveTextContent(/refreshed: Sorting mail is now Harder work, changed elsewhere at .*\d/);
-  expect(lines).not.toHaveTextContent("Filing what you hand in");
+  expect(lines).not.toHaveTextContent("Reading your mail and what you hand in");
   await waitFor(() => expect(screen.getByLabelText("Sorting mail")).toHaveValue("deep"));
   expect(notes).toHaveValue("routine");
   expect(posted(calls)).toHaveLength(1);

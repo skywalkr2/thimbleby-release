@@ -63,6 +63,9 @@ test("a to-do with no date ticked by mouse, finger or key keeps its row with one
     await page.keyboard.press("Enter");
     await expect(undo).toHaveCount(0, PAGE_LOAD);
     await expect(tick).toHaveCount(1, PAGE_LOAD);
+    // The message at the foot says so too: it no longer claims the to-do was marked done (S-2955).
+    await expect(page.locator("[data-toast]").filter({ hasText: `Marked done: ${text}` }), how).toHaveCount(0);
+    await expect(page.locator("[data-toast]").filter({ hasText: "Undone." }).first(), how).toBeVisible();
     await expect.poll(() => cursorOn(page), `${how}: the cursor is on the to-do that came back`).toBe(id);
   }
   await context.close();

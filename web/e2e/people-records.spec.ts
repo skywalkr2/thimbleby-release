@@ -463,7 +463,6 @@ test.describe("People and record pages", () => {
     const run = info.repeatEachIndex * 10 + info.retry;
     const again = run ? ` ${run}` : "";
     const [first, second] = [`Imre Vasko${again}`, `Liesel Marchetti-Oosterhout${again}`];
-    const known = await (await request.get("api/waiting")).json();
     await request.post("__e2e/add-people", { data: { [first]: 3, [second]: 1 } });
     await go(page, "records/people");
     await heading(page, "People");
@@ -472,7 +471,8 @@ test.describe("People and record pages", () => {
     await expect(imre).toContainText(/New\s*Added by .+: you wrote to them 3 times/, LOADED);
     await expect(liesel).toContainText(/you wrote to them once/);
     const entry = page.getByRole("navigation", { name: "Views" }).locator("a[data-view='records/people']");
-    await expect(entry.locator("[data-nav-count]")).toHaveText(String((known.people?.total ?? 0) + 2), LOADED);
+    await expect(entry).toBeVisible();
+    await expect(entry.locator("[data-nav-count]")).toHaveCount(0);
     const found = await new AxeBuilder({ page }).include("main").withTags(["wcag2a", "wcag2aa", "wcag22aa"]).analyze();
     expect(found.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.html} ${n.any.map((c) => c.message).join("; ")}`))).toEqual([]);
     for (const width of [1440, 1024, 390]) {

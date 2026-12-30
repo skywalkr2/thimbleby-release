@@ -111,6 +111,26 @@ def test_a_lesson_whose_evidence_is_the_apps_own_reason_is_refused_and_one_quoti
     assert (made.data["status"], made.data["activated"], made.data["kept_by"]) == ("active", "correction", None)
 
 
+def test_a_lesson_from_a_changed_field_never_quotes_the_apps_record_of_it_and_may_quote_what_the_person_typed(env):
+    """What a lesson quotes is shown to the person under it, so the record's form and its ids are never quoted."""
+    ws, cfg, store = env
+    moved = f"project: was None, now {PROJECT['id']!r}; text: was 'Pay it', now 'Pay the yearly boat fee'"
+    signal(store, "edited", [], moved, now=NOW)
+    (queued,) = [r for r in store.read().list("request") if r.data["task"] == learn.TASK]
+    request = packets.build(ws, store, cfg, queued.id, NOW.date()).task.request
+    assert "Quote only words the person typed into" in request
+    text = "Boat fees are part of this project, so file a to-do about one there."
+    asked = answers(lesson(text, f"project: was None, now {PROJECT['id']!r}"), lesson(text, "Pay the yearly boat fee"))
+    process(ws, store, cfg, Router(cfg, store, env={}), queued.id, now=NOW)
+    assert len(asked) == 2 and "the app's own wording" in asked[1].request
+    (made,) = store.read().list("lesson")
+    assert made.data["evidence"]["quote"] == "Pay the yearly boat fee"
+    refused = ("was None, now", f"now {PROJECT['id']!r}", PROJECT["id"], "text: was 'Pay it'")
+    for quote in refused:
+        op = LessonAddOp(op="lesson.add", text=text, evidence={"quote": quote})
+        assert learn.evidence_is_app_words(store.read(), queued.data, op), quote
+
+
 def test_the_apps_words_are_its_note_for_a_pulled_back_correction_and_its_reason_on_the_records_it_names(env):
     _, _, store = env
     with store.transaction() as tx:

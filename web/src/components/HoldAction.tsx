@@ -54,10 +54,10 @@ export function GoAskHost() {
 function lineFor(kind: HoldActionKind, lines: Line[], source?: HoldSource): Line | undefined {
   switch (kind) {
     case "go":
-      // A source's own go is only ever that source's line. The workspace's first go starts everything waiting, so it is
+      // A source's own go is only ever the line of that source's account. The workspace's first go starts everything waiting, so it is
       // offered only when the hold says it is the first go, and then under its own name; never in place of a source's go.
       if (source?.item === FIRST_GO_ITEM) return lines.find((l) => l.kind === "first_go");
-      if (source) return lines.find((l) => l.kind === "intake_go" && l.source === source.id);
+      if (source) return lines.find((l) => l.kind === "intake_go" && (l.source === source.id || l.sources?.includes(source.id)));
       return lines.find((l) => l.kind === "intake_go") ?? lines.find((l) => l.kind === "first_go");
     case "limit":
       return lines.find((l) => l.kind === "limit");

@@ -1204,6 +1204,14 @@ function namedText(ops: S["OpView"][], t: T, tn: TN): { did: string; held: strin
   };
 }
 
+/** The steps the row's line speaks of: a question that is over changed nothing, so it is never told as done (someone who was not
+ * added isn't "Added 1 person"), and a step taken back isn't either while others of the change stand. */
+function toldSteps(ops: S["OpView"][]): S["OpView"][] {
+  const real = ops.filter((o) => opWaits(o) || !(o.status === "undone" && o.lapsed));
+  const standing = real.filter((o) => opWaits(o) || o.status !== "undone");
+  return standing.length ? standing : real;
+}
+
 /** The row's second line; files handed in with it that couldn't be read are counted at its end (each is named, with why, in the row). */
 function subLine(item: S["ChangeItem"], t: T, tn: TN): string {
   const unread = item.unread_parts?.length ?? 0;
@@ -1216,7 +1224,7 @@ function resultLine(item: S["ChangeItem"], t: T, tn: TN): string {
   if (item.state === "queued" || item.state === "running") return t(key("waiting"), { when });
   if (item.dismissed) return t(wasAnswered(item) ? "changes.sub.answered.question" : key("dismissed"), { when });
   if (item.state === "needs_you" || item.state === "failed") return item.waiting ? t(key("stopped_why"), { when, why: firstLine(item.waiting) }) : t(key("stopped"), { when });
-  const ops = item.changeset?.ops ?? [];
+  const ops = toldSteps(item.changeset?.ops ?? []);
   const held = ops.filter(opWaits).length;
   const refused = ops.filter((o) => o.status === "refused").length;
   const applied = ops.filter((o) => o.status === "applied").length;

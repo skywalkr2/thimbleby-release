@@ -30,6 +30,7 @@ from engine import (
     secrets_kept,
     sent_version,
     sides,
+    to_you,
 )
 from engine.blocked import ViewNames, blocker_of, blocker_problem
 from engine.cleaning import normalize
@@ -265,6 +266,10 @@ def _sections(store: Store, cfg: Config, today: date, *, split: bool) -> list[Se
             read_once["written"] = reader.last_writers("question", ("title", "text"))
         return tuple(f for f in ("title", "text") if read_once["written"].get((question, f)) == "pm")
 
+    def their_words(action: str, text: str) -> str:
+        """A to-do's words as its owner reads them in a message from the person."""
+        return to_you.item_words(reader, cfg, action, text)
+
     # The sent message each item's latest copy was matched to, for the row's link to it.
     def sent_link(item: str) -> str | None:
         """The sent message an item's latest copy was matched to, whatever the item's own state (a copy the person sent
@@ -455,6 +460,7 @@ def _sections(store: Store, cfg: Config, today: date, *, split: bool) -> list[Se
                     "side": row_side,
                     "views": row_views,
                     "text": d["text"],
+                    "to_them": their_words(a.id, d["text"]),
                     "secret_left_out": bool(d.get("secret_left_out")),
                     "due": d.get("due"),
                     "due_check": bool(d.get("due") and d.get("due_check")),
@@ -849,7 +855,7 @@ def compose(s: Section, cfg: Config, people: People, outward: secrets_kept.Door)
             bits = [outward(a["project_name"])] if a["project_name"] else []
             if a["due"] and not a.get("due_check"):
                 bits.append("due " + day_words(date.fromisoformat(a["due"]), words.date_format))
-            a["outgoing"] = _outgoing(a, outward(a["text"]), outward)
+            a["outgoing"] = _outgoing(a, outward(a["to_them"]), outward)
             text = plain_dates(a["outgoing"]["text"], words.date_format)
             gap = gap or _left_out_before(a, text)
             lines.append(f"- {text}" + (f" ({', '.join(bits)})" if bits else ""))
@@ -878,7 +884,7 @@ def compose_nudge(s: Section, cfg: Config, people: People, today: date, outward:
             (
                 "action",
                 a["id"],
-                a["text"],
+                a["to_them"],
                 a["chases"],
                 a.get("first_told") or a["told"],
                 None if a["due_check"] else a["due"],
@@ -929,11 +935,20 @@ def compose_nudge(s: Section, cfg: Config, people: People, today: date, outward:
         line = f"{n}. {text}" if len(due) > 1 else text
         if kind == "action" and due_on and date.fromisoformat(str(due_on)) < today:
             line += " " + words.nudge_overdue.format(date=shown(due_on))
+        elif kind == "action" and due_on and len(due) > 1:
+            line += " " + words.nudge_due.format(date=shown(due_on))
         lines.append(line)
     lines.append("")
     only_promises = round_ == 1 and not any(noted)
     if round_ > 1:
         ask = words.nudge_second_ask
+    elif only_promises and all(item[5] and date.fromisoformat(str(item[5])) >= today for item in due):
+        # They have said the day: they are asked whether it stands, never when to expect it.
+        ask = (
+            words.nudge_promise_ask_dated
+            if len(due) > 1
+            else words.nudge_promise_ask_dated_one.format(date=shown(due[0][5]))
+        )
     elif only_promises:
         ask = words.nudge_promise_ask if len(due) > 1 else words.nudge_promise_ask_one
     else:

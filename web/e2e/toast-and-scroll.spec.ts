@@ -97,6 +97,14 @@ test("H5-06, H5-11. a message sits clear of the title, the header and the step's
   expect(await page.locator("[data-step-footer]").count(), "the step has its footer").toBe(1);
   await toastClearOfTheFrame(page, "a setup step");
 
+  // The message is closed from the keyboard: the cursor goes back to the page as a whole, which draws no frame around itself (S-3110).
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await toasts.getByRole("button", { name: "Undo" }).last().focus();
+  await page.keyboard.press("Escape");
+  await expect(main).toBeFocused();
+  expect(await main.evaluate((el) => el.matches(":focus-visible")), "the browser would draw a ring here").toBe(true);
+  expect(await main.evaluate((el) => [getComputedStyle(el).boxShadow, getComputedStyle(el).outlineStyle]), "no frame around the step").toEqual(["none", "none"]);
+
   // Today: a message from putting the setup line away, with Undo.
   await page.setViewportSize({ width: 1440, height: 1300 });
   await toToday(page);

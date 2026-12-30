@@ -278,7 +278,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             older_waits=(
                 True
                 if source_intake.intake_run(held, source.id) is not None
-                and source_intake.older_mail_waits(now_cfg, store, source)
+                and source_intake.reach_unanswered(now_cfg, store, source)
                 else None
             ),
             look_back_choices=list(now_cfg.watch.look_back_choices)
@@ -288,6 +288,7 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                 ws, store, now_cfg, source, signed_in=account not in ("signed_out", "expired")
             )
             or None,
+            full_read_later=source_intake.full_read_later(now_cfg, store, source) or None,
             full_read_choices=list(now_cfg.watch.full_read_choices),
             full_read_chosen=source_intake.answers_ahead(ws).get(source.id),
             older_read=OlderReadView(**older)
@@ -392,11 +393,11 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
 
     @r.post("/watch/{source_id}/intake/go")
     def intake_go(source_id: str) -> IntakeStarted:
-        """The person's go for a newly added source's intake: every request held for the go starts, and the worker
+        """The person's go for a newly added source's intake: every request held for its account starts, and the worker
         sorts the mail that waits for sorting before any of it runs. Nothing is asked of the assistant here."""
         need_source(source_id)
         try:
-            started = source_intake.grant_go(ws, store, current(), source_id, by=People(store, current()).pm)
+            started = source_intake.start_account(ws, store, current(), source_id, by=People(store, current()).pm)
         except StoreError as err:
             raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         if started:
