@@ -98,7 +98,8 @@ export function useReady(): string | null {
     // A new address starts the wait again: its screen has not drawn yet, whatever was ready before.
     setReady(null);
     if (!idle) return;
-    const timer = setTimeout(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const decide = () => {
       const quiet = client.isFetching({ predicate: counts }) === 0 && client.isMutating() === 0 && pending === 0;
       if (quiet) {
         settled.current = hash;
@@ -106,7 +107,10 @@ export function useReady(): string | null {
         leaveFetching(client);
       }
       setReady(quiet ? hash : null);
-    }, 0);
+      // A read may start and end before this page is told of either: it is looked at again, since nothing else would bring it back here.
+      if (!quiet) timer = setTimeout(decide, 50);
+    };
+    timer = setTimeout(decide, 0);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `counts` only reads the address and the ref, both current when the timer runs
   }, [idle, hash, client]);

@@ -12,13 +12,13 @@ const SCREENS = [
   "records/people", "records/files", "records/notes", "records/knowledge", "settings", "settings/ai", "settings/connections", "guide", "quality",
 ];
 
-// A walk that finds something finds it again: a second try would only take twice as long.
-test.describe.configure({ retries: 0 });
+// A walk that finds something finds it again: a second try would only take twice as long. Its time covers opening the browser too,
+// whose first window can take over a minute on a computer that has just finished other work.
+test.describe.configure({ retries: 0, timeout: 600_000 });
 
 test.describe.configure({ mode: "parallel" });
 for (const [width, bar, takes] of [[1290, false, "none"], [1290, true, "room"], [1000, false, "none"], [1000, true, "room"]] as const) {
   test(`every main screen, the header's menus and the search are drawn whole at ${width}px with a scroll bar that takes ${takes}, each row as tall as what it holds`, async ({ page, baseURL }, info) => {
-    test.setTimeout(600_000);
     await showBars(page, bar ? 16 : 0);
     await page.setViewportSize({ width, height: 860 });
     const made = await seeded(page, baseURL);

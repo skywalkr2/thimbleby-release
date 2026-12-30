@@ -140,3 +140,21 @@ test("reads the event stream starts for another's change do not keep the mark of
   act(() => again("changed"));
   await waitFor(() => expect(main).toHaveAttribute("data-ready", "#work/stages"));
 });
+
+test("a read that starts and ends while the mark is being decided puts it off for a moment, never for good", async () => {
+  location.hash = "#today";
+  const client = new QueryClient();
+  const { container } = render(
+    <QueryClientProvider client={client}>
+      <main id="main">
+        <ReadyMark />
+      </main>
+    </QueryClientProvider>,
+  );
+  // The read starts after the page was found idle, is on its way when the mark is decided, and has ended before anybody is told it began.
+  let answer!: (v: string) => void;
+  const quick = new Promise<string>((r) => (answer = r));
+  setTimeout(() => answer("quick"), 0);
+  void client.fetchQuery({ queryKey: ["quick"], queryFn: () => quick });
+  await waitFor(() => expect(container.querySelector("main")).toHaveAttribute("data-ready", "#today"));
+});
