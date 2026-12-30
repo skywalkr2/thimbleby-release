@@ -1,9 +1,8 @@
 // A review happens on Today (design 7.7; the UI/UX reviewer's second pass, G2, G11 and G12, checks U14, U17 and U18): Look over
-// opens a batch in the details and never leaves Today, Dismiss takes the line away without adding one, a phone gives
+// opens a batch in the panel at the window's right edge and never leaves Today, Dismiss takes the line away without adding one, a phone gives
 // a line's title its width (at least 25 characters at 390px), and a row's action is tonal in both themes with only the line
 // that has the cursor filled. The queue is served by the test, so the checks are of the screen and not of the demo's data;
 // it has the server of Today's capacity, which no other scenario has added lines to.
-// A review opens over Today at 960px (below the width from which it opens in the right column, see today-rail.spec.ts).
 import { expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { test } from "./test";
@@ -80,7 +79,7 @@ test("a review opens beside Today at every window but a phone's, with one scroll
   await signIn(page);
   const open = page.locator('[data-queue-line="review"]').getByRole("button", { name: "Look over", exact: true });
   const sheet = page.locator("[data-review-sheet]");
-  for (const [width, wide] of [[960, 640], [700, 640], [640, 640], [390, 390]] as const) {
+  for (const [width, wide] of [[1440, 640], [960, 640], [700, 640], [640, 640], [390, 390]] as const) {
     await page.setViewportSize({ width, height: 670 });
     await open.click();
     await expect(sheet.getByRole("heading", { name: /^Remember 'Tidemark 1/ })).toHaveText(`Remember 'Tidemark 1: ${MEANING}'?`);
@@ -105,19 +104,6 @@ test("a review opens beside Today at every window but a phone's, with one scroll
     await expect(sheet).toHaveCount(0);
     await expect(open).toBeFocused();
   }
-  // In a wider window it is in the right column, with the list beside it.
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await open.click();
-  const rail = page.locator("[data-today-rail]");
-  await expect(rail.getByRole("heading", { name: /^Remember '/ })).toHaveCount(6);
-  await expect(sheet).toHaveCount(0);
-  const column = await page.evaluate(() => {
-    const list = document.querySelector("[data-queue-line]")!.closest("[data-region]")!.getBoundingClientRect();
-    const panel = document.querySelector("[data-today-rail] aside")!.getBoundingClientRect();
-    return { beside: panel.left >= list.right, sideways: Math.max(0, document.documentElement.scrollWidth - window.innerWidth) };
-  });
-  expect(column).toEqual({ beside: true, sideways: 0 });
-  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/review-words-1440.png` });
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
@@ -166,7 +152,7 @@ test("a list of twenty mixed things says of each what is asked, why and what a y
       const line = page.locator('[data-queue-line="intake_review"]');
       await expect(line).toContainText("17 to answer from your inbox");
       await line.getByRole("button", { name: "Look over", exact: true }).click();
-      const pane = page.locator(width === 960 ? "[data-review-sheet]" : "[data-today-rail] aside");
+      const pane = page.locator("[data-review-sheet]");
       await expect(pane.getByRole("heading", { name: "17 to answer from your inbox" })).toBeVisible();
       await expect(pane.locator("[data-held-decision]")).toHaveCount(17);
       await expect(pane.getByRole("button", { name: /^Add as a to-do: / })).toHaveCount(3);
@@ -215,6 +201,11 @@ test("a list of twenty mixed things says of each what is asked, why and what a y
   await page.locator('[data-queue-line="intake_review"]').getByRole("button", { name: "Look over", exact: true }).click();
   await page.getByRole("region", { name: "Close 'Send the hall deposit'?" }).getByRole("button", { name: "Close it", exact: true }).click();
   await expect.poll(() => answered).toContain("changesets/CS-50/ops/0/release");
+  // The panel is closed before the list under it changes. Closing steps the browser back over the panel's own entry, and a step back
+  // while the page is being loaded again would call that load off.
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-review-sheet]")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window.history.state as { backCloses?: number } | null)?.backCloses ?? null)).toBeNull();
   // One thing opened by itself reads the same way under its question.
   await serve(page, () => [{ ...mixed.items[1], group: "decide" }]);
   for (const [width, height] of [[960, 670], [1440, 900]] as const) {
@@ -225,6 +216,9 @@ test("a list of twenty mixed things says of each what is asked, why and what a y
     await one.getByText("Change the due date of 'Return the signed lease' to Fri, Oct 23?").click();
     const decision = page.locator("[data-held-decision]");
     await expect(decision).toContainText("Yes: Its due date changes from Tue, Oct 20 to Fri, Oct 23.");
+    // It opens under its own row, not in the panel.
+    await expect(one.locator("[data-inset] [data-held-decision]")).toHaveCount(1);
+    await expect(page.locator("[data-review-sheet]")).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/one-asked-${width}.png` });
   }

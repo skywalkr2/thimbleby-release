@@ -1,6 +1,8 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { S } from "../lib/api";
 import { actFixture } from "../lib/acts-fixtures";
 import { day, dayAndTime } from "../lib/dates";
@@ -14,7 +16,7 @@ function renderApp(ui: Parameters<typeof render>[0], overrides: Parameters<typeo
   shown.client.setQueryData(["runtime-config"], rcFixture({ rail_rows: rows }));
   return shown;
 }
-import { BriefCard, hasBrief } from "./BriefCard";
+import { BriefCard, BriefLink, hasBrief } from "./BriefCard";
 
 // The brief (design 6.32): the form that is due, as a card at the top of Today. Each section in order with its heading, a
 // line worded from its kind, a line that waits for the person's yes titled as Today's own line is and opening it, an empty
@@ -104,17 +106,26 @@ const MONDAY: Brief = {
   message: { state: "none", to: [{ person: "PER-9", name: "Lena Example" }] },
 };
 
-async function show(brief: Brief, extra: Routes = {}, over: { unnamed?: boolean } = {}, rows = 50) {
+async function show(brief: Brief, extra: Routes = {}, over: { unnamed?: boolean } = {}, rows = 50, onOpenView?: (view: string) => void) {
   const calls = fakeApi({ "GET brief": () => brief, "GET today/queue": () => [NUDGE], ...extra });
   const onOpenRecord = vi.fn();
-  renderApp(<BriefCard workspace="ws" onOpenRecord={onOpenRecord} />, {}, over, rows);
-  if (brief.form !== null) {
+  renderApp(
+    <>
+      <BriefLink workspace="ws" />
+      <BriefCard workspace="ws" onOpenRecord={onOpenRecord} onOpenView={onOpenView} />
+    </>,
+    {},
+    over,
+    rows,
+  );
+  if (brief.form !== null && window.localStorage.getItem(`brief-closed:ws:${brief.form}:${brief.day}`) === null) {
     await waitFor(() => {
-      const card = document.querySelector<HTMLElement>("[data-brief], [data-brief-closed]");
+      const card = document.querySelector<HTMLElement>("[data-brief]");
       if (!card) throw new Error("The brief has not loaded");
-      const toggle = card.querySelector<HTMLButtonElement>("h2 button[aria-controls]");
-      if (toggle?.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
     });
+    // A test that isn't about how much the card holds sees every group and line.
+    const more = rows === 50 ? screen.queryByRole("button", { name: /^Show \d+ more$/ }) : null;
+    if (more) fireEvent.click(more);
   }
   return { calls, onOpenRecord };
 }
@@ -122,6 +133,8 @@ async function show(brief: Brief, extra: Routes = {}, over: { unnamed?: boolean 
 beforeEach(() => window.localStorage.clear());
 afterEach(() => cleanup());
 
+/** The day's one sentence at the top of the card. */
+const sentenceOf = () => document.querySelector<HTMLElement>("[data-brief-sentence]");
 const sectionsOf = () => Array.from(document.querySelectorAll<HTMLElement>("[data-section]"));
 const headings = () => sectionsOf().map((s) => within(s).getByRole("heading", { level: 3 }).textContent);
 
@@ -136,37 +149,27 @@ test("every kind of line is worded from the sheet: one fact each, the day and th
   await show(MORNING);
   await screen.findByRole("heading", { level: 2, name: "Morning brief" });
   expect(headings()).toEqual(["Changed overnight", "At risk today", "Needs your yes"]);
-  expect(screen.getByText(`${SENDER} moved Send the draft to Thu, Oct 22`)).toBeInTheDocument();
+  // The first change is the day's one sentence, and the list under it doesn't say it again.
+  expect(sentenceOf()).toHaveTextContent(`${SENDER} moved Send the draft to Thu, Oct 22.`);
+  expect(screen.getAllByText(/moved Send the draft/)).toHaveLength(1);
   expect(screen.getByText(/Print call moved from Tue, Oct 20 2:00 PM to Fri, Oct 23 at 10:00 AM/)).toBeInTheDocument();
   expect(screen.getByText("Send the estimate is due today at 12:00 PM")).toBeInTheDocument();
   expect(screen.getByText("for Oren Example")).toBeInTheDocument();
   expect(screen.getByText("Dev Example: the measurements is a day late")).toBeInTheDocument();
   expect(screen.getByText("Call and Dentist overlap by 30 minutes on Tue, Oct 20 from 10:30 AM")).toBeInTheDocument();
-  expect(screen.queryByText(/done|progress|so far/i)).toBeNull();
+  for (const part of [sentenceOf()!, ...sectionsOf()]) expect(part).not.toHaveTextContent(/done|progress|so far/i);
 });
 
 test("changed facts keep their evidence", async () => {
+  const fact = (id: string, text: string, detail: string) => line({ key: `fact:${id}`, kind: "fact", text, detail, link: { kind: "fact", id } });
   await show({
     ...MORNING,
-    sections: [
-      {
-        key: "changed",
-        more: 0,
-        lines: [
-          line({
-            key: "fact:FACT-91",
-            kind: "fact",
-            text: "The studio renewal letter says Friday is the last day to cancel",
-            detail: "Friday 30 October is the last day to cancel",
-            link: { kind: "fact", id: "FACT-91" },
-          }),
-        ],
-      },
-    ],
+    sections: [{ key: "changed", more: 0, lines: [fact("FACT-90", "The fair opens on Monday", "opens on Monday"), fact("FACT-91", "The studio renewal letter says Friday is the last day to cancel", "Friday 30 October is the last day to cancel")] }],
   });
-  // The day's sentence says it once at the top of the card; the line in the changed section says it as a line.
+  // The day's sentence says the first in its own words; the others are lines with the words they rest on.
   await waitFor(() => expect(sectionsOf()).toHaveLength(1));
-  expect(await within(sectionsOf()[0]).findByText(/The studio renewal letter says Friday is the last day to cancel.*Friday 30 October is the last day to cancel/)).toBeInTheDocument();
+  expect(sentenceOf()).toHaveTextContent("The fair opens on Monday.");
+  expect(within(sectionsOf()[0]).getByText(/The studio renewal letter says Friday is the last day to cancel.*Friday 30 October is the last day to cancel/)).toBeInTheDocument();
 });
 
 test("a requested action names who asked and opens the linked calendar entry", async () => {
@@ -189,9 +192,8 @@ test("a requested action names who asked and opens the linked calendar entry", a
       },
     ],
   });
-  const requested = await screen.findByText(`${SENDER} asked to move your call to Friday at 10`);
-  const row = requested.closest("li") as HTMLElement;
-  await user.click(within(row).getByRole("button", { name: "Open" }));
+  // It is the first change of the day, so it is the sentence, and the sentence opens it.
+  await user.click(await screen.findByRole("button", { name: `${SENDER} asked to move your call to Friday at 10.` }));
   expect(onOpenRecord).toHaveBeenCalledWith("event", "EVT-1");
 });
 
@@ -203,18 +205,18 @@ test("a line that waits for the person's yes is titled as Today's own line and s
   expect(screen.getByText("And 2 more.")).toBeInTheDocument();
 });
 
-test("Open on a yes line opens Today's own line; on another it opens its record", async () => {
+test("a line's own words open it: Today's own line for one that waits for a yes, its record for another", async () => {
   const user = userEvent.setup();
   const revealed = vi.fn((event: Event) => event.preventDefault());
   window.addEventListener("reveal-row", revealed);
   const { onOpenRecord } = await show(MORNING);
-  const yes = (await screen.findByText("Follow up with Dev Example")).closest("li") as HTMLElement;
-  await user.click(within(yes).getByRole("button", { name: "Open" }));
+  await user.click(await screen.findByRole("button", { name: "Follow up with Dev Example" }));
   expect((revealed.mock.calls[0][0] as CustomEvent).detail).toEqual({ type: "line", id: "nudge:PER-2" });
   expect(onOpenRecord).not.toHaveBeenCalled();
-  const risk = screen.getByText("Send the estimate is due today at 12:00 PM").closest("li") as HTMLElement;
-  await user.click(within(risk).getByRole("button", { name: "Open" }));
+  await user.click(screen.getByRole("button", { name: "Send the estimate is due today at 12:00 PM" }));
   expect(onOpenRecord).toHaveBeenCalledWith("action", "ACT-1");
+  // A line about nothing that can be opened is words alone.
+  expect(screen.queryByRole("button", { name: /^Call and Dentist overlap/ })).toBeNull();
   window.removeEventListener("reveal-row", revealed);
 });
 
@@ -234,38 +236,31 @@ const COUNTED: Brief = {
   ],
 };
 
-test("what Today already has is counted, never listed: '1 thing needs you, 1 clash today', each linking to its first line", async () => {
+test("what is late and what clashes on Today is counted, never listed, last of the groups, and never how many things need you", async () => {
   const user = userEvent.setup();
   const revealed = vi.fn((event: Event) => event.preventDefault());
   window.addEventListener("reveal-row", revealed);
   await show(COUNTED);
   expect(await screen.findByRole("heading", { level: 3, name: "On Today" })).toBeInTheDocument();
-  expect(screen.getByText("1 thing needs you")).toBeInTheDocument();
+  expect(headings()).toEqual(["Changed overnight", "On Today"]);
+  expect(screen.queryByText(/things? needs? you/)).toBeNull();
   expect(screen.getByText("1 thing is late")).toBeInTheDocument();
-  expect(screen.getByText("1 clash today")).toBeInTheDocument();
   // No line of Today is written out again.
   expect(screen.queryByText(/Follow up with|overlap by|a day late/)).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Show: 1 clash today" }));
+  await user.click(screen.getByRole("button", { name: "1 clash today" }));
   expect((revealed.mock.calls[0][0] as CustomEvent).detail).toEqual({ type: "line", id: "clash:EVT-1:EVT-2:2026-10-20" });
   window.removeEventListener("reveal-row", revealed);
 });
 
-test("the count of what needs you says what each thing is about, and the morning brief tells the server it was shown, once", async () => {
-  const named: Brief = {
-    ...COUNTED,
-    day: "2026-10-21",
-    sections: [{ key: "today", more: 0, lines: [line({ key: "today:need", kind: "on_today", change: "need", count: 1, queue: "nudge:PER-2", subjects: ["Pick the printer"] })] }],
-  };
+test("the morning brief tells the server it was shown, once", async () => {
   const seen = vi.fn(() => ({ ok: "seen" }));
-  await show(named, { "POST brief/seen": seen });
-  expect(await screen.findByText("Pick the printer")).toBeInTheDocument();
+  await show({ ...MORNING, day: "2026-10-21" }, { "POST brief/seen": seen });
+  await screen.findByRole("heading", { level: 2, name: "Morning brief" });
   await waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
-});
-
-test("the brief's count of what needs you is the number Today's heading shows", async () => {
-  const more = ["a", "b", "c"].map((k) => queued({ key: `nudge:${k}`, group: "send", kind: "nudge" }));
-  await show(COUNTED, { "GET today/queue": () => more });
-  expect(await screen.findByText("3 things need you")).toBeInTheDocument();
+  cleanup();
+  await show({ ...MORNING, day: "2026-10-21" }, { "POST brief/seen": seen });
+  await screen.findByRole("heading", { level: 2, name: "Morning brief" });
+  expect(seen).toHaveBeenCalledTimes(1);
 });
 
 /** The card's own actions are in its menu, after its one primary: opens it and picks one. */
@@ -283,7 +278,9 @@ test("the week's briefing is offered by a name that fits any day, and Not this w
     "POST brief/weekly/undismiss": () => ({ ok: "offered" }),
   });
   renderApp(<BriefCard workspace="ws" onOpenRecord={() => undefined} />);
-  expect(await screen.findByRole("button", { name: "Show this week's briefing" })).toBeInTheDocument();
+  await user.click(await screen.findByRole("button", { name: /^More actions for / }));
+  expect(screen.getByRole("menuitem", { name: "Show this week's briefing" })).toBeInTheDocument();
+  await user.keyboard("{Escape}");
   expect(screen.queryByText(/Monday/)).toBeNull();
   await fromMenu(user, "Not this week");
   await waitFor(() => expect(calls.some((c) => c.route === "POST brief/weekly/dismiss")).toBe(true));
@@ -292,11 +289,10 @@ test("the week's briefing is offered by a name that fits any day, and Not this w
 });
 
 test("no offer of the week's briefing when it is not among the forms due", async () => {
-  await show(MORNING);
+  await show(MORNING, {}, {}, 50, vi.fn());
   await screen.findByRole("heading", { level: 2, name: "Morning brief" });
   await userEvent.setup().click(await screen.findByRole("button", { name: /^More actions for / }));
-  expect(screen.queryByRole("menuitem", { name: "Not this week" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Show this week's briefing" })).toBeNull();
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Open the full briefing"]);
 });
 
 test("a quiet day is one line and no section", async () => {
@@ -333,28 +329,41 @@ test("the wrap-up's count of the person's overdue to-dos opens the to-dos list o
   fakeApi({ "GET brief": () => ({ ...EVENING, sections: [{ key: "carried", more: 0, lines: [line({ key: "carried_late", kind: "carried_late", person: "P-1", you: true, count: 2 })] }] }), "GET today/queue": () => [] });
   const onOpenView = vi.fn();
   renderApp(<BriefCard workspace="ws" onOpenRecord={vi.fn()} onOpenView={onOpenView} />);
-  await user.click(await screen.findByRole("button", { name: "Show: 2 of your to-dos are overdue" }));
+  await user.click(await screen.findByRole("button", { name: "2 of your to-dos are overdue" }));
   expect(screen.queryByText("Nothing carries over to tomorrow.")).toBeNull();
   expect(onOpenView).toHaveBeenCalledWith("work/open");
   expect(takeFilters()).toEqual({ project: "", person: "P-1", state: "overdue" });
 });
 
-test("closing the card for the day hides it, is remembered for that day only, and records nothing", async () => {
+test("Done reading closes the card for that day only: nothing is drawn, its name is a link, and nothing is recorded", async () => {
   const user = userEvent.setup();
   const { calls } = await show(MORNING);
-  await fromMenu(user, "Close for today");
+  expect(document.querySelector("[data-brief-link]")).toBeNull();
+  await user.click(await screen.findByRole("button", { name: "Done reading" }));
   expect(document.querySelector("[data-brief]")).toBeNull();
+  expect(screen.getByRole("button", { name: "Morning brief" })).toHaveAttribute("data-brief-link", "morning");
   expect(window.localStorage.getItem("brief-closed:ws:morning:2026-10-20")).toBe("1");
   expect(calls.filter((c) => (c.route.startsWith("POST") || c.route.startsWith("PUT")) && c.route !== "POST brief/seen")).toEqual([]);
   cleanup();
   await show(MORNING);
-  await waitFor(() => expect(document.querySelector("[data-brief]")).toBeNull());
+  expect(await screen.findByRole("button", { name: "Morning brief" })).toHaveAttribute("data-brief-link", "morning");
+  expect(document.querySelector("[data-brief]")).toBeNull();
   cleanup();
   await show({ ...MORNING, day: "2026-10-21" });
   expect(await screen.findByRole("heading", { level: 2, name: "Morning brief" })).toBeInTheDocument();
   cleanup();
   await show({ ...EVENING });
   expect(await screen.findByRole("heading", { level: 2, name: "Evening wrap-up" })).toBeInTheDocument();
+});
+
+test("there is no way back to a brief that isn't there: none due, or one with nothing in it", async () => {
+  window.localStorage.setItem("brief-closed:ws:morning:2026-10-20", "1");
+  for (const brief of [{ ...QUIET, form: null, forms: [] }, QUIET]) {
+    const calls = (await show(brief as Brief)).calls;
+    await waitFor(() => expect(calls.some((c) => c.route === "GET brief")).toBe(true));
+    expect(document.querySelector("[data-brief-link], [data-brief]")).toBeNull();
+    cleanup();
+  }
 });
 
 test("the morning form is named by the time of day: Morning brief before noon, Afternoon brief after", async () => {
@@ -373,33 +382,47 @@ test("the morning form is named by the time of day: Morning brief before noon, A
   }
 });
 
-test("closing the card for the day has Undo, and a button in its place brings the brief back", async () => {
+test("closing the card has Undo, and the link with its name brings it back with the cursor on its heading", async () => {
   const user = userEvent.setup();
   await show(MORNING);
-  await fromMenu(user, "Close for today");
+  await user.click(await screen.findByRole("button", { name: "Done reading" }));
   expect(document.querySelector("[data-brief]")).toBeNull();
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   expect(await screen.findByRole("heading", { level: 2, name: "Morning brief" })).toBeInTheDocument();
   expect(window.localStorage.getItem("brief-closed:ws:morning:2026-10-20")).toBeNull();
-  await fromMenu(user, "Close for today");
-  await user.click(await screen.findByRole("button", { name: "Show the morning brief" }));
-  expect(await screen.findByRole("heading", { level: 2, name: "Morning brief" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Done reading" }));
+  await user.click(await screen.findByRole("button", { name: "Morning brief" }));
+  const back = await screen.findByRole("heading", { level: 2, name: "Morning brief" });
+  await waitFor(() => expect(back).toHaveFocus());
+  expect(document.querySelector("[data-brief-link]")).toBeNull();
   expect(window.localStorage.getItem("brief-closed:ws:morning:2026-10-20")).toBeNull();
 });
 
-test("on a quiet day the card has no buttons for the other forms, and on a day with something in it it has them", async () => {
-  const forms: Brief["forms"] = ["morning", "evening", "monday"];
-  await show({ ...QUIET, forms, message: { state: "none", to: [{ person: "PER-9", name: "Lena Example" }] } });
+test("Done reading on another form closes the one that is due too, and Undo brings back the form that was shown", async () => {
+  const user = userEvent.setup();
+  await show({ ...MONDAY }, { "GET brief?form=morning": () => ({ ...MORNING, day: MONDAY.day, forms: ["monday", "morning"] }) });
+  await fromMenu(user, "Show the morning brief");
+  await screen.findByRole("heading", { level: 2, name: "Morning brief" });
+  await user.click(screen.getByRole("button", { name: "Done reading" }));
+  expect(document.querySelector("[data-brief]")).toBeNull();
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
   expect(await screen.findByRole("heading", { level: 2, name: "Morning brief" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /^Show the/ })).toBeNull();
-  // Closing for the day is still there, in the card's menu.
-  await userEvent.setup().click(screen.getByRole("button", { name: /^More actions for / }));
-  expect(screen.getByRole("menuitem", { name: "Close for today" })).toBeInTheDocument();
-  await userEvent.setup().keyboard("{Escape}");
+});
+
+test("on a quiet day the menu offers no other forms, and on a day with something in it it does", async () => {
+  const user = userEvent.setup();
+  const forms: Brief["forms"] = ["morning", "evening", "monday"];
+  const menu = async () => {
+    await user.click(await screen.findByRole("button", { name: /^More actions for / }));
+    return screen.getAllByRole("menuitem").map((item) => item.textContent);
+  };
+  await show({ ...QUIET, forms, message: { state: "none", to: [{ person: "PER-9", name: "Lena Example" }] } }, {}, {}, 50, vi.fn());
+  expect(await menu()).toEqual(["Open the full briefing"]);
+  expect(screen.queryByRole("menuitem", { name: /^Close/ })).toBeNull();
+  await user.keyboard("{Escape}");
   cleanup();
-  await show({ ...MORNING, forms });
-  expect(await screen.findByRole("button", { name: "Show the evening wrap-up" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Show this week's briefing" })).toBeInTheDocument();
+  await show({ ...MORNING, forms }, {}, {}, 50, vi.fn());
+  expect(await menu()).toEqual(["Open the full briefing", "Show the evening wrap-up", "Show this week's briefing", "Not this week"]);
 });
 
 test("another form that is due can be shown from the card", async () => {
@@ -407,10 +430,11 @@ test("another form that is due can be shown from the card", async () => {
   const calls = fakeApi({ "GET brief": () => MONDAY, "GET brief?form=morning": () => ({ ...MORNING, forms: ["monday", "morning"] }), "GET today/queue": () => [NUDGE] });
   renderApp(<BriefCard workspace="ws" onOpenRecord={() => undefined} />);
   expect(await screen.findByRole("heading", { level: 2, name: "This week's briefing" })).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Show the morning brief" }));
+  await fromMenu(user, "Show the morning brief");
   expect(await screen.findByRole("heading", { level: 2, name: "Morning brief" })).toBeInTheDocument();
   expect(calls.some((c) => c.route === "GET brief?form=morning")).toBe(true);
-  expect(screen.getByRole("button", { name: "Show this week's briefing" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /^More actions for / }));
+  expect(screen.getByRole("menuitem", { name: "Show this week's briefing" })).toBeInTheDocument();
 });
 
 test("the Monday briefing holds the week ahead card in place of a rule-made list of the week, and nothing from Today is repeated", async () => {
@@ -860,7 +884,7 @@ test("a promise whose words name a meeting today says so, with who owes it and w
 
 test("a title with a raw date in it never shows it in the brief: the date is written as elsewhere", async () => {
   await show({ ...MORNING, sections: [{ key: "risk", more: 0, lines: [line({ key: "own:ACT-9", kind: "own_due", text: "Send the venue list by 2026-11-02", state: "today", day: "2026-10-20", days: 0 })] }] });
-  expect(await screen.findByText(`Send the venue list by ${day("2026-11-02")} is due today`)).toBeInTheDocument();
+  await waitFor(() => expect(sentenceOf()).toHaveTextContent(`Send the venue list by ${day("2026-11-02")} is due today`));
   expect(document.body.textContent).not.toMatch(/2026-11-02/);
 });
 
@@ -879,51 +903,33 @@ test("a suggestion that waited for the brief is worded as the brief's own line a
   const onOpenView = vi.fn();
   fakeApi({ "GET brief": () => MORE, "GET today/queue": () => [] });
   renderApp(<BriefCard workspace="ws" onOpenRecord={vi.fn()} onOpenView={onOpenView} />);
-  await user.click(await screen.findByRole("button", { name: "Morning brief" }));
-  expect(await screen.findByText("Decide whether you are still doing: Tidy the style sheet")).toBeInTheDocument();
-  const item = screen.getByText("Decide whether you are still doing: Tidy the style sheet").closest("li")!;
-  await user.click(within(item).getByRole("button", { name: "Open" }));
+  await user.click(await screen.findByRole("button", { name: "Decide whether you are still doing: Tidy the style sheet" }));
   expect(onOpenView).toHaveBeenCalledWith("work/open");
 });
 
-test("the brief opens with a short summary under its title, before the sections, and Close for today is in its menu", async () => {
-  await show(MONDAY);
-  const summary = await screen.findByText("2 more things are already on Today.");
-  expect(summary).toHaveAttribute("data-brief-summary");
-  expect(screen.getByRole("button", { name: "This week's briefing" })).toHaveAttribute("aria-expanded", "true");
-  const section = document.querySelector("[data-section]")!;
-  expect(summary.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+test("the brief is open where it is not a phone, with no fold and no count of what is on Today", async () => {
+  await show({ ...MORNING, on_today: 2 });
+  const heading = await screen.findByRole("heading", { level: 2, name: "Morning brief" });
+  expect(within(heading).queryByRole("button")).toBeNull();
+  expect(screen.getByRole("heading", { name: "Changed overnight" })).toBeInTheDocument();
+  expect(screen.queryByText(/already on Today/)).toBeNull();
 });
 
-test("the morning brief starts folded behind its summary and opens on request", async () => {
-  const user = userEvent.setup();
-  fakeApi({ "GET brief": () => ({ ...MORNING, on_today: 2 }), "GET today/queue": () => [NUDGE] });
-  renderApp(<BriefCard workspace="ws" onOpenRecord={vi.fn()} />);
-
-  const summary = await screen.findByText("2 more things are already on Today.");
-  const toggle = screen.getByRole("button", { name: "Morning brief" });
-  expect(toggle).toHaveAttribute("aria-expanded", "false");
-  expect(summary).toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Changed overnight" })).toBeNull();
-
-  await user.click(toggle);
-  expect(toggle).toHaveAttribute("aria-expanded", "true");
-  expect(await screen.findByRole("heading", { name: "Changed overnight" })).toBeInTheDocument();
-});
-
-test("r4-t6: on the phone a folded card is its title and its menu on one line; the other form's button comes when it unfolds", async () => {
+test("r4-t6: on the phone a folded card is its title and its menu, which closes it, on one line; Done reading comes when it unfolds", async () => {
   const user = userEvent.setup();
   document.documentElement.setAttribute("data-narrow", "");
-  try {
-    fakeApi({ "GET brief": () => ({ ...MORNING, forms: ["morning", "evening"], on_today: 2 }), "GET today/queue": () => [NUDGE] });
-    renderApp(<BriefCard workspace="ws" onOpenRecord={vi.fn()} />);
-    const toggle = await screen.findByRole("button", { name: "Morning brief" });
-    expect(screen.queryByRole("button", { name: /^Show the/ })).toBeNull();
-    await user.click(toggle);
-    expect(await screen.findByRole("button", { name: /^Show the/ })).toBeInTheDocument();
-  } finally {
-    document.documentElement.removeAttribute("data-narrow");
-  }
+  await show({ ...MORNING, forms: ["morning", "evening"] });
+  const toggle = await screen.findByRole("button", { name: "Morning brief" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(sentenceOf()).toBeNull();
+  expect(screen.queryByRole("button", { name: "Done reading" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /^More actions for / }));
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Done reading", "Show the evening wrap-up"]);
+  await user.keyboard("{Escape}");
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(sentenceOf()).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Done reading" })).toBeInTheDocument();
 });
 
 test("a promise Today already has a line for stays in the week's list, marked on Today", async () => {
@@ -968,18 +974,29 @@ test("a brief line says its day once, with no full stop before a comma, and a lo
   expect(screen.getByText(/^Print, sign and mail the signed form to the council office at…, now due Thu, Oct 22$/)).toBeInTheDocument();
 });
 
-test("the card holds ui.today.rail_rows lines and says how many more, which open on request", async () => {
+test("the card opens on two groups and six lines at most, and one press shows every group and line", async () => {
   const user = userEvent.setup();
-  await show(EVENING, {}, {}, 3);
+  const done = (n: number) => line({ key: `done:ACT-${n}`, kind: "done", text: `item ${n}`, you: true });
   const lines = () => document.querySelectorAll("[data-section] li").length;
-  await waitFor(() => expect(lines()).toBe(3));
-  expect(sectionsOf().map((s) => s.dataset.section)).toEqual(["done", "moved"]);
-  const more = screen.getByRole("button", { name: "Show 2 more" });
-  await user.click(more);
+  await show(EVENING, {}, {}, 3);
+  await waitFor(() => expect(sectionsOf().map((s) => s.dataset.section)).toEqual(["done", "moved"]));
+  expect(lines()).toBe(3);
+  await user.click(screen.getByRole("button", { name: "Show 2 more" }));
   expect(lines()).toBe(5);
   expect(sectionsOf()).toHaveLength(4);
   await user.click(screen.getByRole("button", { name: "Show fewer" }));
   expect(lines()).toBe(3);
+  cleanup();
+  // Long groups share the six lines, and a short one leaves its room to the other.
+  const sections = (a: number, b: number) => [
+    { key: "done", more: 0, lines: Array.from({ length: a }, (_, n) => done(n)) },
+    { ...EVENING.sections[1], lines: Array.from({ length: b }, (_, n) => ({ ...EVENING.sections[1].lines[0], key: `moved:${n}` })) },
+  ];
+  await show({ ...EVENING, sections: sections(8, 8) }, {}, {}, 3);
+  await waitFor(() => expect(sectionsOf().map((s) => s.querySelectorAll("li").length)).toEqual([3, 3]));
+  cleanup();
+  await show({ ...EVENING, sections: sections(8, 1) }, {}, {}, 3);
+  await waitFor(() => expect(sectionsOf().map((s) => s.querySelectorAll("li").length)).toEqual([5, 1]));
 });
 
 test("the brief sits in Today's rail, which carries no filled button: on a Monday its goals and message actions are not filled", async () => {
@@ -1078,20 +1095,18 @@ test("the card says the day in one sentence: the first changed line with the con
 test("a day with nothing changed names the next meeting to prepare for", async () => {
   await show({ ...QUIET, quiet: false, coverage: READY, sections: [{ key: "prepare", more: 0, lines: [{ ...PREPARE, related: [] }] }] });
   expect(await screen.findByText(/Next to prepare: Planning call at .*2 open commitments/)).toBeInTheDocument();
-  // The section has its own heading, not another section's.
-  expect(headings()).toEqual(["Coming up"]);
+  // It was the section's one line, so the section isn't there to say it again.
+  expect(headings()).toEqual([]);
 });
 
 const DETAIL = line({ key: "fact:FACT-7", kind: "fact", text: "The studio has a scheduled release at the end of March 2027 and expects every proof back from the printer well before the fair opens in Leipzig", detail: "a scheduled release at the end of March 2027", link: { kind: "fact", id: "FACT-7" } });
-const sentenceOf = () => document.querySelector<HTMLElement>("[data-brief-sentence]");
 
 test("a detail read in a mail opens the day only when nothing of the person's own does, whole and said once (S-2787)", async () => {
   const day = (over: Partial<Brief>, ...rest: Brief["sections"]) => ({ ...QUIET, quiet: false, coverage: READY, ...over, sections: [{ key: "changed", more: 0, lines: [DETAIL] }, ...rest] }) as Brief;
   await show(day({}));
   await waitFor(() => expect(sentenceOf()).toHaveTextContent("The studio has a scheduled release at the end of March 2027 and expects every proof back from the printer well before the fair opens in Leipzig."));
   expect(sentenceOf()!.textContent).not.toMatch(/[“”…]/);
-  // The line in the list says it once too: its own words and the quoted ones are the same words.
-  expect(sectionsOf()[0].textContent).not.toMatch(/“/);
+  expect(sectionsOf()).toHaveLength(0);
   for (const [brief, says] of [
     [day({ next_meeting: line({ key: "meeting:EVT-3", kind: "meeting", text: "Piano lesson", day: "2026-10-20", at: "16:00" }) }), /^Piano lesson is at /],
     [day({}, { key: "risk", more: 0, lines: [line({ key: "own:ACT-1", kind: "own_due", text: "Send the estimate", state: "today", day: "2026-10-20", days: 0 })] }), /^Send the estimate is due today\./],
@@ -1162,28 +1177,28 @@ test("a verified quiet morning says so on what it rests on, and is drawn; a day 
   expect(hasBrief(QUIET, "ws")).toBe(false);
 });
 
-test("with Read the briefing on the card, the other forms are in its menu and the card has one button (S-1398)", async () => {
+test("the other forms are in the card's menu and its one button beside the menu is Done reading (S-1398)", async () => {
   const user = userEvent.setup();
   fakeApi({ "GET brief": () => ({ ...MORNING, forms: ["morning", "monday"] }), "GET today/queue": () => [NUDGE] });
   renderApp(<BriefCard workspace="ws" onOpenRecord={vi.fn()} onOpenView={vi.fn()} />);
   await screen.findByRole("heading", { level: 2, name: "Morning brief" });
   expect(screen.queryByRole("button", { name: "Show this week's briefing" })).toBeNull();
+  expect(Array.from(document.querySelectorAll("[data-brief] [data-variant]")).filter((b) => !b.closest("[data-section]") && b.textContent).map((b) => b.textContent)).toEqual(["Done reading"]);
   await user.click(screen.getByRole("button", { name: /^More actions for / }));
   expect(screen.getByRole("menuitem", { name: "Show this week's briefing" })).toBeInTheDocument();
 });
 
-test("Read the briefing opens the briefing page on the form the card shows", async () => {
+test("Open the full briefing, in the menu, opens the briefing page on the form the card shows", async () => {
   const user = userEvent.setup();
   const onOpenView = vi.fn();
-  fakeApi({ "GET brief": () => ({ ...QUIET, quiet: false, coverage: BEHIND }), "GET today/queue": () => [] });
-  renderApp(<BriefCard workspace="ws" onOpenRecord={vi.fn()} onOpenView={onOpenView} />, {}, {}, 50);
-  const card = await waitFor(() => {
-    const found = document.querySelector<HTMLElement>("[data-brief]");
-    if (!found) throw new Error("no card");
-    return found;
-  });
-  const toggle = card.querySelector<HTMLButtonElement>("h2 button[aria-controls]");
-  if (toggle?.getAttribute("aria-expanded") === "false") await user.click(toggle);
-  await user.click(await screen.findByRole("button", { name: "Read the briefing" }));
+  await show({ ...QUIET, quiet: false, coverage: BEHIND }, {}, {}, 50, onOpenView);
+  await fromMenu(user, "Open the full briefing");
   expect(onOpenView).toHaveBeenCalledWith("briefing/morning");
+});
+
+test("the groups stand side by side by the card's own width, not the window's", () => {
+  const css = readFileSync(join(__dirname, "BriefCard.module.css"), "utf8");
+  expect(css).toMatch(/container-type:\s*inline-size/);
+  expect(css).toMatch(/@container[^{]*\(min-width:\s*600px\)\s*\{[^}]*\.groups/);
+  expect(css).not.toMatch(/@media/);
 });

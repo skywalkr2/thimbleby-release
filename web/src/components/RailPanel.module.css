@@ -1,0 +1,31 @@
+/* The cards of Today's right column (design 7.7): one text edge, 16px in, from the heading to the last line. */
+.body { min-width: 0; padding: 0 var(--space-4) var(--space-3); display: grid; align-content: start; gap: var(--space-2); }
+/* A line that says there is nothing, or what went wrong, stands on the same edge as the rest. */
+.body > [data-empty] { padding: var(--space-1) 0; }
+.foot { border-top: 1px solid var(--border); padding: var(--space-2) var(--space-4); color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
+
+/* "Show 2 more": words at the lines' own edge, never a boxed button. */
+button.more { margin-top: calc(-1 * var(--space-1)); font-size: var(--text-meta); line-height: var(--lh-meta); justify-self: start; text-decoration-line: none; }
+button.more:is(:hover, :focus-visible) { text-decoration-line: underline; }
+
+/* A card folded to one line: its name, then what is in it. */
+.fold { min-width: 0; border: 1px solid var(--pane-border); box-shadow: var(--pane-edge); border-radius: var(--radius-lg); background: var(--surface); }
+.head { margin: 0; min-width: 0; font-size: var(--text-md); line-height: var(--lh-md); }
+.toggle {
+  display: flex; align-items: center; gap: var(--space-2); width: 100%; min-width: 0; min-height: var(--space-12); padding: 0 var(--space-4);
+  border: 0; border-radius: var(--radius-lg); background: none; color: var(--text); font: inherit; font-weight: var(--weight-semibold); text-align: left; cursor: pointer;
+}
+.toggle::before { content: ""; flex: none; width: var(--chevron-size); height: var(--chevron-size); background: var(--text-subtle); clip-path: var(--chevron-clip); }
+.toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
+.toggle:hover { background: var(--surface-hover); }
+.summary { min-width: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-regular); overflow-wrap: anywhere; }
+.action { display: flex; justify-content: flex-end; padding: 0 var(--space-4) var(--space-2); }
+
+/* Folded at every width: 40px with its edge, and one line whatever it says (the whole of it is the tooltip). */
+.one .head { font-size: var(--text-sm); line-height: var(--lh-sm); }
+.one .toggle { min-height: calc(var(--space-10) - 2px); }
+.one .name { flex: none; }
+.one .body, .one .foot { padding-inline-start: calc(var(--space-4) + var(--chevron-size) + var(--space-2)); }
+.one .summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.one .summary[data-problem] { color: var(--danger); }
+@media (pointer: coarse) { .one .toggle { min-height: var(--tap-min); } }

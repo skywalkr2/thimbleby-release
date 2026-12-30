@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { S } from "../lib/api";
 import { fakeApi, renderApp } from "../test-utils";
@@ -44,49 +45,40 @@ const routes = (brief: S["BriefView"], week = WEEK) => ({
   "GET setup": () => ({ finished: true, steps: [], settled: 0, total: 0 }),
 });
 
-test("This week (days off, working days left, goals to confirm) is in the rail on a Tuesday without pressing anything", async () => {
+test("this week's goals are one line in the rail on a Tuesday, which says what is to confirm and opens in place on them", async () => {
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   fakeApi(routes(TUESDAY) as never);
-  renderApp(<TodayRail onView={() => undefined} workspace="ws" />);
-  const card = await screen.findByRole("region", { name: /This week/ });
-  expect(within(card).getByText(/Days off: .*Thanksgiving.*2 working days left/)).toBeInTheDocument();
-  expect(within(card).getByText("Goals for the week")).toBeInTheDocument();
+  renderApp(<TodayRail onView={() => undefined} />);
+  const card = await screen.findByRole("region", { name: "This week's goals" });
+  const line = within(card).getByRole("button", { name: "This week's goals 1 to confirm" });
+  expect(line).toHaveAttribute("aria-expanded", "false");
+  expect(within(card).queryByText("Ship the proof")).toBeNull();
+  await user.click(line);
   expect(within(card).getByText("Ship the proof")).toBeInTheDocument();
   expect(within(card).getByRole("button", { name: "Confirm this goal" })).toBeInTheDocument();
+  // The line is the goals' heading, and the days off are the schedule's last line.
+  expect(within(card).queryByRole("heading", { name: "Goals for the week" })).toBeNull();
+  expect(card).not.toHaveTextContent(/Days off|working day/);
 });
 
-test("a week with no day off and no goals draws no This week card", async () => {
+test("goals that are confirmed say how many are kept", async () => {
+  fakeApi({ ...routes(TUESDAY), "GET brief": (_body: unknown, query: URLSearchParams) => (query.get("form") === "monday" ? { ...TUESDAY, form: "monday", goals: { ...GOALS, confirmed: true, goals: ["Ship the proof", "Plan the launch", "Book the hall"], proposed: [], proposed_sides: [] } } : TUESDAY) } as never);
+  renderApp(<TodayRail onView={() => undefined} />);
+  expect(await screen.findByRole("button", { name: "This week's goals 3 kept" })).toBeInTheDocument();
+});
+
+test("with no goals there is no goals card, whatever days are off", async () => {
   // The monday form carries goals in this fixture, so the goals are taken out for the case.
-  fakeApi({ ...routes(TUESDAY, { ...WEEK, days_off: [], working_days: 5 }), "GET brief": () => TUESDAY } as never);
-  renderApp(<TodayRail onView={() => undefined} workspace="ws" />);
+  fakeApi({ ...routes(TUESDAY), "GET brief": () => TUESDAY } as never);
+  renderApp(<TodayRail onView={() => undefined} />);
   await screen.findByRole("region", { name: /Schedule/ });
-  expect(screen.queryByRole("region", { name: /This week/ })).toBeNull();
+  expect(screen.queryByRole("region", { name: /week/ })).toBeNull();
 });
 
-test("while a line's detail is open in the rail the cards are out of sight and the rail says they come back when it closes", async () => {
-  fakeApi(routes(TUESDAY) as never);
-  const slot = { current: null as HTMLDivElement | null };
-  renderApp(<TodayRail onView={() => undefined} workspace="ws" detailRef={slot} detailOpen />);
-  expect(await screen.findByText("Your briefing, this week and setup come back when you close this.")).toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: /This week/ })).toBeNull();
-  cleanup();
-  renderApp(<TodayRail onView={() => undefined} workspace="ws" detailRef={slot} detailOpen={false} />);
-  expect(await screen.findByRole("region", { name: /This week/ })).toBeInTheDocument();
-  expect(screen.queryByText(/come back when you close this/)).toBeNull();
-});
-
-test("a week with days off has one line under Today's date where the rail is below the queue (the browser test checks it goes from 1100px)", async () => {
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width: 1099/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
-  fakeApi(routes(TUESDAY) as never);
-  const { Today } = await import("./Today");
-  renderApp(<Today workspace="ws" onView={() => undefined} onAddSource={() => undefined} onOpenGuide={() => undefined} onOpenRecord={() => undefined} />);
-  expect(await screen.findByText("This week: 2 working days (Thu, Fri off)")).toBeInTheDocument();
-});
-
-test("on a Sunday the card is Next week, named so in the rail and in its line, never the week that is ending (S-1301)", async () => {
+test("on a Sunday the goals are next week's, never the week that is ending (S-1301)", async () => {
   vi.setSystemTime(new Date("2026-11-22T12:00:00"));
   fakeApi(routes(TUESDAY) as never);
-  renderApp(<TodayRail onView={() => undefined} workspace="ws" />);
-  const card = await screen.findByRole("region", { name: /Next week/ });
-  expect(within(card).getByText(/Days off: .*Thanksgiving/)).toBeInTheDocument();
+  renderApp(<TodayRail onView={() => undefined} />);
+  expect(await screen.findByRole("region", { name: "Next week's goals" })).toBeInTheDocument();
   expect(screen.queryByRole("region", { name: /^This week/ })).toBeNull();
 });

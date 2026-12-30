@@ -3,7 +3,6 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
-import { forgetLine } from "../lib/today";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
@@ -61,13 +60,12 @@ async function menuOf(user: ReturnType<typeof userEvent.setup>, kind: string) {
 
 const show = (lines: Line[]) => {
   const calls = fakeApi(routes(lines));
-  renderApp(<Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onHandIn={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />);
+  renderApp(<Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onHandIn={vi.fn()} onOpenRecord={vi.fn()} />);
   return calls;
 };
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 test.each([

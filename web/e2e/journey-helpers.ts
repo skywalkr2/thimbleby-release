@@ -403,6 +403,34 @@ export async function turnOnAndGoOn(main: Locator) {
   await goOn.click();
 }
 
+/** While the brief under it is still to read, a long list on Today shows its first lines and "Show N more": pressed, every line shows.
+ * Nothing is pressed when every line already does. */
+export async function showEveryLine(page: Page): Promise<void> {
+  await expect(page.locator("[data-queue-line]").first()).toBeVisible(FIRST_SCREEN);
+  const more = page.locator('[data-queue-list] [data-group-more="all"][aria-expanded="false"]');
+  // The button is also there while the brief is being asked for, and goes by itself when there is none to read.
+  await expect(async () => {
+    if ((await more.count()) > 0) await more.click({ timeout: 2_000 });
+    expect(await more.count()).toBe(0);
+  }).toPass(FIRST_SCREEN);
+}
+
+/** Opens Came in, which is one line on Today until it is pressed, and gives its card. */
+export async function openCameIn(page: Page): Promise<Locator> {
+  const card = page.getByRole("region", { name: "Came in" });
+  const line = card.getByRole("button", { name: /^Came in/ });
+  await expect(line).toBeVisible(FIRST_SCREEN);
+  if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
+  await expect(line).toHaveAttribute("aria-expanded", "true");
+  return card;
+}
+
+/** Opens the page of the briefing Today's brief is the short form of, from the brief's own menu. */
+export async function openFullBriefing(page: Page): Promise<void> {
+  await page.locator("[data-brief]").getByRole("button", { name: /^More actions for/ }).click();
+  await page.getByRole("menuitem", { name: "Open the full briefing" }).click();
+}
+
 /** Opens a What changed card's "What <assistant> did (N)" fold, where the list of what it did is, when it is closed. */
 export async function openFold(card: Locator): Promise<void> {
   // A change's items are read when it is opened, so the fold is there only once they have come.

@@ -3,7 +3,6 @@ import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
-import { forgetLine } from "../lib/today";
 import { RestartProvider } from "../lib/restart";
 import { person, project } from "../lib/records-fixtures";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
@@ -198,7 +197,7 @@ function today(lines: Line[], onView = vi.fn(), onOpenRecord = vi.fn()) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={onOpenRecord} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={onOpenRecord} />
     </RestartProvider>,
   );
   return onView;
@@ -206,7 +205,6 @@ function today(lines: Line[], onView = vi.fn(), onOpenRecord = vi.fn()) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 test("a single to-do with no date is named on Today's line, and its button opens that to-do", async () => {

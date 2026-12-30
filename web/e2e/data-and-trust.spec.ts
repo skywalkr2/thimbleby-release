@@ -8,7 +8,7 @@ import { screenReady } from "./open-screen";
 import { momentAt } from "./clock";
 import { choicesOf } from "./choose";
 import { findInternals } from "./internals-scan";
-import { ASIDE } from "./journey-helpers";
+import { ASIDE, openCameIn } from "./journey-helpers";
 
 const AUTH = { Authorization: "Bearer e2e-token" };
 const LOADED = { timeout: 20_000 };
@@ -100,10 +100,10 @@ test("the Schedule card and Came in write times on the person's own clock, the o
   await expect(schedule.getByText("Venue walk")).toBeVisible(LOADED);
   await expect(schedule).toContainText(mine);
   if (utc !== mine) await expect(schedule).not.toContainText(utc);
-  const came = page.getByRole("region", { name: "Came in" });
+  const came = await openCameIn(page);
   await expect(came.getByText("Proof is ready")).toBeVisible(LOADED);
-  await expect(came.locator("time.tb-when").first()).toHaveText(mineReceived);
-  if (utcReceived !== mineReceived) await expect(came.locator("time.tb-when").first()).not.toHaveText(utcReceived);
+  await expect(came.locator("[data-message] time").first()).toHaveText(mineReceived);
+  if (utcReceived !== mineReceived) await expect(came.locator("[data-message] time").first()).not.toHaveText(utcReceived);
 });
 
 const DUMP = ["[", "{", '  "ask_whether_the_date_should_change": "Robin Sample (PER-1)",', "}", "]", "The headcount moved to 2026-11-09 for ACT-6.", "(none)"].join("\n");

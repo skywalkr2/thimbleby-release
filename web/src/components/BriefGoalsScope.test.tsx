@@ -9,8 +9,8 @@ import { Briefing } from "./Briefing";
 import { useThisWeekCard } from "./ThisWeekCard";
 
 // The week's goals under one side (design 6.32, 7.7; S-0932): confirming or changing the goals replaces the whole week's
-// list, and one side's brief holds only that side's part of it. Under a side, Today's brief card, the rail's This week
-// card and the briefing page show that side's goals read-only, with the way to All, and never send the part as the whole. Under All both still confirm
+// list, and one side's brief holds only that side's part of it. Under a side, Today's brief card, the rail's goals
+// line and the briefing page show that side's goals read-only, with the way to All, and never send the part as the whole. Under All both still confirm
 // and change the whole list.
 
 type Brief = S["BriefView"];
@@ -69,7 +69,7 @@ const SHAPES = {
 const WEEK: S["WeekAheadView"] = { first: "2026-10-19", last: "2026-10-23", state: "empty", sentence: null, rows: [], read_again: true, days_off: [], working_days: 5 };
 type Surface = "card" | "week" | "page";
 
-/** The rail's This week card on its own. */
+/** The rail's goals line on its own. */
 function Week() {
   return <>{useThisWeekCard(false).card}</>;
 }
@@ -91,10 +91,10 @@ function surface(which: Surface, whole: Goals, job: Goals) {
   return calls;
 }
 
-/** The goals block, with Today's card opened when it starts closed. */
+/** The goals block, with the rail's line opened, which starts folded. */
 async function goalsBlock(): Promise<HTMLElement> {
   return waitFor(() => {
-    const toggle = document.querySelector<HTMLButtonElement>("[data-brief] h2 button[aria-controls], [data-brief-closed] h2 button[aria-controls]");
+    const toggle = document.querySelector<HTMLButtonElement>("[data-folds] h2 button[aria-controls]");
     if (toggle?.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
     const block = document.querySelector<HTMLElement>('[data-block="goals"]');
     if (!block) throw new Error("The goals have not loaded");

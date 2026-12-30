@@ -1,23 +1,31 @@
-// What Today says when nothing needs the person (design 7.7), by where the setup stands: with no AI service it says to connect
-// one, with one but nothing yet worked on it says what to hand in, and only once the assistant has worked on something does
+// What Today says when nothing needs the person (design 7.7), by where the setup stands: with steps still to do they
+// are the list (TodaySetup), with no AI service it says to connect one, with one but nothing yet worked on it says what to hand in, and only once the assistant has worked on something does
 // it say that nothing needs them: as the all-clear card when every source was read, otherwise in one line with what was read.
+import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { readinessOf } from "../lib/ai-ready";
-import { useNextSetupStep } from "../lib/setup-next";
+import { useNextSetupStep, type SetupStep } from "../lib/setup-next";
 import { useWords } from "../lib/wording";
 import { EmptyState } from "../ui/EmptyState";
 import { useCoverage } from "../lib/coverage";
 import { NothingNeedsYou } from "./Coverage";
 import { AllClear } from "./TodayAllClear";
 import { MissedOneLine } from "./MissedOne";
+import { SetupSteps } from "./TodaySetup";
 
-export function TodayEmpty(props: { className?: string; onContinueSetup?: (step: string) => void; onHandIn?: () => void }) {
+export function TodayEmpty(props: { className?: string; /** The setup steps still to do, where they are the list (not once the person hid setup). */ steps?: SetupStep[]; gaps?: ReactNode; onContinueSetup?: (step: string) => void; onHandIn?: () => void }) {
   const { t } = useWords();
   const status = useQuery({ queryKey: ["status"], queryFn: api.status });
   const setupNext = useNextSetupStep();
   const found = useCoverage();
   if (!status.data) return null;
+  if (props.steps?.length)
+    return (
+      <SetupSteps steps={props.steps} onOpenGuide={props.onContinueSetup}>
+        {props.gaps}
+      </SetupSteps>
+    );
   // Setup is not finished: "nothing needs you" would be untrue, so the empty state says which step is next.
   if (setupNext) {
     return (

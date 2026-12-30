@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { api, type S } from "../lib/api";
-import { addDays, localDate, setClockZone, todayOn } from "../lib/dates";
+import { addDays, holdPresentYear, localDate, setClockZone, todayOn } from "../lib/dates";
 import { OpenReportProvider } from "../lib/open-report";
 import { RestartProvider } from "../lib/restart";
 import { Refuse, fakeApi, renderApp, statusFixture, wholeText } from "../test-utils";
@@ -168,6 +168,7 @@ test("a no-reset instant shifted into the previous year is still credit, never a
 });
 
 test("a reset on another day names the day with the time, and one waiting request is singular", async () => {
+  holdPresentYear(Number(addDays(todayOn(new Date()), 1).slice(0, 4)));
   show([paused({ count: 1, until: `${addDays(todayOn(new Date()), 1)}T08:05:00-05:00` })]);
   const row = await screen.findByRole("region", { name: "Paused account" });
   expect(row).toHaveTextContent(/wait until \w{3}, \w{3} \d{1,2}, 8:05\s?AM, when main's limit resets\. 1 task is waiting\./);
@@ -193,6 +194,7 @@ test("work waiting for an internet connection is one line that starts with check
 });
 
 test("one request waiting for an internet connection is singular, and the line is gone once the queue no longer has it", async () => {
+  holdPresentYear(Number(addDays(todayOn(new Date()), -1).slice(0, 4)));
   show([line("offline", { key: "offline", waiting_since: `${addDays(todayOn(new Date()), -1)}T08:05:00-05:00` })]);
   const row = await screen.findByRole("region", { name: "Waiting for the network" });
   expect(row).toHaveTextContent(/1 task has been waiting since \w{3}, \w{3} \d{1,2}, 8:05\s?AM/);

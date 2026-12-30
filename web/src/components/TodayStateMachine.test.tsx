@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { RestartProvider } from "../lib/restart";
-import { forgetLine, useTodayCount } from "../lib/today";
+import { useTodayCount } from "../lib/today";
 import { fakeApi, renderApp, statusFixture, type Routes, optionsOf } from "../test-utils";
 import { Today } from "./Today";
 
@@ -103,7 +103,7 @@ function start(initial: Line[] = [owner, review, send], extra: Routes = {}) {
   const { client } = renderApp(
     <RestartProvider hellos={1}>
       <MenuCount />
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onHandIn={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onHandIn={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return { server, calls, refresh: () => act(() => client.invalidateQueries()) };
@@ -140,7 +140,6 @@ async function oneLineEach(where: string, server: { lines: Line[] }) {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 test("a person's actions on Today never add a line, every item keeps one line, and the counts agree after each (open, dismiss, Undo, answer)", async () => {

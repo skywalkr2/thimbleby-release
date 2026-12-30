@@ -182,17 +182,21 @@ test.describe("Evidence links", () => {
       expect(await describe(), "the cursor is still on the next control after 120 frames").toBe(next);
     };
 
-    // The business side's briefing links to its clashes ("Show" on the count of them), whose first is behind Today's fold: the link opens
+    // The business side's briefing links to its clashes (the count of them is the link), whose first is behind Today's fold: the link opens
     // the fold, the clash has the cursor, and a Tab at once moves on and stays on.
     await page.reload();
     await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
     await pickSide(page, away);
     await foldIsShut();
     const card = page.locator("[data-brief]");
-    const opener = card.getByRole("button", { name: /^Show: \d+ clash/ });
-    const toggle = card.getByRole("button", { name: /^Morning brief$/ });
-    await tabTo(toggle);
-    if ((await toggle.getAttribute("aria-expanded")) === "false") await page.keyboard.press("Enter");
+    const opener = card.getByRole("button", { name: /^\d+ clash(es)? today$/ });
+    // What is already on Today comes last in the briefing, so on a full day it is with the rest, one press away.
+    const rest = card.getByRole("button", { name: /^Show \d+ more$/ });
+    await expect(opener.or(rest).first()).toBeVisible(LOADED);
+    if ((await opener.count()) === 0) {
+      await tabTo(rest);
+      await page.keyboard.press("Enter");
+    }
     await expect(opener).toBeVisible(LOADED);
     await tabTo(opener);
     await page.keyboard.press("Enter");

@@ -48,16 +48,16 @@ function today(extra: Routes = {}, setAside = 6, more: Partial<S["ArrivedView"]>
   return { calls, onView };
 }
 
-/** A card of Today by its name, once what it asks has answered (it stands in its place while it loads). */
-const column = async (name: string) => {
-  await waitFor(() => expect(screen.getByRole("region", { name }).querySelector("[data-skeleton]")).toBeNull());
-  return screen.getByRole("region", { name });
+/** Came in, opened from its one line. */
+const cameIn = async () => {
+  await userEvent.click(await screen.findByRole("button", { name: /^Came in ./ }));
+  return screen.getByRole("region", { name: "Came in" });
 };
 const body = (calls: ReturnType<typeof fakeApi>, route: string) => calls.find((c) => c.route === route)?.body;
 
 test("Came in carries no count of what was set aside, whatever it is: Today lists only what the person does", async () => {
   today();
-  const col = await column("Came in");
+  const col = await cameIn();
   await within(col).findByText("Spring sale");
   expect(within(col).queryByRole("button", { name: /set aside/ })).toBeNull();
   expect(within(col).queryByText(/set aside/)).toBeNull();
@@ -70,7 +70,7 @@ test("a Came in row's menu sets the message aside as sales, never as personal, w
     "POST set-aside/SNAP-1/put-back": () => DONE,
     "POST watch/sorting": () => SAVED,
   });
-  const col = await column("Came in");
+  const col = await cameIn();
   await user.click(await within(col).findByRole("button", { name: "More actions for Spring sale" }));
   expect(screen.queryByRole("menuitem", { name: "Set aside: personal" })).not.toBeInTheDocument();
   await user.click(screen.getByRole("menuitem", { name: "Set aside: sales" }));
@@ -98,7 +98,7 @@ test("the rule's message is said when the server answers, while the screen's own
       return { items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Spring sale", sender: "Shop", received, unread: true, version: 3 }], left_out: 0, set_aside: 6 };
     },
   });
-  const col = await column("Came in");
+  const col = await cameIn();
   await user.click(await within(col).findByRole("button", { name: "More actions for Spring sale" }));
   await user.click(screen.getByRole("menuitem", { name: "Set aside: sales" }));
   await user.click(await screen.findByRole("button", { name: "Always set aside mail from this sender" }));
@@ -112,7 +112,7 @@ test("Undo of a set-aside puts the message back with the version it was left at"
     "POST mail/SNAP-1/set-aside": () => DONE,
     "POST set-aside/SNAP-1/put-back": () => DONE,
   });
-  const col = await column("Came in");
+  const col = await cameIn();
   await user.click(await within(col).findByRole("button", { name: "More actions for Spring sale" }));
   await user.click(screen.getByRole("menuitem", { name: "Set aside: sales" }));
   await user.click(await screen.findByRole("button", { name: "Undo" }));
@@ -167,7 +167,7 @@ test("a Came in row opens the message's page, and its menu has Treat as and Set 
     6,
     { saved: "SRC-9", link: MAIL_LINK },
   );
-  const col = await column("Came in");
+  const col = await cameIn();
   const title = await within(col).findByRole("link", { name: "Spring sale" });
   expect(title).toHaveAttribute("href", expect.stringContaining("records/source/SRC-9"));
   await user.click(within(col).getByRole("button", { name: "More actions for Spring sale" }));
@@ -188,7 +188,7 @@ test("Treat as on mail the assistant already handled says what was taken back, a
     6,
     { saved: "SRC-9", link: MAIL_LINK },
   );
-  const col = await column("Came in");
+  const col = await cameIn();
   await user.click(within(col).getByRole("button", { name: "More actions for Spring sale" }));
   await user.click(screen.getByRole("menuitem", { name: /Orchard Press/ }));
   await waitFor(() => expect(body(calls, "POST handled/SNAP-1/treat-as")).toEqual({ read_version: 3, side: "PRJ-2" }));
@@ -209,7 +209,7 @@ test("a filing that fails is marked Not saved on its Came in row and named once,
     6,
     { saved: "SRC-9", link: MAIL_LINK },
   );
-  const col = await column("Came in");
+  const col = await cameIn();
   await user.click(await within(col).findByRole("button", { name: "More actions for Spring sale" }));
   await user.click(screen.getByRole("menuitem", { name: "Treat as personal" }));
   const line = await within(col).findByRole("alert");

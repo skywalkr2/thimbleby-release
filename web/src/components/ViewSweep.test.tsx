@@ -1,13 +1,12 @@
 import "@testing-library/jest-dom/vitest";
 import { useState } from "react";
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import type { SettingsSection } from "../lib/views";
 import { useShortcuts } from "../lib/keys";
 import { RestartProvider } from "../lib/restart";
-import { forgetLine } from "../lib/today";
 import { sweep } from "../test-sweep";
 import { besidePane, fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
@@ -53,7 +52,6 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 // ---- Today ---------------------------------------------------------------------------------------------------------
@@ -171,37 +169,28 @@ async function showToday(lines: Line[], wide: boolean) {
   const view = renderApp(
     <RestartProvider hellos={1}>
       <Keys />
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
+  // Came in is one line; it is opened, so its messages are read too.
+  fireEvent.click(await screen.findByRole("button", { name: /^Came in ./ }));
   await screen.findByText("Proof is ready");
   return view;
 }
 
-// One case per line: the inspector follows the line that has the cursor, and each line is swept on its own, so a busy machine
-// slows a case that does one line's work and never one that does all of them.
+// One case per line: each is opened on its own, so a busy machine slows a case that does one line's work and never one that does all
+// of them.
 for (const [index, one] of todayLines.entries()) {
-  test(`Today, with the inspector open on each line and with its rail, says names, dates and words (${one.kind} line)`, async () => {
+  test(`Today, with a line open under its row, says names, dates and words (${one.kind} line)`, async () => {
     const view = await showToday(todayLines, true);
-    const pane = await screen.findByRole("complementary", { name: "Details" });
     const user = userEvent.setup();
     const rows = Array.from(view.container.querySelectorAll<HTMLElement>("[data-queue-line]"));
     expect(rows.length).toBe(todayLines.length);
     await user.click(rows[index]);
-    await waitFor(() => expect(within(pane).queryByText(/Loading/)).toBeNull());
+    await waitFor(() => expect(view.container.querySelector("[data-inset], [data-queue-inspector]")?.textContent ?? "").not.toMatch(/Loading/));
     sweep(view.container);
   });
 }
-
-test("Today below the inspector's width, with each line's items open under it, says names, dates and words", async () => {
-  const view = await showToday(todayLines, false);
-  const user = userEvent.setup();
-  sweep(view.container);
-  for (const row of Array.from(view.container.querySelectorAll<HTMLElement>("[data-queue-line]"))) {
-    await user.click(row);
-    sweep(view.container);
-  }
-});
 
 // ---- What changed --------------------------------------------------------------------------------------------------
 

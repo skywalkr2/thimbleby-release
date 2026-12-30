@@ -700,6 +700,15 @@ def _kept_on_person(
 # ---- what becomes known another way ----------------------------------------------------------------------------------
 
 
+def _project_waits(view: Any, item: Unfiled) -> bool:
+    """Whether what made an item also asks to start a project: the yes to it says where the item goes."""
+    steps = view.ledger(kind=item.kind, record_id=item.id)
+    made = view.get("changeset", steps[0]["changeset"]) if steps and steps[0]["changeset"] else None
+    return made is not None and any(
+        o.get("status") == "held" and (o.get("op") or {}).get("op") == "project.add" for o in made.data.get("ops") or []
+    )
+
+
 def settle(store: Any, cfg: Any) -> int:
     """File what waited for its sender once they are known to be on one side by another way (their page, the list of
     people to add, a yes to "is this them?"), or once a rule says where their mail goes; and what came from a calendar
@@ -716,6 +725,8 @@ def settle(store: Any, cfg: Any) -> int:
             source = _source_of(view, view.get(item.kind, item.id).data)
             sender = sender_of(view, people, source)
             if sender.forged:
+                continue
+            if _project_waits(view, item):
                 continue
             if sender.own:
                 named = _sides_named(view, cfg, people, sender, item)

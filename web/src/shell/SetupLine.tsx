@@ -1,4 +1,4 @@
-// Today's last group, "Finish setting up" (design 7.7): while first-run setup is unfinished it says how far along it is in its
+// "Finish setting up" (design 7.7), one line under Today's list: while first-run setup is unfinished it says how far along it is in its
 // header ("2 of 6 done"), with a button that opens the setup guide at the next step; the gaps in setup are its rows. It is not
 // counted among the things that need the person. Hiding it is remembered in this browser only.
 import { useState, type ReactNode } from "react";
@@ -15,7 +15,8 @@ import styles from "./SetupLine.module.css";
 
 const KEY = "start-here-hidden";
 
-function hidden(workspace: string): boolean {
+/** Whether the person hid setup from Today in this browser. */
+export function setupHidden(workspace: string): boolean {
   try {
     return window.localStorage.getItem(`${KEY}:${workspace}`) === "1";
   } catch {
@@ -43,7 +44,7 @@ function forget(workspace: string) {
  * It is left out when nothing is in it: no gap, and setup finished or hidden. */
 export function SetupGroup(props: { workspace: string; onOpenGuide: (step: string) => void; gaps: number; /** Drawn as a card of its own (under the list's card), not as a group of a list. */ card?: boolean; children?: ReactNode }) {
   const { t } = useWords();
-  const [gone, setGone] = useState(() => hidden(props.workspace));
+  const [gone, setGone] = useState(() => setupHidden(props.workspace));
   const { push } = useToasts();
   // The count is worked out from the steps the server serves, the ones that count: done is done, never skipped or still to do.
   // The group stays while any of them is not done, a skipped one included, so what was passed by is one click away.

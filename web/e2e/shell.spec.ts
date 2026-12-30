@@ -5,7 +5,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, type Route } from "@playwright/test";
 import { test } from "./test";
 import { choicesOf, choose } from "./choose";
-import { pressStart, showSteps, FIRST_SCREEN } from "./journey-helpers";
+import { pressStart, showSteps, FIRST_SCREEN, showEveryLine } from "./journey-helpers";
 import { openScreen, screenReady } from "./open-screen";
 import { pressRefresh } from "./check-now";
 import { laidOut } from "./overflow";
@@ -1185,23 +1185,32 @@ test.describe("AI accounts as one place, what each can do, and the follow-ups ta
   // C47 and C56 (UI/UX re-review of B-7, R3): the lines that ran tallest in the demo (a decision, two held questions from
   // outside with long items, a move, a failed backup and an overdue to-do) leave six lines fully visible at 1280x720, and
   // every line's meta is one line, cut with an ellipsis. "Outside" sits in the pill column, never in the meta.
-  // C54 (UI/UX re-review of B-7, R1): no line on Today, no inspector heading and no title in What changed holds an id of the
+  // C54 (UI/UX re-review of B-7, R1): no line on Today, nothing it opens and no title in What changed holds an id of the
   // app's own, whatever the demo's history held before titles were named by the item.
-  test("no Today line, inspector heading or What changed title holds an internal id", async ({ page }) => {
+  test("no Today line, what it opens or What changed title holds an internal id", async ({ page }) => {
     const ID = /\b[A-Z]{2,5}-\d+\b/;
     await page.setViewportSize({ width: 1920, height: 1080 });
     await signIn(page);
     const rows = page.locator("[data-queue-line]");
     await expect(rows.first()).toBeVisible();
+    await showEveryLine(page);
     await layoutSettled(page);
     for (const text of await rows.evaluateAll((els) => els.map((e) => e.textContent ?? ""))) expect(text).not.toMatch(ID);
-    // Each line in turn is in the inspector, and its heading says no id either.
+    // Each line in turn is opened, under its row or in the review's panel, and what opens says no id either.
     const count = await rows.count();
+    const opened = page.locator("[data-inset], [data-review-sheet] [data-queue-inspector]");
+    let seen = 0;
     for (let i = 0; i < Math.min(count, 12); i++) {
       await rows.nth(i).click({ position: { x: 4, y: 4 } });
-      const heading = await page.locator("[data-queue-inspector] h2, [data-queue-inspector] h3").first().textContent();
-      expect(heading ?? "").not.toMatch(ID);
+      await layoutSettled(page);
+      if ((await opened.count()) === 0) continue; // Its button does the one thing there is to do, so nothing opens.
+      seen += 1;
+      await expect(opened).toHaveCount(1);
+      expect(await opened.textContent()).not.toMatch(ID);
+      await page.keyboard.press("Escape");
+      await expect(opened).toHaveCount(0);
     }
+    expect(seen, "lines that opened").toBeGreaterThan(0);
     await signIn(page, "#work/changed");
     await expect(page.getByRole("heading", { level: 2, name: "What changed" })).toBeVisible();
     // The changes load after the heading; read the titles once the first row is there.

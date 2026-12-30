@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { actFixture } from "../lib/acts-fixtures";
-import { forgetLine } from "../lib/today";
 import { RestartProvider } from "../lib/restart";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
@@ -61,7 +60,7 @@ function show(lines: Line[], extra: Routes = {}) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return calls;
@@ -69,7 +68,6 @@ function show(lines: Line[], extra: Routes = {}) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
   window.location.hash = "";
 });
 

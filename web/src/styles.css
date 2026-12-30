@@ -528,7 +528,6 @@ input[data-key-field-state="works"] { border-color: var(--ok); }
 .tb-what { flex: 1 1 auto; min-width: 0; }
 .tb-title { font-weight: var(--weight-semibold); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .tb-meta { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); overflow-wrap: break-word; }
-.tb-agenda { margin: var(--space-1) 0 0; padding-left: var(--space-4); font-size: var(--text-meta); line-height: var(--lh-meta); overflow-wrap: anywhere; }
 .tb-when { flex: none; color: var(--text-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tb-row > .tb-when:first-child { flex-basis: 8.75rem; }
 /* A meeting in the rail: its time on one line and its title under it, across the whole row, with the menu at the end of the time. */

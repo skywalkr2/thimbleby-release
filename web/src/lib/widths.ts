@@ -12,8 +12,6 @@ export const COLUMN_MIN = 320;
 export const COLUMN_GAP = 24;
 /** The room a list and a second column need together: the one rule for Today and for every list with a pane. */
 export const BOTH_MIN = LIST_MIN + COLUMN_GAP + COLUMN_MIN;
-/** The room Today's three columns need: the list, the line that is open, the right column. */
-export const THREE_MIN = 1400;
 
 const MENU = 232;
 const MENU_ICONS = 64;

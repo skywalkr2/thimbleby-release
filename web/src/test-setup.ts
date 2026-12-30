@@ -32,6 +32,8 @@ beforeEach(() => window.localStorage.removeItem("cockpit:nav:stages"));
 
 // The made-up records are of 2026, so a day of theirs reads with no year whenever the tests are run; a test about the year lets the
 // clock say it (`holdPresentYear(null)`).
+// Held at once too: a table of cases names its days as the file is read, before any test starts.
+holdPresentYear(2026);
 beforeEach(() => holdPresentYear(2026));
 
 // A test of a screen's filters uses a short list; the bar is drawn over it unless the test asks for the real minimum

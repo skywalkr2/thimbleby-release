@@ -5,7 +5,6 @@ import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { RestartProvider } from "../lib/restart";
 import { setSideChoice } from "../lib/sides";
-import { forgetLine } from "../lib/today";
 import { project } from "../lib/records-fixtures";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
@@ -42,7 +41,7 @@ const mail = (id: string, title: string, source: string, over: Partial<Arrived> 
   source,
   title,
   sender: "Pat Sample",
-  received: "2026-10-27T08:00:00+00:00",
+  received: new Date().toISOString(),
   unread: true,
   version: 1,
   also_in: [],
@@ -80,14 +79,13 @@ function show(lines: Line[], arrived: Arrived[], extra: Routes = {}) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
 }
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
   window.localStorage.clear();
   setSideChoice("all");
 });
@@ -135,7 +133,12 @@ const MESSAGES = [
   mail("m2", "Order for the first business", "mail-b", { sides: [FIRST.project, SECOND.project] }),
   mail("m3", "Newsletter nobody placed", "mail-c", { sides: [] }),
 ];
-const came = async () => (await screen.findByRole("region", { name: /Came in/ })) as HTMLElement;
+/** Came in, opened from its one line. */
+const came = async () => {
+  const line = await screen.findByRole("button", { name: /^Came in ./ });
+  if (line.getAttribute("aria-expanded") === "false") await userEvent.click(line);
+  return screen.getByRole("region", { name: "Came in" });
+};
 
 test("under a business, the mail that came in is that of the mailboxes serving it, and of one that serves none", async () => {
   setSideChoice(FIRST.project);
@@ -161,23 +164,23 @@ test("under All every message that came in shows", async () => {
 
 test("a thread held by two mailboxes is one row, naming the other mailbox that holds it", async () => {
   show([], [mail("m1", "Joint lease renewal", "mail-a", { also_in: ["mail-b"] }), mail("m2", "Something else", "mail-c")]);
-  const card = (await screen.findByRole("region", { name: /Came in/ })) as HTMLElement;
+  const card = await came();
   const rows = await within(card).findAllByRole("listitem");
   expect(within(card).getAllByText("Joint lease renewal")).toHaveLength(1);
   const shared = rows.find((r) => r.textContent?.includes("Joint lease renewal"))!;
-  expect(shared).toHaveTextContent("Inbox, alex@example.com");
-  expect(shared).toHaveTextContent("also in Inbox, blake@example.com");
+  const who = shared.querySelector("[title]:not([data-title])");
+  expect(who).toHaveAttribute("title", expect.stringContaining("Inbox, alex@example.com"));
+  expect(who).toHaveAttribute("title", expect.stringContaining("also in Inbox, blake@example.com"));
 });
 
-test("Came in names the side a message is on, and a mailbox that serves no side by its label, never by its address: that is the tooltip", async () => {
+test("Came in says the side a message is on and its mailbox in the sender's tooltip, and no address on the card", async () => {
   show([], [mail("m1", "Lease for the studio", "mail-b", { sides: [SECOND.project], sender: "Pat Sample" }), mail("m2", "Newsletter nobody placed", "mail-c", { sides: [] })]);
   const card = await came();
   const placed = (await within(card).findByText("Lease for the studio")).closest("li") as HTMLElement;
-  expect(placed).toHaveTextContent("Lantern Row Studio");
+  expect(within(placed).getByText("Pat Sample")).toHaveAttribute("title", expect.stringContaining("Lantern Row Studio"));
   const unplaced = within(card).getByText("Newsletter nobody placed").closest("li") as HTMLElement;
-  expect(unplaced).toHaveTextContent("Inbox");
   expect(card).not.toHaveTextContent("@example.com");
-  expect(unplaced.querySelector(".tb-meta")).toHaveAttribute("title", expect.stringContaining("casey@example.com"));
+  expect(unplaced.querySelector("[title]:not([data-title])")).toHaveAttribute("title", expect.stringContaining("casey@example.com"));
 });
 
 test("a clash line names the side its meetings are on, and a calendar that serves no side without its account's address", async () => {

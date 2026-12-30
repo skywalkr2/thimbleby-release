@@ -1,5 +1,4 @@
-import { day } from "../lib/dates";
-import { settingsView, viewHref } from "../lib/views";
+import { eventPageView, settingsView, viewHref } from "../lib/views";
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -9,7 +8,6 @@ import { TodayRail } from "./TodayRail";
 import { settingItem } from "../lib/settings-fixtures";
 import { setSideChoice } from "../lib/sides";
 import { useCheckConnections } from "./CameInCard";
-import { ThisWeekInspector } from "./ThisWeek";
 
 /** Made-up addresses are built from this, so no address is written out whole. */
 const WEB = "https" + "://";
@@ -84,9 +82,9 @@ function CheckNowControl() {
   );
 }
 
-function open(extra: Routes = {}, onView = vi.fn(), onAddSource?: () => void, queueEmpty = false) {
+function open(extra: Routes = {}, onView = vi.fn(), onAddSource?: () => void) {
   const calls = fakeApi(routes(extra));
-  renderApp(<><TodayRail onView={onView} onAddSource={onAddSource} queueEmpty={queueEmpty} /><CheckNowControl /></>);
+  renderApp(<><TodayRail onView={onView} onAddSource={onAddSource} /><CheckNowControl /></>);
   return { calls, onView };
 }
 
@@ -95,6 +93,18 @@ const column = async (name: string) => {
   await waitFor(() => expect(screen.getByRole("region", { name }).querySelector("[data-skeleton]")).toBeNull());
   return screen.getByRole("region", { name });
 };
+
+/** Came in, opened from its one line. */
+const cameIn = async () => {
+  const card = await column("Came in");
+  // The line has its words once the messages are in.
+  const line = await within(card).findByRole("button", { name: /^Came in ./ });
+  if (line.getAttribute("aria-expanded") === "false") fireEvent.click(line);
+  return card;
+};
+
+/** The entries the Schedule card lists for a day, in the order they stand. */
+const entries = async (day: "Today" | "Tomorrow" = "Today") => within(await within(await column("Schedule")).findByRole("list", { name: day })).getAllByRole("listitem");
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -110,7 +120,7 @@ test("the rail has at most three cards: Schedule and Came in here, and no Top pr
   open();
   const schedule = await column("Schedule");
   expect(await within(schedule).findByText("3 entries today")).toBeInTheDocument();
-  await within(await column("Came in")).findByText("2 messages");
+  await within(await column("Came in")).findByText("1 message today");
   const names = screen
     .getAllByRole("region")
     .map((r) => r.parentElement?.getAttribute("data-col"))
@@ -127,19 +137,20 @@ test("the rail has at most three cards: Schedule and Came in here, and no Top pr
 test("the Schedule card is today's view: the agenda's days only, and none of the week's list", async () => {
   const person = "Dev Sample";
   open({
+    "GET today/agenda": () => [event({ title: "Standup", start: at(TODAY, 13), end: at(TODAY, 13, 30) }), ...agenda.slice(2)],
     "GET today/week": () => ({
       first: "2026-10-05",
       last: "2026-10-16",
       due: [{ action: "ACT-5", text: "Send the estimate", due: TOMORROW, project: null, owners: [], mine: true, kind: "due" }],
       waiting: [{ person: "PER-2", person_name: person, count: 2, due: null }],
-      meetings: [event({ title: "Standup", start: at(TODAY, 9), end: at(TODAY, 9, 30) }), event({ title: "Offsite", start: at(LATER, 9), days: [LATER] })],
+      meetings: [event({ title: "Standup", start: at(TODAY, 13), end: at(TODAY, 13, 30) }), event({ title: "Offsite", start: at(LATER, 9), days: [LATER] })],
     }),
   });
   const col = await column("Schedule");
-  // Standup has ended (it is 9:00, the clock says midday): it is folded into one line of what has passed.
-  await userEvent.click(await within(col).findByRole("button", { name: "1 earlier today" }));
   expect(await within(col).findByText("Standup")).toBeInTheDocument();
-  expect(within(col).getByRole("heading", { name: "Today" })).toBeInTheDocument();
+  // The card is named after the day: no day heading and no line for the time it is.
+  expect(within(col).queryByRole("heading", { name: "Today" })).toBeNull();
+  expect(within(col).queryByText(/^Now/)).toBeNull();
   // What is due, who waits and the meetings beyond the agenda's days are the week's, which the inspector shows.
   expect(within(col).queryByText("Send the estimate")).toBeNull();
   expect(within(col).queryByText(new RegExp(person))).toBeNull();
@@ -156,91 +167,140 @@ test("the agenda card leads to the full schedule, a real link that works in a ne
   expect(link).toHaveAttribute("href", expect.stringMatching(/#schedule$/));
 });
 
-test("the agenda groups by day, all-day first, with times, places, called-off labels and link domains", async () => {
-  open();
-  const col = await column("Schedule");
-  const days = await within(col).findAllByRole("heading", { level: 3 });
-  expect(days.map((h) => h.textContent)).toEqual(["Today"]);
-  const today = within(within(col).getByRole("list", { name: "Today" })).getAllByRole("listitem");
-  // All-day first, then what has ended as one folded line, then the "now" line, then what is to come, by time.
-  expect(today[0]).toHaveTextContent("All day");
-  expect(today[0]).toHaveTextContent("Quarterly planning");
-  expect(today[1]).toHaveTextContent("1 earlier today");
-  expect(today[2]).toHaveTextContent(/^Now · /);
-  expect(today[3]).toHaveTextContent("Design review");
-  const link = within(today[3]).getByRole("link", { name: "Design review" });
-  expect(link).toHaveAttribute("target", "_blank");
-  expect(link).toHaveAttribute("rel", expect.stringContaining("noopener"));
-  expect(today[3]).toHaveTextContent("(meet.example.com)");
-  // The folded line opens on what has passed, with its time and place.
-  await userEvent.click(within(col).getByRole("button", { name: "1 earlier today" }));
-  const opened = within(within(col).getByRole("list", { name: "Today" })).getAllByRole("listitem");
-  expect(opened[2]).toHaveTextContent("Standup");
-  expect(opened[2]).toHaveTextContent("Room A");
-  expect(within(col).getByText("1 thing tomorrow")).toBeInTheDocument();
-  expect(within(col).queryByText("Budget call")).toBeNull();
+test("the card opens on what comes next: all-day entries, then the next one on its band with its end and place, and what is over has left it", async () => {
+  open({ "GET today/agenda": () => [...agenda.slice(0, 2), event({ title: "Design review", start: at(TODAY, 15), end: at(TODAY, 16), where: "Room 2" }), event({ title: "Print check", start: at(TODAY, 16), end: at(TODAY, 17), where: "Room 3" })] });
+  const rows = await entries();
+  expect(rows.map((r) => r.getAttribute("data-agenda"))).toEqual(["line", "next", "line"]);
+  expect(rows[0]).toHaveTextContent(/^All day/);
+  expect(rows[0]).toHaveTextContent("Quarterly planning");
+  expect(rows[1]).toHaveTextContent("Next: Design review");
+  expect(rows[1]).toHaveTextContent(/Until (4:00\sPM|16:00) · Room 2/);
+  // The others are one line: a time and a title, whose whole is its tooltip.
+  expect(rows[2]).toHaveTextContent(/^(5:00|4:00\sPM|16:00)\s?Print check$/);
+  expect(within(rows[2]).getByText("Print check").parentElement).toHaveAttribute("title", "Print check");
+  // Standup ended at half past nine.
+  expect(screen.queryByText("Standup")).toBeNull();
 });
 
-test("tomorrow's events are summarized in the Schedule footer, not listed as a second day", async () => {
-  open();
-  const col = await column("Schedule");
-  expect(await within(col).findByText("1 thing tomorrow")).toBeInTheDocument();
-  expect(within(col).queryByRole("heading", { name: "Tomorrow" })).toBeNull();
-  expect(within(col).queryByText("Budget call")).toBeNull();
+test("an entry going on now is the next one", async () => {
+  open({ "GET today/agenda": () => [event({ title: "Workshop", start: at(TODAY, 11), end: at(TODAY, 13) }), event({ title: "Print check", start: at(TODAY, 16) })] });
+  const rows = await entries();
+  expect(rows[0]).toHaveAttribute("data-agenda", "next");
+  expect(rows[0]).toHaveTextContent("Next: Workshop");
 });
 
-test("the app's own entries follow the calendar events on each day they cover, marked in words, all-day ones with no time", async () => {
-  const own = (extra: Partial<S["AgendaItemView"]>) =>
-    event({ title: "Delivery window", snapshot: "EVT-1", source: "", own: true, all_day: true, start: TODAY, end: TOMORROW, days: [TODAY, TOMORROW], ...extra });
+test("an entry's title opens its page in the app, and the next one's menu opens it in the calendar it came from, with the site it goes to", async () => {
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  open({ "GET today/agenda": () => [agenda[2]] });
+  const [row] = await entries();
+  expect(within(row).getByRole("link", { name: "Design review" }).getAttribute("href")).toMatch(/#records\/event-page\/|#records\//);
+  await user.click(within(row).getByRole("button", { name: "More actions for Design review" }));
+  const item = await screen.findByRole("menuitem", { name: /Open in your calendar/ });
+  expect(item).toHaveAttribute("href", agenda[2].link);
+  expect(item).toHaveTextContent("meet.example.com");
+});
+
+test("a place that is an address is a link with its real site, never the raw address", async () => {
+  open({ "GET today/agenda": () => [event({ title: "Design review", where: `${WEB}meet.example.com/room/42` })] });
+  const [row] = await entries();
+  expect(within(row).getByRole("link", { name: "Open the link" })).toHaveAttribute("href", `${WEB}meet.example.com/room/42`);
+  expect(row).toHaveTextContent("(meet.example.com)");
+  expect(row).not.toHaveTextContent("room/42");
+});
+
+test("an entry that was called off says so and why, and is never the next one", async () => {
+  open({ "GET today/agenda": () => [event({ title: "Budget call", start: at(TODAY, 13), cancelled: true, called_off_why: "We can't make it today" }), event({ title: "Design review", start: at(TODAY, 15) })] });
+  const rows = await entries();
+  expect(rows[0]).toHaveTextContent("Called off: We can't make it today");
+  expect(rows[0]).toHaveAttribute("data-agenda", "line");
+  expect(rows[1]).toHaveTextContent("Next: Design review");
+});
+
+const breakfast = event({ title: "Team breakfast", start: at(TOMORROW, 8), end: at(TOMORROW, 9), days: [TOMORROW], where: "Room A" });
+const review = event({ title: "Print review", start: at(TOMORROW, 11), days: [TOMORROW] });
+
+test("with two entries or fewer left today the card goes on to tomorrow's first entry, and with three it does not", async () => {
+  const left = [13, 14, 15].map((hour) => event({ title: `Meeting at ${hour}`, start: at(TODAY, hour) }));
+  open({ "GET today/agenda": () => [...left.slice(0, 2), review, breakfast] });
+  const rows = await entries("Tomorrow");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toHaveTextContent("Team breakfast");
+  expect(rows[0]).toHaveAttribute("data-agenda", "line");
+  cleanup();
+  open({ "GET today/agenda": () => [...left, breakfast] });
+  await entries();
+  expect(screen.queryByText("Tomorrow")).toBeNull();
+  expect(screen.queryByText("Team breakfast")).toBeNull();
+});
+
+test("once today is done the card says so and lists up to three of tomorrow's entries, the first of them as the next", async () => {
+  const more = [13, 14].map((hour) => event({ title: `Meeting at ${hour}`, start: at(TOMORROW, hour), days: [TOMORROW] }));
+  open({ "GET today/agenda": () => [event({ title: "Standup", start: at(TODAY, 9), end: at(TODAY, 9, 30) }), breakfast, review, ...more] });
+  const rows = await entries("Tomorrow");
+  expect(rows.map((r) => within(r).getByRole("link").textContent)).toEqual(["Team breakfast", "Print review", "Meeting at 13"]);
+  expect(rows[0]).toHaveTextContent("Next: Team breakfast");
+  const card = await column("Schedule");
+  expect(within(card).getByText("Nothing more today.")).toBeInTheDocument();
+  expect(within(card).queryByRole("list", { name: "Today" })).toBeNull();
+});
+
+test("with nothing today or tomorrow the card says that and nothing else", async () => {
+  open({ "GET today/agenda": () => [agenda[4]], "GET watch": () => [watched("cal", { reads: ["calendar"] })] });
+  const card = await column("Schedule");
+  expect(within(card).getByText("Nothing today or tomorrow.")).toBeInTheDocument();
+  expect(within(card).queryByRole("listitem")).toBeNull();
+  expect(within(card).queryByText("Nothing more today.")).toBeNull();
+});
+
+const week = (days_off: S["WeekAheadDayOffView"][]): S["WeekAheadView"] => ({ first: TOMORROW, last: "2026-10-16", state: "empty", sentence: null, rows: [], read_again: true, days_off, working_days: 4 });
+
+test("a day off in the next seven days is the card's last line, several are one line, and today's and later ones are left out", async () => {
+  open({ "GET week-ahead": () => week([{ day: TODAY, reason: "Founders' Day" }, { day: "2026-10-16", reason: "Harvest Day" }, { day: "2026-10-19", reason: "Too far" }]) });
+  const card = await column("Schedule");
+  await waitFor(() => expect(card.querySelector("[data-day-off]")).toHaveTextContent(/^Friday, October 16 is a day off \(Harvest Day\)$/));
+  cleanup();
+  open({ "GET week-ahead": () => week([{ day: "2026-10-15", reason: "Harvest Eve" }, { day: "2026-10-16", reason: "Harvest Day" }]) });
+  const both = await column("Schedule");
+  await waitFor(() => expect(both.querySelector("[data-day-off]")).toHaveTextContent(/^Days off: Thu, Oct 15 and Fri, Oct 16$/));
+});
+
+test("deliveries with no day are one line that opens the list in place, each with its carrier's page", async () => {
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const parcel = (n: number) => event({ title: `Paper parcel ${n}`, snapshot: `EVT-${n}`, source: "", own: true, all_day: true, days: [], start: TODAY, delivery: { dated: false, status: "on_its_way", carrier: "Parcel Co", track: `${WEB}track.example.com/${n}` } as S["DeliveryView"] });
+  open({ "GET today/agenda": () => [event({ title: "Design review" }), parcel(1), parcel(2)] });
+  const card = await column("Schedule");
+  const line = await within(card).findByRole("button", { name: "On its way: 2" });
+  expect(within(card).queryByText("Paper parcel 1")).toBeNull();
+  await user.click(line);
+  const rows = within(within(card).getByRole("list", { name: "On its way" })).getAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveTextContent("No date yet · Parcel Co");
+  expect(within(rows[0]).getByRole("link", { name: "Track" })).toHaveAttribute("href", `${WEB}track.example.com/1`);
+  await user.click(line);
+  expect(within(card).queryByText("Paper parcel 1")).toBeNull();
+});
+
+test("all-day entries come first, the app's own among them, then the timed ones", async () => {
   open({
     "GET today/agenda": () => [
       event({ title: "Standup", start: at(TODAY, 13), end: at(TODAY, 13, 30) }),
       event({ title: "Planning", all_day: true, start: TODAY, days: [TODAY] }),
-      own({}),
+      event({ title: "Delivery window", snapshot: "EVT-1", source: "", own: true, all_day: true, start: TODAY, end: TOMORROW, days: [TODAY, TOMORROW] }),
     ],
   });
-  const col = await column("Schedule");
-  const today = within(await within(col).findByRole("list", { name: "Today" })).getAllByRole("listitem");
-  const rowOf = (text: string) => today.findIndex((row) => row.textContent?.includes(text));
-  // All-day entries come first, the app's own among them, then the timed ones in time order.
-  expect(rowOf("Planning")).toBeLessThan(rowOf("Standup"));
-  expect(rowOf("Delivery window")).toBeLessThan(rowOf("Standup"));
-  expect(today[rowOf("Delivery window")]).toHaveTextContent("All day");
-  expect(today.filter((row) => row.textContent?.includes("Added by you"))).toHaveLength(1);
-  expect(today[rowOf("Delivery window")]).toHaveTextContent("Added by you");
-  expect(within(col).getByText("1 thing tomorrow")).toBeInTheDocument();
+  const rows = await entries();
+  expect(rows.map((r) => within(r).getByRole("link").textContent)).toEqual(["Planning", "Delivery window", "Standup"]);
+  expect(rows[1]).toHaveTextContent(/^All day/);
 });
 
-test("an own entry the assistant found says so, and one the person added says Added by you (the screen reads who made it)", async () => {
-  const own = (extra: Partial<S["AgendaItemView"]> & { title: string }) =>
-    event({ source: "", own: true, all_day: true, start: TODAY, end: TODAY, days: [TODAY], ...extra });
-  open({
-    "GET today/agenda": () => [
-      own({ title: "Found in the shipping notice", snapshot: "EVT-1", made_by: "assistant" }),
-      own({ title: "Typed by the person", snapshot: "EVT-2", made_by: "person" }),
-    ],
-  });
-  const col = await column("Schedule");
-  const today = within(await within(col).findByRole("list", { name: "Today" })).getAllByRole("listitem");
-  const found = today.find((row) => row.textContent?.includes("Found in the shipping notice"))!;
-  const typed = today.find((row) => row.textContent?.includes("Typed by the person"))!;
-  expect(found).toHaveTextContent(/Added by (your assistant|\S+)/);
-  expect(found).not.toHaveTextContent("Added by you");
-  expect(typed).toHaveTextContent("Added by you");
-});
-
-test("a meeting of a series says how many open items wait for it, linking to the series' page; with none it says nothing", async () => {
-  const own = (extra: Partial<S["AgendaItemView"]>) =>
-    event({ title: "Print sync", snapshot: "EVT-1", source: "", own: true, all_day: true, start: TODAY, days: [TODAY], series: "SER-1", ...extra });
-  open({ "GET today/agenda": () => [own({ open_items: 3 }), own({ title: "Quiet sync", snapshot: "EVT-2", open_items: 0 }), event({ title: "Standup", start: at(TODAY, 13) })] });
-  const col = await column("Schedule");
-  const rows = within(await within(col).findByRole("list", { name: "Today" })).getAllByRole("listitem");
-  const sync = rows.find((row) => row.textContent?.includes("Print sync"))!;
-  expect(sync).toHaveTextContent("Print sync · 3 open");
-  expect(within(sync).getByRole("link", { name: "3 open" }).getAttribute("href")).toMatch(/#records\/series\/SER-1$/);
-  const quiet = rows.find((row) => row.textContent?.includes("Quiet sync"))!;
-  expect(quiet).not.toHaveTextContent(/open/);
-  expect(quiet).not.toHaveTextContent("0");
+test("the next meeting, when it is one of a series, says how many open items wait for it, linking to the series' page; with none it says nothing", async () => {
+  const sync = (extra: Partial<S["AgendaItemView"]>) => event({ title: "Print sync", start: at(TODAY, 13), series: "SER-1", ...extra });
+  open({ "GET today/agenda": () => [sync({ open_items: 3 })] });
+  const [row] = await entries();
+  expect(within(row).getByRole("link", { name: "3 open" }).getAttribute("href")).toMatch(/#records\/series\/SER-1$/);
+  cleanup();
+  open({ "GET today/agenda": () => [sync({ open_items: 0 })] });
+  expect((await entries())[0]).not.toHaveTextContent(/open/);
 });
 
 test("a plain entry that reads as a task is offered as a to-do in its menu, one click, with Undo; others have no menu", async () => {
@@ -265,29 +325,18 @@ test("a plain entry that reads as a task is offered as a to-do in its menu, one 
   await waitFor(() => expect(calls.some((c) => c.route.startsWith("POST changesets/CS-9/undo"))).toBe(true));
 });
 
-test("a date of an event read from a calendar links to its entry's page, where the people asked are listed", async () => {
+test("an entry's title opens the page kept for it, its own page for the app's own, or what its calendar says", async () => {
   open({
     "GET today/agenda": () => [
-      event({ title: "Harbor stand-up", start: at(TODAY, 13), entry: "EVT-7", series: "SER-2", open_items: 2 }),
-      event({ title: "Standup", start: at(TODAY, 14) }),
+      event({ title: "Harbor stand-up", start: at(TODAY, 13), entry: "EVT-7" }),
+      event({ title: "Take the tablets", start: at(TODAY, 14), snapshot: "EVT-8", source: "", own: true }),
+      event({ title: "Standup", start: at(TODAY, 15) }),
     ],
   });
-  const col = await column("Schedule");
-  const rows = within(await within(col).findByRole("list", { name: "Today" })).getAllByRole("listitem");
-  const linked = rows.find((row) => row.textContent?.includes("Harbor stand-up"))!;
-  expect(within(linked).getByRole("link", { name: "Harbor stand-up" }).getAttribute("href")).toMatch(/#records\/event\/EVT-7$/);
-  expect(within(linked).getByRole("link", { name: "2 open" }).getAttribute("href")).toMatch(/#records\/series\/SER-2$/);
-  const plain = rows.find((row) => row.textContent?.includes("Standup") && !row.textContent?.includes("Harbor"))!;
-  expect(within(plain).queryByRole("link")).toBeNull();
-});
-
-test("when everything has ended the list is one folded line and the now line, and the earlier entries open from the line (S-0342)", async () => {
-  open({ "GET today/agenda": () => [event({ title: "Early", start: at(TODAY, 8), end: at(TODAY, 9) })] });
-  const col = await column("Schedule");
-  const rows = within(await within(col).findByRole("list", { name: "Today" })).getAllByRole("listitem");
-  expect(rows[0]).toHaveTextContent("1 earlier today");
-  expect(rows[1]).toHaveTextContent(/^Now · /);
-  expect(within(col).queryByText("Early")).toBeNull();
+  const hrefs = (await entries()).map((r) => within(r).getByRole("link").getAttribute("href"));
+  expect(hrefs[0]).toMatch(/#records\/event\/EVT-7$/);
+  expect(hrefs[1]).toMatch(/#records\/event\/EVT-8$/);
+  expect(hrefs[2]).toBe(viewHref(eventPageView("snap-Standup", at(TODAY, 15))));
 });
 
 test("entries are in time order whoever kept them, the app's own among the calendars', and what is past is not among what is to come (S-0342)", async () => {
@@ -299,38 +348,31 @@ test("entries are in time order whoever kept them, the app's own among the calen
       event({ title: "Lunch with Robin", start: at(TODAY, 13), end: at(TODAY, 14), source: "", own: true, entry: "EVT-2" }),
     ],
   });
-  const col = await column("Schedule");
-  const rows = within(await within(col).findByRole("list", { name: "Today" })).getAllByRole("listitem");
-  const text = rows.map((r) => r.textContent ?? "");
-  expect(text[0]).toContain("1 earlier today");
-  expect(text[1]).toMatch(/^Now · /);
-  // The next three, in time order; the third one's place is the card's limit, so a "more" line says what is left.
-  expect(text[2]).toContain("Lunch with Robin");
-  expect(text[3]).toContain("Design review");
-  expect(text[4]).toContain("Evening class");
-  expect(text.some((t) => t.includes("Take the tablets"))).toBe(false);
+  expect((await entries()).map((r) => within(r).getByRole("link").textContent)).toEqual(["Lunch with Robin", "Design review", "Evening class"]);
 });
 
-test("came in: unread shows a New label, today's mail its time and older mail its weekday, and nothing about what was handled", async () => {
+test("Came in is one line that says how many messages came in today, and opens to one line for each: who, what and when", async () => {
   open();
   const col = await column("Came in");
-  const rows = await within(col).findAllByRole("listitem");
-  expect(rows[0]).toHaveTextContent("New");
-  expect(rows[0]).toHaveTextContent("Proof is ready");
+  const line = await within(col).findByRole("button", { name: "Came in 1 message today" });
+  expect(line).toHaveAttribute("aria-expanded", "false");
+  expect(within(col).queryByRole("listitem")).toBeNull();
+  await cameIn();
+  const rows = within(col).getAllByRole("listitem");
   expect(rows[0]).toHaveTextContent("Robin Sample");
   expect(rows[0]).toHaveTextContent("(mail.example.com)");
-  expect(within(rows[0]).getByRole("link", { name: "Proof is ready" })).toHaveAttribute("target", "_blank");
+  const link = within(rows[0]).getByRole("link", { name: "Proof is ready" });
+  expect(link).toHaveAttribute("target", "_blank");
+  expect(link.closest("[title]")).toHaveAttribute("title", "Proof is ready (mail.example.com)");
+  expect(within(rows[0]).getByRole("button", { name: "More actions for Proof is ready" })).toBeInTheDocument();
   expect(rows[0].querySelector("time")!.textContent).toMatch(/9:14|09:14/);
-  expect(rows[1]).not.toHaveTextContent("New");
   expect(rows[1].querySelector("time")!.textContent).toBe("Fri");
-  // Today lists what the person does: what was set aside or closed is counted on What changed, never here.
-  expect(inbox.set_aside).toBeGreaterThan(0);
-  expect(inbox.left_out).toBeGreaterThan(0);
-  expect(within(col).queryByRole("button", { name: /set aside|closed by your rules/ })).toBeNull();
+  // Unread mail is not marked, and what was set aside or closed is counted on What changed, never here.
+  expect(col).not.toHaveTextContent(/New/);
   expect(within(col).queryByText(/set aside|closed by your rules/)).toBeNull();
 });
 
-test("with a second source the rows name the side each meeting is on, never the account's address", async () => {
+test("the next meeting names the side it is on, and with a second calendar each row's mark names its calendar, never the account's address", async () => {
   const sides = [
     { project: "PRJ-w", kind: "business", name: "Work side", removable: false, filed: 0 },
     { project: "PRJ-h", kind: "job", name: "Home side", removable: false, filed: 0 },
@@ -338,68 +380,40 @@ test("with a second source the rows name the side each meeting is on, never the 
   open({
     "GET setup/business": () => ({ business: true, name: "Work side", personal: "PRJ-0", sides, chosen: null }),
     "GET views": () => [],
-    "GET watch": () => [
-      { id: "cal-1", label: "Your calendar, avery@example.com" },
-      { id: "cal-2", label: "Your calendar, avery.home@example.com" },
-    ],
-    "GET today/agenda": () => [
-      event({ title: "Standup", source: "cal-1", side: "PRJ-w" }),
-      event({ title: "Piano", source: "cal-2", side: "PRJ-h", start: at(TODAY, 17) }),
-    ],
+    "GET watch": () => [watched("cal-1", { label: "Studio calendar, avery@example.com", reads: ["calendar"], color: "teal" }), watched("cal-2", { label: "Home calendar, avery.home@example.com", reads: ["calendar"], color: "orange" })],
+    "GET today/agenda": () => [event({ title: "Standup", source: "cal-1", side: "PRJ-w", where: "Room A" }), event({ title: "Piano", source: "cal-2", side: "PRJ-h", start: at(TODAY, 17) })],
   });
   const col = await column("Schedule");
-  expect(await within(col).findByText("Home side")).toBeInTheDocument();
-  expect(within(col).getByText("Work side")).toBeInTheDocument();
-  expect(col).not.toHaveTextContent("@example.com");
+  expect(await within(col).findByText("Work side")).toBeInTheDocument();
+  const rows = await entries();
+  expect(rows[0].querySelector("[data-calendar]")).toHaveAttribute("data-calendar", "teal");
+  expect(rows[1].querySelector("[data-calendar]")).toHaveTextContent("Home calendar");
+  expect(rows[1].querySelector("[data-calendar]")).toHaveAttribute("title", "Home calendar");
+  expect(col.outerHTML).not.toContain("@example.com");
 });
 
-test("with nothing connected and setup finished, Schedule and Came in each offer to connect, and open Connections", async () => {
+test("with nothing connected and setup finished, the Schedule card offers to connect a calendar and Came in is not drawn", async () => {
   const user = userEvent.setup({ advanceTimers: () => {} });
-  const { onView } = open({
-    "GET today/agenda": () => [],
-    "GET today/arrived": () => ({ items: [], left_out: 0 }),
-  });
-  expect(await screen.findByText("Nothing on your calendar today.")).toBeInTheDocument();
-  expect(await screen.findByText("No mail has come in lately.")).toBeInTheDocument();
+  const { onView } = open({ "GET today/agenda": () => [], "GET today/arrived": () => ({ items: [], left_out: 0 }) });
+  expect(await screen.findByText("Your day shows here once your calendar is connected.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Connect a calendar" }));
   expect(onView).toHaveBeenLastCalledWith(settingsView("connections"));
-  await user.click(screen.getByRole("button", { name: "Connect a mailbox" }));
-  expect(onView).toHaveBeenCalledTimes(2);
-  expect(onView).toHaveBeenLastCalledWith(settingsView("connections"));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Came in" })).toBeNull());
 });
 
-test("while setup is open the cards leave the connect lines out, and an empty rail with an empty queue says so once", async () => {
+test("while setup is open the cards leave the connect lines out, and the empty schedule links to Connections", async () => {
   open(
     { "GET today/agenda": () => [], "GET today/arrived": () => ({ items: [], left_out: 0 }), "GET setup": () => ({ finished: false, steps: [], settled: 0, total: 3 }) },
     vi.fn(),
     vi.fn(),
-    true,
   );
-  expect(await screen.findByText("Nothing else needs you today")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Connect a mailbox" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Came in" })).toBeNull();
-  // The Schedule card is always drawn: it says nothing is on today, and with no calendar connected it links to Connections
+  // The Schedule card is always drawn, and with no calendar connected it links to Connections
   // (the setup line offers the add form while setup is open).
   const schedule = await column("Schedule");
-  expect(within(schedule).getByText(/^Nothing on your calendar/)).toBeInTheDocument();
+  expect(within(schedule).getByText("Your day shows here once your calendar is connected.")).toBeInTheDocument();
   expect(within(schedule).getByRole("link", { name: "Connect a calendar" }).getAttribute("href")).toMatch(/#settings\/connections$/);
   expect(within(schedule).getByRole("link", { name: "Open the schedule" })).toBeInTheDocument();
-});
-
-test("the connect lines come back once setup is finished", async () => {
-  open({ "GET today/agenda": () => [], "GET today/arrived": () => ({ items: [], left_out: 0 }) });
-  expect(await screen.findByRole("button", { name: "Connect a calendar" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Connect a mailbox" })).toBeInTheDocument();
-});
-
-test("the empty line is said only when the queue is empty too", async () => {
-  // A calendar source is on and nothing is in it: only Schedule is drawn, and the line waits for the queue to be empty as well.
-  const { calls } = open({ "GET today/agenda": () => [], "GET today/arrived": () => ({ items: [], left_out: 0 }), "GET watch": () => [watched("a", { reads: ["calendar"] })] }, vi.fn(), vi.fn(), false);
-  const rail = await screen.findByRole("group", { name: "Briefing, schedule and mail" });
-  // Every card has answered once the rail has drawn nothing but Schedule and the queue is the only thing that could have been empty.
-  await waitFor(() => expect(calls.some((c) => c.route === "GET watch")).toBe(true));
-  expect(within(rail).getAllByRole("region")).toHaveLength(1);
-  expect(screen.queryByText("Nothing else needs you today")).toBeNull();
 });
 
 function watched(id: string, extra: Partial<S["WatchSourceView"]> = {}): S["WatchSourceView"] {
@@ -424,22 +438,21 @@ const EMPTY: Routes = {
   "GET today/arrived": () => ({ items: [], left_out: 0 }),
 };
 
-test("with no source set up, the empty cards offer Connect, which opens Connections on the add form", async () => {
+test("with no source set up, the Schedule card offers Connect, which opens Connections on the add form", async () => {
   const user = userEvent.setup({ advanceTimers: () => {} });
   const onAddSource = vi.fn();
   const { onView } = open(EMPTY, vi.fn(), onAddSource);
   await user.click(await screen.findByRole("button", { name: "Connect a calendar" }));
   expect(onAddSource).toHaveBeenCalledTimes(1);
-  await user.click(screen.getByRole("button", { name: "Connect a mailbox" }));
-  expect(onAddSource).toHaveBeenCalledTimes(2);
   expect(onView).not.toHaveBeenCalled();
 });
 
-test("when every source is off, the cards still offer Connect", async () => {
+test("when every calendar is off, or only a mailbox is connected, the Schedule card still offers Connect", async () => {
   open({ ...EMPTY, "GET watch": () => [watched("a", { enabled: false }), watched("b", { enabled: false })] });
   expect(await screen.findByRole("button", { name: "Connect a calendar" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Connect a mailbox" })).toBeInTheDocument();
-  expect(screen.queryByText(/^Checked /)).toBeNull();
+  cleanup();
+  open({ ...EMPTY, "GET watch": () => [watched("a", { reads: ["mail"] })] });
+  expect(await screen.findByRole("button", { name: "Connect a calendar" })).toBeInTheDocument();
 });
 
 test("with calendar sources reading and nothing in them, only Schedule is drawn, and nothing says checked or offers to connect", async () => {
@@ -453,17 +466,15 @@ test("with calendar sources reading and nothing in them, only Schedule is drawn,
     },
     vi.fn(),
     undefined,
-    true,
   );
-  expect(await screen.findByText("Nothing else needs you today")).toBeInTheDocument();
-  const regions = within(screen.getByRole("group", { name: "Briefing, schedule and mail" })).getAllByRole("region");
+  expect(await screen.findByText("Nothing today or tomorrow.")).toBeInTheDocument();
+  const regions = within(screen.getByRole("group", { name: "Schedule and mail" })).getAllByRole("region");
   expect(regions).toHaveLength(1);
-  expect(within(regions[0]).getByText("No entries today or tomorrow")).toBeInTheDocument();
+  expect(within(regions[0]).getByText("Nothing today or tomorrow.")).toBeInTheDocument();
   expect(screen.queryByText(/^Checked /)).toBeNull();
   expect(screen.queryByText("Not checked yet")).toBeNull();
   expect(screen.queryByRole("link", { name: "Connect a calendar" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Connect a calendar" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Connect a mailbox" })).toBeNull();
 });
 
 test("cards that have rows show no connect button or checked line", async () => {
@@ -479,7 +490,7 @@ test("a column that can't load says so and offers Try again without hiding the o
   } });
   expect(await screen.findByText("Your calendar couldn't be loaded.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
-  expect(await screen.findByText("Proof is ready")).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Came in 1 message today" })).toBeInTheDocument();
 });
 
 function checked(over: Partial<S["InboxCheckView"]> = {}): S["InboxCheckView"] {
@@ -491,12 +502,13 @@ test("the count is of everything that came in, and what the list leaves out is s
   const items = Array.from({ length: 50 }, (_, i) => message({ snapshot: `SNAP-${i}`, title: `Order ${i + 1}`, source: "shop" }));
   open({
     "GET watch": () => [watched("shop", { label: "Shop mail" }), watched("home", { label: "Home mail" })],
-    "GET today/arrived": () => ({ ...inbox, items, total: 80, mailboxes: [{ source: "shop", count: 78 }, { source: "home", count: 2 }] }),
+    // Every message listed is today's, so the whole day's count is asked for by the day's own two ends.
+    "GET today/arrived": (_body: unknown, query?: URLSearchParams) => (query?.get("from") ? { ...inbox, items: [], total: new Date(query.get("from")!).getTime() === new Date(2026, 9, 11).getTime() ? 64 : 0 } : { ...inbox, items, total: 80, mailboxes: [{ source: "shop", count: 78 }, { source: "home", count: 2 }] }),
   });
-  const col = await column("Came in");
-  expect(await within(col).findByText("80 messages")).toBeInTheDocument();
-  const listed = () => col.querySelectorAll("[data-came-in]").length;
-  await user.click(within(col).getByRole("button", { name: `${80 - listed()} more` }));
+  const col = await cameIn();
+  expect(await within(col).findByText("64 messages today")).toBeInTheDocument();
+  const listed = () => col.querySelectorAll("[data-message]").length;
+  await user.click(within(col).getByRole("button", { name: `Show ${80 - listed()} more` }));
   expect(listed()).toBe(50);
   expect(within(col).getByText("30 older messages aren’t listed here: Shop mail (28) and Home mail (2)")).toBeInTheDocument();
 });
@@ -508,22 +520,28 @@ test("automatic mail with nothing for me is one line that opens exactly those me
     "GET today/arrived": () => ({ ...inbox, items: [message({ snapshot: "SNAP-1", title: "A letter" })], total: 1, quiet: 2 }),
     "GET today/arrived?quiet=true": () => ({ ...inbox, items: quiet, total: 2, quiet: 2 }),
   });
-  const col = await column("Came in");
+  const col = await cameIn();
   const line = await within(col).findByRole("button", { name: "2 automatic messages with nothing for you" });
-  expect(within(col).getByText("1 message")).toBeInTheDocument();
+  expect(within(col).getByText("1 message today")).toBeInTheDocument();
   expect(within(col).queryByText("New in the app")).toBeNull();
   expect(calls.some((c) => c.route.includes("quiet"))).toBe(false);
   await user.click(line);
   expect(await within(col).findByText("New in the app")).toBeInTheDocument();
-  expect(col.querySelectorAll("[data-came-in-quiet] [data-came-in]").length).toBe(2);
+  expect(col.querySelectorAll("[data-came-in-quiet] [data-message]").length).toBe(2);
   await user.click(line);
   expect(within(col).queryByText("New in the app")).toBeNull();
 });
 
-test("with only automatic mail the card says so, never that no mail came in (S-2751)", async () => {
-  open({ "GET today/arrived": () => ({ ...inbox, items: [], total: 0, quiet: 1 }) });
-  const col = await column("Came in");
-  expect(await within(col).findByText("Only automatic mail has come in, with nothing for you.")).toBeInTheDocument();
+test("with only automatic mail Came in is not drawn, and where found mail is still being read it says what has come in (S-2751)", async () => {
+  const quiet = { "GET today/arrived": () => ({ ...inbox, items: [], total: 0, quiet: 1 }), "GET watch": () => [watched("a", { reads: ["mail"] })] };
+  open(quiet);
+  await column("Schedule");
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Came in" })).toBeNull());
+  cleanup();
+  open({ ...quiet, "GET today/acquisition": () => acquisitionView({ new_mail: { waiting: 3, running: 0, held: 0 } }) });
+  const col = await cameIn();
+  expect(await within(col).findByRole("button", { name: "Came in still being read" })).toBeInTheDocument();
+  expect(within(col).getByText("Only automatic mail has come in, with nothing for you.")).toBeInTheDocument();
   expect(within(col).getByRole("button", { name: "1 automatic message with nothing for you" })).toBeInTheDocument();
 });
 
@@ -558,7 +576,7 @@ test("Check now reads the sources, shows the new list at once and says what arri
     }),
   );
   renderApp(<><TodayRail onView={vi.fn()} /><CheckNowControl /></>);
-  const col = await column("Came in");
+  const col = await cameIn();
   expect(within(col).queryByText("Fresh note")).toBeNull();
   await user.click(await screen.findByRole("button", { name: "Check now" }));
   expect(await within(col).findByText("Fresh note")).toBeInTheDocument();
@@ -614,7 +632,7 @@ test("the last check stays on the card after its toast, with when it ran and wha
       return checked({ older_found: 6 });
     },
   });
-  const col = await column("Came in");
+  const col = await cameIn();
   expect(col.querySelector("[data-last-check]")).toBeNull();
   await user.click(await screen.findByRole("button", { name: "Check now" }));
   expect(await screen.findByText("Nothing new. 6 older messages found.")).toBeInTheDocument();
@@ -633,7 +651,7 @@ test("found mail still waiting for the assistant is said to be still being read"
         last_check: { at: at(TODAY, 11, 40), new: 3, changed: 0, removed: 0, older_found: 0, read: 1, failed: 0, offline: 0, throttled: 0, busy: 0, problems: [] },
       }),
   });
-  const col = await column("Came in");
+  const col = await cameIn();
   expect(await within(col).findByText(/Found mail is still being read\./)).toBeInTheDocument();
 });
 
@@ -647,7 +665,7 @@ test("a mailbox with new messages still to be read in is named, and nothing is s
           last_check: { at: at(TODAY, 11, 40), new: 50, changed: 0, removed: 0, older_found: 0, read: 1, failed: 0, offline: 0, throttled: 0, busy: 0, problems: [] },
         }),
     });
-    const col = await column("Came in");
+    const col = await cameIn();
     await waitFor(() => expect(col.querySelector("[data-last-check]")).not.toBeNull());
     const said = col.querySelector("[data-more-coming]")?.textContent ?? null;
     cleanup();
@@ -663,7 +681,7 @@ test("while a check runs the card says it is checking and a second press does no
     "GET watch": () => [watched("a")],
     "POST today/arrived/check": () => new Promise((resolve) => (release = () => resolve(checked()))),
   });
-  const col = await column("Came in");
+  const col = await cameIn();
   const button = await screen.findByRole("button", { name: "Check now" });
   fireEvent.click(button);
   fireEvent.click(button);
@@ -673,19 +691,27 @@ test("while a check runs the card says it is checking and a second press does no
   await waitFor(() => expect(within(col).queryByText("Checking your connections…")).toBeNull());
 });
 
-test("an empty Came in names the source that can't be read or is stale, instead of saying no mail came in", async () => {
+test("a mailbox that can't be read is said on the folded line itself, by its name without the address, and inside with why", async () => {
   const none = { found: 0, done: 0, waiting: 0, running: 0, held: 0, failed: 0 };
-  open({
-    "GET today/arrived": () => ({ items: [], left_out: 0, set_aside: 0 }),
-    "GET watch": () => [watched("a")],
-    "GET today/acquisition": () =>
-      acquisitionView({
-        sources: [{ source: "a", label: "Source a", reading: "first_window", discovery: "finished", first_window: none, history: none, read_state: "stale", last_read_at: at(TODAY, 1, 0), phase: "complete", taken: 0, window: "none" }],
-      }),
-  });
-  const col = await column("Came in");
-  expect(await within(col).findByText(/^Source a hasn't been read since .*, so this list may be missing messages\.$/)).toBeInTheDocument();
-  expect(within(col).queryByText("No mail has come in lately.")).toBeNull();
+  const source = (read_state: "stale" | "failed", id = "a"): S["AcquisitionView"]["sources"][number] => ({ source: id, label: `Studio mail ${id}, avery@example.com`, reading: "first_window", discovery: "finished", first_window: none, history: none, read_state, last_read_at: at(TODAY, 1, 0), phase: "complete", taken: 0, window: "none" });
+  const said = async (...sources: S["AcquisitionView"]["sources"]) => {
+    cleanup();
+    open({ "GET watch": () => [watched("a")], "GET today/acquisition": () => acquisitionView({ sources }) });
+    return column("Came in");
+  };
+  expect(await within(await said(source("failed"))).findByRole("button", { name: "Came in · Couldn't read Studio mail a" })).toHaveAttribute("aria-expanded", "false");
+  expect(await within(await said(source("failed"), source("failed", "b"))).findByRole("button", { name: "Came in · Couldn't read 2 mailboxes" })).toBeInTheDocument();
+  const stale = await said(source("stale"));
+  expect(await within(stale).findByRole("button", { name: "Came in · Studio mail a not read lately" })).toBeInTheDocument();
+  await cameIn();
+  // The messages that are there are still listed under it.
+  expect(within(stale).getByText(/hasn't been read since .*, so this list may be missing messages\.$/)).toBeInTheDocument();
+  expect(within(stale).getByText("Proof is ready")).toBeInTheDocument();
+});
+
+test("mail that couldn't be loaded is said on the folded line", async () => {
+  open({ "GET today/arrived": () => new Refuse(500, "down") });
+  expect(await screen.findByRole("button", { name: "Came in · Couldn't load your mail" })).toBeInTheDocument();
 });
 
 test("Check now says when a source couldn't be read or was already being read", async () => {
@@ -706,7 +732,7 @@ test("an entry in the app's own calendar has Correct; an event read from a calen
   const user = userEvent.setup({ advanceTimers: () => {} });
   const { calls } = open({
     "GET today/agenda": () => [
-      event({ title: "Standup", start: at(TODAY, 9), end: at(TODAY, 9, 30) }),
+      event({ title: "Standup", start: at(TODAY, 13), end: at(TODAY, 13, 30) }),
       event({ title: "Delivery window", snapshot: "EVT-1", source: "", own: true, all_day: true, start: TODAY, days: [TODAY] }),
     ],
     "POST items/event/EVT-1/change": () => ({ ok: "EVT-1", request: null, signal: "SIG-2" }),
@@ -749,30 +775,26 @@ test("an empty calendar card says the calendar couldn't be read, with why and wh
   expect(within(col).getByRole("link", { name: "Open Connections" })).toHaveAttribute("href", viewHref(settingsView("connections")));
   expect(within(col).queryByText(/^Nothing on your calendar from .+ to .+\.$/)).toBeNull();
   expect(within(col).queryByText(/^Checked /)).toBeNull();
-  // The mail source reads fine and nothing came in, so Came in is drawn for Check now, not as a problem.
-  const mail = await column("Came in");
-  expect(within(mail).getByText("No mail has come in lately.")).toBeInTheDocument();
-  expect(within(mail).queryByRole("alert")).toBeNull();
+  expect(within(col).queryByText(/^Nothing (more )?today/)).toBeNull();
+  // The mail source reads fine and nothing came in, so Came in has nothing to say.
+  expect(screen.queryByRole("region", { name: "Came in" })).toBeNull();
 });
 
-test("an empty mail card says the mailbox wasn't read when there was no network, and the calendar card is unaffected", async () => {
-  open({
-    ...EMPTY,
-    "GET watch": () => [unread("mail", ["mail"], "offline", { label: "Work mail" }), watched("cal", { reads: ["calendar"] })],
-  });
-  const col = await column("Came in");
-  expect(await within(col).findByText("Your mail couldn't be read, so this list may be missing messages.")).toBeInTheDocument();
-  expect(within(col).getByRole("alert")).toHaveTextContent("Work mail couldn't be checked without an internet connection. It will retry automatically.");
+test("a mailbox that wasn't read for want of a network is said on Came in's line and inside, and the calendar card is unaffected", async () => {
+  open({ ...EMPTY, "GET watch": () => [unread("mail", ["mail"], "offline", { label: "Work mail" }), watched("cal", { reads: ["calendar"] })] });
+  const col = await cameIn();
+  expect(await within(col).findByRole("button", { name: "Came in · Couldn't read Work mail" })).toBeInTheDocument();
+  expect(within(col).getByText("Your mail couldn't be read, so this list may be missing messages.")).toBeInTheDocument();
+  expect(await within(col).findByRole("alert")).toHaveTextContent("Work mail couldn't be checked without an internet connection. It will retry automatically.");
   expect(within(col).queryByText("No mail has come in lately.")).toBeNull();
-  // The calendar card has no unread source of its own and nothing in it, so it says nothing is on today.
-  expect(within(await column("Schedule")).getByText("No entries today or tomorrow")).toBeInTheDocument();
+  // The calendar card has no unread source of its own and nothing in it, so it says nothing is on.
+  expect(within(await column("Schedule")).getByText("Nothing today or tomorrow.")).toBeInTheDocument();
 });
 
 test("a source that is off is not reported, so a calendar with nothing in it says nothing is on today", async () => {
-  open({ ...EMPTY, "GET watch": () => [unread("cal", ["calendar"], "failed", { enabled: false }), watched("b", { reads: ["calendar"] })] }, vi.fn(), vi.fn(), true);
-  expect(await screen.findByText("Nothing else needs you today")).toBeInTheDocument();
+  open({ ...EMPTY, "GET watch": () => [unread("cal", ["calendar"], "failed", { enabled: false }), watched("b", { reads: ["calendar"] })] }, vi.fn(), vi.fn());
   const schedule = await column("Schedule");
-  expect(within(schedule).getByText("No entries today or tomorrow")).toBeInTheDocument();
+  expect(within(schedule).getByText("Nothing today or tomorrow.")).toBeInTheDocument();
   expect(within(schedule).queryByRole("alert")).toBeNull();
 });
 
@@ -801,9 +823,9 @@ test("the week's due items alone put nothing in the Schedule card, and no count 
       meetings: [],
     }),
   });
-  await screen.findByRole("group", { name: "Briefing, schedule and mail" });
+  await screen.findByRole("group", { name: "Schedule and mail" });
   // The card is one line once it has answered, so it is looked for by its words, not through the panel that stood there loading.
-  expect(await screen.findByText("No entries today or tomorrow")).toBeInTheDocument();
+  expect(await screen.findByText("Nothing today or tomorrow.")).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent(/\b0 (events|things|messages)/);
   expect(screen.queryByText("Send the estimate")).toBeNull();
 });
@@ -817,7 +839,7 @@ const meetingRoutes = (answer: S["MeetingAdded"] = { entry: "EVT-9", changeset: 
 
 /** Opens the drawer from the agenda's button and returns the drawer. */
 const addLine = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.click(await within(await column("Schedule")).findByRole("button", { name: "Add" }));
+  await user.click(await within(await column("Schedule")).findByRole("button", { name: "Add an entry" }));
   return screen.findByRole("dialog", { name: "Add entry" });
 };
 
@@ -990,81 +1012,56 @@ test("on the phone a panel folded to one line says its source couldn't be read, 
     ],
   });
   expect(await screen.findByRole("button", { name: "Schedule · couldn't be read" })).toBeInTheDocument();
-  expect(await screen.findByRole("button", { name: "Came in · couldn't be read" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Came in · Couldn't read Work mail" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Schedule · nothing today" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Came in · nothing" })).toBeNull();
 });
 
 // ---- Check now when a source is on and nothing came in; the count of what was handled -------------------------------------
 
 const NOTHING_CAME = { "GET today/arrived": () => ({ items: [], left_out: 0 }), "GET today/agenda": () => [] };
 
-test("with a mailbox connected and nothing come in, Came in is drawn, and Check now works", async () => {
+test("with a mailbox connected and nothing come in today, Came in is not drawn, and Check now works without it", async () => {
   const user = userEvent.setup({ advanceTimers: () => {} });
-  const calls = fakeApi(
-    routes({
-      ...NOTHING_CAME,
-      "GET watch": () => [watched("a", { reads: ["mail"] })],
-      "POST today/arrived/check": () => ({ items: [], left_out: 0, set_aside: 0, new_items: 0, sources_read: 1, sources_failed: 0, sources_busy: 0, problems: [] }),
-    }),
-  );
-  renderApp(<><TodayRail onView={vi.fn()} /><CheckNowControl /></>);
-  const col = await column("Came in");
-  expect(within(col).getByText("No mail has come in lately.")).toBeInTheDocument();
-  const check = screen.getByRole("button", { name: "Check now" });
-  await user.click(check);
+  const { calls } = open({
+    ...NOTHING_CAME,
+    "GET watch": () => [watched("a", { reads: ["mail"] })],
+    "POST today/arrived/check": () => ({ items: [], left_out: 0, set_aside: 0, new_items: 0, sources_read: 1, sources_failed: 0, sources_busy: 0, problems: [] }),
+  });
+  await column("Schedule");
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Came in" })).toBeNull());
+  await user.click(screen.getByRole("button", { name: "Check now" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST today/arrived/check")).toBe(true));
   expect(await screen.findByText("Nothing new")).toBeInTheDocument();
 });
 
+test("mail from an earlier day alone does not draw Came in", async () => {
+  open({ "GET today/arrived": () => ({ ...inbox, items: [inbox.items[1]], total: 1 }), "GET watch": () => [watched("a", { reads: ["mail"] })] });
+  await column("Schedule");
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Came in" })).toBeNull());
+});
+
 test("Came in draws no Check now button of its own: the one control is in the status menu", async () => {
   open({ "GET watch": () => [watched("a")] });
-  const col = await column("Came in");
-  await within(col).findByText("2 messages");
+  const col = await cameIn();
+  await within(col).findByText("1 message today");
   expect(within(col).queryByRole("button", { name: /Check/ })).toBeNull();
 });
 
 test("one quiet line counts what was handled for the person today and opens Handled for you; with none it is left out", async () => {
   open({ "GET handled/counts": () => ({ set_aside: 9, read: 3, today: 12 }) });
-  const col = await column("Came in");
+  const col = await cameIn();
   const link = await within(col).findByRole("link", { name: "12 taken care of today" });
   expect(link.getAttribute("href")).toMatch(/#work\/handled$/);
   cleanup();
   open({ "GET handled/counts": () => ({ set_aside: 9, read: 3, today: 0 }) });
-  await within(await column("Came in")).findByText("2 messages");
+  await within(await cameIn()).findByText("1 message today");
   expect(screen.queryByRole("link", { name: /taken care of/ })).toBeNull();
 });
 
-test("handled mail alone is enough to draw Came in, since the count is there to read", async () => {
-  open({ ...NOTHING_CAME, "GET watch": () => [], "GET handled/counts": () => ({ set_aside: 4, read: 0, today: 4 }) }, vi.fn(), undefined, true);
-  expect(await screen.findByRole("link", { name: "4 taken care of today" })).toBeInTheDocument();
-  expect(screen.queryByText("Nothing else needs you today")).toBeNull();
-});
-
-test("the week's list writes a date in a to-do's words as elsewhere, and drops the phrase the row's own day already says", async () => {
-  fakeApi({
-    "GET today/week": () => ({
-      first: "2026-10-05",
-      last: "2026-10-16",
-      due: [
-        { action: "ACT-5", text: `Send the venue list by ${TOMORROW}.`, due: TOMORROW, project: null, owners: [], mine: true, kind: "due" },
-        { action: "ACT-6", text: `Plan the move, done on ${LATER}`, due: TOMORROW, project: null, owners: [], mine: true, kind: "due" },
-      ],
-      waiting: [],
-      meetings: [],
-    }),
-  });
-  const { container } = renderApp(<ThisWeekInspector />);
-  expect(await screen.findByText("Send the venue list.")).toBeInTheDocument();
-  expect(screen.getByText(`Plan the move, done on ${day(LATER)}`)).toBeInTheDocument();
-  expect(container.textContent).not.toMatch(/2026-10-1[24]/);
-});
-
-test("came in: an unread message carries a dot, and a read one has none", async () => {
-  open();
-  const rows = within(await column("Came in")).getAllByRole("listitem");
-  expect(rows[0].querySelector("[data-unread-dot]")).not.toBeNull();
-  expect(rows[1].querySelector("[data-unread-dot]")).toBeNull();
+test("handled mail alone does not draw Came in: the way to it is the greeting's own line", async () => {
+  open({ ...NOTHING_CAME, "GET watch": () => [], "GET handled/counts": () => ({ set_aside: 4, read: 0, today: 4 }) }, vi.fn(), undefined);
+  await column("Schedule");
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Came in" })).toBeNull());
 });
 
 // ---- The 4.6 `today` rail (section 316): calm, a few lines in each card ------------------------------------------------------
@@ -1078,10 +1075,12 @@ test("the Schedule card is headed Today's schedule, with Open as a link and no c
   const link = await within(card).findByRole("link", { name: "Open the schedule" });
   expect(link).toHaveTextContent(/^Open$/);
   expect(link).toHaveAttribute("data-variant", "quiet");
+  // Beside it, a plus that adds an entry.
+  expect(within(card).getByRole("button", { name: "Add an entry" })).toBeInTheDocument();
   expect(card.querySelector("[data-group-count], [class*=count]:not(.sr)")).toBeNull();
 });
 
-test("a meeting stands on an edge in its calendar's color, and one named in a clash line says Clash", async () => {
+test("one calendar alone gives its rows no color mark, and a meeting named in a clash line says Clash", async () => {
   const meetings = [
     event({ title: "Standup", start: at(TODAY, 13), end: at(TODAY, 13, 30), entry: "EVT-1" }),
     event({ title: "Design review", start: at(TODAY, 15), end: at(TODAY, 16), entry: "EVT-2" }),
@@ -1093,11 +1092,11 @@ test("a meeting stands on an edge in its calendar's color, and one named in a cl
   });
   const card = await column("Schedule");
   const rows = await waitFor(() => {
-    const found = card.querySelectorAll<HTMLElement>("[data-event]");
+    const found = card.querySelectorAll<HTMLElement>("[data-agenda]");
     expect(found).toHaveLength(2);
     return found;
   });
-  expect(rows[0]).toHaveAttribute("data-calendar-color", "teal");
+  expect(card.querySelector("[data-calendar]")).toBeNull();
   await waitFor(() => expect(rows[0].querySelector("[data-clash]")).toHaveTextContent("Clash"));
   expect(rows[1].querySelector("[data-clash]")).toHaveTextContent("Clash");
 });
@@ -1117,7 +1116,7 @@ test("a meeting named only as a further part of a run of clashes says Clash too"
   });
   const card = await column("Schedule");
   const rows = await waitFor(() => {
-    const found = card.querySelectorAll<HTMLElement>("[data-event]");
+    const found = card.querySelectorAll<HTMLElement>("[data-agenda]");
     expect(found).toHaveLength(3);
     return found;
   });
@@ -1134,7 +1133,7 @@ test("a connected calendar's meeting named in a clash line by its page says Clas
   });
   const card = await column("Schedule");
   const rows = await waitFor(() => {
-    const found = card.querySelectorAll<HTMLElement>("[data-event]");
+    const found = card.querySelectorAll<HTMLElement>("[data-agenda]");
     expect(found).toHaveLength(2);
     return found;
   });
@@ -1142,30 +1141,39 @@ test("a connected calendar's meeting named in a clash line by its page says Clas
   expect(rows[1].querySelector("[data-clash]")).toHaveTextContent("Clash");
 });
 
-test("the Schedule card holds the next three meetings and one line says how many more there are, linking to the schedule", async () => {
-  const meetings = [13, 14, 15, 16, 17].map((hour) => event({ title: `Meeting at ${hour}`, start: at(TODAY, hour), end: at(TODAY, hour, 30), snapshot: `s-${hour}` }));
+test("the Schedule card holds the next meeting and three more, and one press shows the rest in place and puts them away", async () => {
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const meetings = [13, 14, 15, 16, 17, 18].map((hour) => event({ title: `Meeting at ${hour}`, start: at(TODAY, hour), end: at(TODAY, hour, 30), snapshot: `s-${hour}` }));
   open({ "GET today/agenda": () => meetings });
   const card = await column("Schedule");
-  expect(await within(card).findByText("Meeting at 13")).toBeInTheDocument();
-  expect(card.querySelectorAll("[data-event]")).toHaveLength(3);
-  expect(within(card).queryByText("Meeting at 16")).toBeNull();
-  const more = within(card).getByRole("link", { name: "2 more in the schedule" });
-  expect(more.getAttribute("href")).toMatch(/#schedule$/);
+  expect(await entries()).toHaveLength(4);
+  expect(within(card).queryByText("Meeting at 17")).toBeNull();
+  await user.click(within(card).getByRole("button", { name: "Show 2 more" }));
+  expect(await entries()).toHaveLength(6);
+  await user.click(within(card).getByRole("button", { name: "Show fewer" }));
+  expect(await entries()).toHaveLength(4);
+});
+
+test("however many all-day entries there are, the next meeting stays on the card", async () => {
+  const days = [1, 2, 3, 4].map((n) => event({ title: `Fair day ${n}`, all_day: true, start: TODAY, snapshot: `d-${n}` }));
+  open({ "GET today/agenda": () => [...days, event({ title: "Design review" })] });
+  const rows = await entries();
+  expect(rows.map((r) => within(r).getByRole("link").textContent)).toEqual(["Fair day 1", "Fair day 2", "Fair day 3", "Design review"]);
+  expect(screen.getByRole("button", { name: "Show 1 more" })).toBeInTheDocument();
 });
 
 test("Came in holds three messages and a quiet button for the rest, which opens them and puts them away", async () => {
   const user = userEvent.setup();
   const items = [1, 2, 3, 4, 5].map((n) => message({ title: `Mail ${n}`, sender: "Robin Sample", unread: false, snapshot: `m-${n}` }));
   open({ "GET today/arrived": () => ({ items, left_out: 0, set_aside: 0 }) });
-  const card = await column("Came in");
+  const card = await cameIn();
   expect(await within(card).findByText("Mail 1")).toBeInTheDocument();
-  expect(card.querySelectorAll("[data-came-in]")).toHaveLength(3);
-  const more = within(card).getByRole("button", { name: "2 more" });
-  expect(more).toHaveAttribute("data-variant", "quiet");
+  expect(card.querySelectorAll("[data-message]")).toHaveLength(3);
+  const more = within(card).getByRole("button", { name: "Show 2 more" });
   await user.click(more);
-  expect(card.querySelectorAll("[data-came-in]")).toHaveLength(5);
+  expect(card.querySelectorAll("[data-message]")).toHaveLength(5);
   await user.click(within(card).getByRole("button", { name: "Show fewer" }));
-  expect(card.querySelectorAll("[data-came-in]")).toHaveLength(3);
+  expect(card.querySelectorAll("[data-message]")).toHaveLength(3);
 });
 
 // ---- the rows each card holds (ui.today.rail_rows) ----------------------------------------------------------------------
@@ -1173,17 +1181,15 @@ test("Came in holds three messages and a quiet button for the rest, which opens 
 /** Opens the rail with the setting the app holds for the number of rows (the runtime configuration it started with). */
 function openWithRows(rows: number, extra: Routes) {
   fakeApi(routes(extra));
-  const { client } = renderApp(<TodayRail onView={vi.fn()} queueEmpty={false} />);
+  const { client } = renderApp(<TodayRail onView={vi.fn()} />);
   client.setQueryData(["runtime-config"], rcFixture({ rail_rows: rows }));
 }
 
-test("ui.today.rail_rows sets how many meetings the Schedule card holds before its line for the rest", async () => {
-  const meetings = [13, 14, 15, 16, 17].map((hour) => event({ title: `Meeting at ${hour}`, start: at(TODAY, hour), end: at(TODAY, hour, 30), snapshot: `s-${hour}` }));
+test("ui.today.rail_rows sets how many meetings the Schedule card holds beside the next one", async () => {
+  const meetings = [13, 14, 15, 16, 17, 18].map((hour) => event({ title: `Meeting at ${hour}`, start: at(TODAY, hour), end: at(TODAY, hour, 30), snapshot: `s-${hour}` }));
   openWithRows(5, { "GET today/agenda": () => meetings });
-  const card = await column("Schedule");
-  expect(await within(card).findByText("Meeting at 17")).toBeInTheDocument();
-  expect(card.querySelectorAll("[data-event]")).toHaveLength(5);
-  expect(within(card).queryByRole("link", { name: /more in the schedule/ })).toBeNull();
+  await waitFor(async () => expect(await entries()).toHaveLength(6));
+  expect(within(await column("Schedule")).queryByRole("button", { name: /^Show / })).toBeNull();
 });
 
 test("a smaller ui.today.rail_rows holds fewer rows in each card and says how many more there are", async () => {
@@ -1193,18 +1199,18 @@ test("a smaller ui.today.rail_rows holds fewer rows in each card and says how ma
   openWithRows(1, { "GET today/agenda": () => meetings, "GET today/arrived": () => ({ items, left_out: 0, set_aside: 0 }) });
   const schedule = await column("Schedule");
   expect(await within(schedule).findByText("Meeting at 13")).toBeInTheDocument();
-  expect(schedule.querySelectorAll("[data-event]")).toHaveLength(1);
-  expect(within(schedule).getByRole("link", { name: "4 more in the schedule" })).toBeInTheDocument();
-  const came = await column("Came in");
+  await waitFor(() => expect(schedule.querySelectorAll("[data-agenda]")).toHaveLength(2));
+  expect(within(schedule).getByRole("button", { name: "Show 3 more" })).toBeInTheDocument();
+  const came = await cameIn();
   expect(await within(came).findByText("Mail 1")).toBeInTheDocument();
-  expect(came.querySelectorAll("[data-came-in]")).toHaveLength(1);
-  await user.click(within(came).getByRole("button", { name: "4 more" }));
-  expect(came.querySelectorAll("[data-came-in]")).toHaveLength(5);
+  expect(came.querySelectorAll("[data-message]")).toHaveLength(1);
+  await user.click(within(came).getByRole("button", { name: "Show 4 more" }));
+  expect(came.querySelectorAll("[data-message]")).toHaveLength(5);
 });
 
 test("no button in the rail is filled", async () => {
   open({ "GET watch": () => [calendar("teal")] });
-  await within(await column("Came in")).findByText("2 messages");
+  await within(await cameIn()).findByText("1 message today");
   expect(document.querySelectorAll('[data-weight="filled"]')).toHaveLength(0);
 });
 
@@ -1228,14 +1234,12 @@ test("a source the card's own sentence does not name is named in a short sentenc
   expect(await within(col).findByRole("alert")).toHaveTextContent("Studio calendar couldn't be read.");
 });
 
-test("the Schedule is the rail's first card, before the Briefing, so the day is on the first screen (S-1330)", async () => {
-  fakeApi(routes({ "GET brief": () => ({ form: "afternoon", day: "2026-10-11", forms: ["afternoon"], quiet: false, afternoon_from_hour: 12, on_today: 0, sections: [{ key: "changed", more: 0, lines: [{ key: "since:1", kind: "moved", ready: false, you: false, on_today_line: false, text: "Send the draft", change: "said", day: "2026-10-12" }] }] }) }));
-  renderApp(<TodayRail onView={vi.fn()} workspace="Workspace" />);
-  await column("Schedule");
-  const rail = await screen.findByRole("group", { name: "Briefing, schedule and mail" });
-  const brief = await within(rail).findByRole("heading", { name: /brief/i });
-  const schedule = within(rail).getByRole("heading", { name: /schedule/i });
-  expect(schedule.compareDocumentPosition(brief) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+test("the Schedule is the rail's first card, so the day is on the first screen (S-1330)", async () => {
+  open();
+  await column("Came in");
+  const cards = within(screen.getByRole("group", { name: "Schedule and mail" })).getAllByRole("region");
+  expect(cards[0]).toBe(await column("Schedule"));
+  expect(cards.length).toBeGreaterThan(1);
 });
 
 describe("an entry with no end (S-2431)", () => {
@@ -1248,19 +1252,19 @@ describe("an entry with no end (S-2431)", () => {
     open(lasting(60));
     const col = await column("Schedule");
     expect(await within(col).findByText("Open workshop")).toBeInTheDocument();
-    expect(within(col).queryByRole("button", { name: "1 earlier today" })).toBeNull();
   });
 
   test("is over after the length the calendar page uses, from the same setting", async () => {
     open(lasting(20));
     const col = await column("Schedule");
-    expect(await within(col).findByRole("button", { name: "1 earlier today" })).toBeInTheDocument();
+    expect(await within(col).findByText("Nothing more today.")).toBeInTheDocument();
+    expect(within(col).queryByText("Open workshop")).toBeNull();
   });
 
   test("the entry added from Today lasts that length too", async () => {
     const { calls } = open({ ...lasting(20), "POST calendar/meetings": () => ({ changeset: "CS-1", record: "MTG-1", merged: false }) });
     const col = await column("Schedule");
-    await within(col).findByRole("button", { name: "1 earlier today" });
+    await within(col).findByText("Nothing more today.");
     await userEvent.click(within(col).getByRole("button", { name: /Add/ }));
     const drawer = await screen.findByRole("dialog");
     await userEvent.type(within(drawer).getByLabelText("What"), "Call the printer{enter}");

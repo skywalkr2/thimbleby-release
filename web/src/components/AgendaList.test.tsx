@@ -95,37 +95,35 @@ test("a series' page lists the agenda of the series and of its next meeting abov
   expect(within(section).getByRole("link", { name: "Which trim size?" })).toBeInTheDocument();
 });
 
-test("a meeting's row in Today's agenda lists what is on its agenda as links", async () => {
+test("a meeting on Today's schedule opens its page, where its agenda is, and doesn't list it on the card", async () => {
   const today = new Date();
   const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
   const meetingRow: S["AgendaItemView"] = {
     snapshot: "EVT-1",
     source: "",
     title: "Planning sessions",
-    start: iso,
-    all_day: true,
+    start: today.toISOString(),
+    all_day: false,
     cancelled: false,
     own: true,
     open_items: 0,
     days: [iso],
     agenda: items,
   };
+  const later = new Date(today.getTime() + 60_000).toISOString();
   fakeApi({
     "GET today/week": () => ({ first: iso, last: iso, due: [], waiting: [], meetings: [] }),
-    "GET today/agenda": () => [meetingRow, { ...meetingRow, snapshot: "EVT-2", title: "Quiet sync", agenda: [] }],
+    "GET today/agenda": () => [meetingRow, { ...meetingRow, snapshot: "EVT-2", title: "Quiet sync", start: later, agenda: [] }],
     "GET today/arrived": () => ({ items: [], left_out: 0, set_aside: 0 }),
     "GET watch": () => [],
     "GET setup": () => ({ finished: true, steps: [], settled: 0, total: 0 }),
   });
   renderApp(<TodayRail onView={() => {}} />);
-  const rail = await screen.findByRole("region", { name: "Schedule" });
-  const rows = within(await within(rail).findByRole("list", { name: "Today" })).getAllByRole("listitem");
-  const planning = rows.find((row) => row.textContent?.includes("Planning sessions"))!;
-  const list = within(planning).getByRole("list", { name: "Agenda" });
-  expect(within(list).getByRole("link", { name: "Send the interior file" }).getAttribute("href")).toMatch(/#records\/action\/ACT-1$/);
-  expect(within(list).getByRole("link", { name: "Which trim size?" })).toBeInTheDocument();
-  const quiet = rows.find((row) => row.textContent?.includes("Quiet sync"))!;
-  expect(within(quiet).queryByRole("list", { name: "Agenda" })).toBeNull();
+  const card = await screen.findByRole("region", { name: "Schedule" });
+  // The card is one line for each entry; what is to be taken up is on the page its title opens.
+  expect((await within(card).findByRole("link", { name: "Planning sessions" })).getAttribute("href")).toMatch(/#records\/event\/EVT-1$/);
+  expect(within(card).queryByRole("list", { name: "Agenda" })).toBeNull();
+  expect(within(card).queryByText("Send the interior file")).toBeNull();
 });
 
 test("an agenda item whose words hold a raw date shows the date as elsewhere, never as year-month-day", async () => {

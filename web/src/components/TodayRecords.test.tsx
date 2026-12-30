@@ -6,7 +6,6 @@ import type { S } from "../lib/api";
 import { day } from "../lib/dates";
 import { RestartProvider } from "../lib/restart";
 import { forgetMoves } from "../lib/moves";
-import { forgetLine } from "../lib/today";
 import { toHash } from "../lib/views";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
@@ -62,7 +61,7 @@ function show(lines: Line[], extra: Routes = {}) {
   const onOpenRecord = vi.fn();
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={onOpenRecord} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={onOpenRecord} />
     </RestartProvider>,
   );
   return { calls, onView, onOpenRecord };
@@ -70,7 +69,6 @@ function show(lines: Line[], extra: Routes = {}) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
   forgetMoves();
 });
 

@@ -866,9 +866,9 @@ test("Pause can take the day it comes back on, and sends it with the words", asy
   await user.click(within(row).getByRole("button", { name: "More actions for Send the index" }));
   await user.click(await screen.findByRole("menuitem", { name: "Pause" }));
   await user.type(within(row).getByRole("textbox", { name: "What is it waiting for?" }), "the holiday");
-  fireEvent.change(within(row).getByLabelText("Comes back on (optional)"), { target: { value: "2027-01-05" } });
+  fireEvent.change(within(row).getByLabelText("Comes back on (optional)"), { target: { value: "2099-01-05" } });
   await user.click(within(row).getByRole("button", { name: "Pause" }));
-  await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/hold")?.body).toEqual({ waiting_for: "the holiday", until: "2027-01-05" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/hold")?.body).toEqual({ waiting_for: "the holiday", until: "2099-01-05" }));
 });
 
 test("Drop on an action row asks why with the cursor in the field, acts at once and Undo takes it back", async () => {

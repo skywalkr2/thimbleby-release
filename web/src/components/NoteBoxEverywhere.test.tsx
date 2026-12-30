@@ -5,7 +5,6 @@ import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { day } from "../lib/dates";
 import { RestartProvider } from "../lib/restart";
-import { forgetLine } from "../lib/today";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
@@ -72,7 +71,7 @@ function show(lines: Line[], extra: Routes = {}) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return calls;
@@ -80,7 +79,6 @@ function show(lines: Line[], extra: Routes = {}) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 async function typeNote(user: ReturnType<typeof userEvent.setup>, row: HTMLElement, note: string, send?: string) {

@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { RestartProvider } from "../lib/restart";
-import { forgetLine } from "../lib/today";
 import { fakeApi, renderApp, statusFixture } from "../test-utils";
 import { Today } from "./Today";
 
@@ -42,7 +41,7 @@ function show(lines: Line[]) {
   const onView = vi.fn();
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return { onView };
@@ -50,7 +49,6 @@ function show(lines: Line[]) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 const TITLE = "Look over what changed since yesterday";

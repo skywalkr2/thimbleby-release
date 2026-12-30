@@ -6,7 +6,6 @@ import type { S } from "../lib/api";
 import { project } from "../lib/records-fixtures";
 import { RestartProvider } from "../lib/restart";
 import { setSideChoice } from "../lib/sides";
-import { forgetLine } from "../lib/today";
 import { fakeApi, renderApp, setupStep, setupView, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
@@ -60,7 +59,7 @@ function show(lines: Line[], extra: Routes = {}) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={onOpenGuide} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={onOpenGuide} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return { onView, onOpenGuide };
@@ -72,7 +71,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 /** What setup has not finished is its own card, under its own heading. */

@@ -5,7 +5,7 @@
 // CameInCard.test.tsx). Addresses come from the fake services, never written out here.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
-import { collectProblems, toToday, type Info } from "./journey-helpers";
+import { collectProblems, toToday, type Info, openCameIn } from "./journey-helpers";
 import { pressRefresh } from "./check-now";
 
 const FAKE = `http://127.0.0.1:${process.env.JOURNEY_OUTAGE_FAKE_PORT ?? 8607}`;
@@ -28,8 +28,9 @@ const go = (page: Page, hash: string) => page.evaluate((to) => void (window.loca
 
 async function checkNow(page: Page) {
   await go(page, "today");
-  const cameIn = page.getByRole("region", { name: "Came in" });
   await pressRefresh(page, { checked: true });
+  // What the last check found is kept on the card, which is one line until it is opened.
+  const cameIn = await openCameIn(page);
   await expect(page.locator("[data-last-check]")).toBeVisible(LOADED);
   return cameIn;
 }

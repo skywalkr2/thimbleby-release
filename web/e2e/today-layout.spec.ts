@@ -1,15 +1,17 @@
-// Today's center and rail are laid out independently (design 7.7; S-0920): a rail taller than the queue never moves the queue's
-// first decision away from the notice above it, the queue stays in the center column from 1680px, and on the phone Today and the
-// rail stack with nothing scrolling sideways. The queue, the agenda and the learning notice are served by the test, so the
+// Today's two columns are laid out independently (design 7.7; S-0920): a right column taller than the queue never moves the queue's
+// first decision away from the notice above it, a wide window has the same two columns and no third, and on the phone everything
+// stacks with nothing scrolling sideways. The queue, the agenda and the learning notice are served by the test, so the
 // checks are of the layout and not of the demo's data; it shares the server of Today's capacity.
 import { expect, type Page } from "@playwright/test";
 import { serverDay, test } from "./test";
 import { openScreen } from "./open-screen";
+import { COLUMN_GAP, MENU_FROM, PANE_FROM } from "../src/lib/widths";
 
 const base = { untrusted: false, unpriced: 0, actions: [] as string[], questions: [] as string[], outcome: {}, count: 1 };
 const decision = (n: number) => ({ ...base, key: `decision:Q-${n}`, group: "decide", kind: "decision", text: `Cover finish ${n}: matte or soft-touch?`, question: `Q-${n}` });
-const lines = Array.from({ length: 4 }, (_, n) => decision(n + 1));
-// Many entries on the server's day, so the rail is much taller than the queue.
+// One line, so the right column is taller than the queue whatever its cards fold.
+const lines = [decision(1)];
+// Many entries on the server's day.
 const eventsOn = (today: string) => Array.from({ length: 16 }, (_, n) => ({
   snapshot: `EVT-tall-${n}`, source: "", title: `Proof meeting number ${n + 1}`, start: today, end: null, all_day: true, where: null, link: null,
   cancelled: false, days: [today], own: true, open_items: 0, agenda: [], views: [], also_in: [],
@@ -31,10 +33,8 @@ const measure = (page: Page) =>
     // The first row whose type label says Decide: its own row, not the queue's first block.
     const decideRow = document.querySelector('[data-row-type="decide"]')?.closest("[data-queue-line]") ?? null;
     const decide = box(decideRow);
-    const day = document.querySelector("[data-today-day]");
-    // The day's cards: many entries make them taller than the queue. Where the window holds both the right column stands apart from them.
-    const rail = box(day);
-    const side = box(document.querySelector("[data-today-rail]"));
+    const rail = box(document.querySelector("[data-today-rail]"));
+    const schedule = box(document.querySelector('[data-col="schedule"]'));
     return {
       noticeBottom: notice && Math.round(notice.bottom + window.scrollY),
       decideTop: decide && Math.round(decide.top + window.scrollY),
@@ -43,7 +43,9 @@ const measure = (page: Page) =>
       queueRight: queue && Math.round(queue.right),
       // The queue's first block: the first group's box, which holds its heading and the first decision.
       queueTop: (() => { const r = document.querySelector("[data-queue-line]")?.closest("section")?.getBoundingClientRect(); return r ? Math.round(r.top + window.scrollY) : null; })(),
-      railX: side && Math.round(side.left),
+      railX: rail && Math.round(rail.left),
+      scheduleTop: schedule && Math.round(schedule.top + window.scrollY),
+      scheduleX: schedule && Math.round(schedule.left),
       railHeight: rail && Math.round(rail.height),
       queueHeight: queue && Math.round(queue.height),
       scrollWidth: document.documentElement.scrollWidth,
@@ -51,43 +53,44 @@ const measure = (page: Page) =>
     };
   });
 
-/** Reads the page again at the window's width now, and waits until it has drawn all that stands above the queue: the notice, and the
- * week's line under the date, which is there only while the rail is below the queue. Measured any sooner, a line about to go or to
- * come is measured with the page. */
+/** Reads the page again at the window's width now, and waits until it has drawn all that stands above the queue and the whole of the
+ * right column. */
 async function freshAt(page: Page, width: number) {
   await page.setViewportSize({ width, height: 900 });
-  const week = page.waitForResponse((r) => r.url().includes("/api/week-ahead"));
   await page.reload();
-  await week;
   await expect(page.locator("[data-learning-notice]")).toBeVisible();
   await expect(page.locator("[data-queue-line]").first()).toBeVisible();
+  await expect(page.locator("[data-today-rail][data-settled]")).toBeVisible();
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 }
 
-test.describe("Today's center and rail", () => {
-  test("the first Decide row starts within 24px of the notice at 1099, 1100, 1279, 1280, 1679 and 1680px and does not move for a rail taller than the queue", async ({ page }) => {
-    // Twelve fresh reads of the page, each waiting for the week's answer.
+// Either side of each width the page's columns or its menu change at, and a wide window.
+const EDGES = [PANE_FROM - 1, PANE_FROM, MENU_FROM - 1, MENU_FROM, 1680];
+
+test.describe("Today's two columns", () => {
+  test("the first Decide row starts within 24px of the notice at every width the layout changes at, and does not move for a right column taller than the queue", async ({ page }) => {
+    // Ten fresh reads of the page.
     test.setTimeout(180_000);
     await serve(page);
-    await page.setViewportSize({ width: 1099, height: 900 });
+    await page.setViewportSize({ width: EDGES[0], height: 900 });
     await openScreen(page, "today");
     const seen: Record<number, Awaited<ReturnType<typeof measure>>> = {};
-    for (const width of [1099, 1100, 1279, 1280, 1679, 1680]) {
+    for (const width of EDGES) {
       await freshAt(page, width);
       // The served entries are on the server's day, so the schedule shows them: a card left empty would prove nothing below.
-      await expect(page.getByText("Proof meeting number 1", { exact: true })).toBeVisible();
+      await expect(page.locator('[data-col="schedule"]')).toContainText("Proof meeting number 1");
       const m = await measure(page);
       console.log(`MEASURE ${width} ${JSON.stringify(m)}`);
       seen[width] = m;
-      expect(m.railHeight!, `${width}px: the day's cards are taller than the queue`).toBeGreaterThan(300);
+      expect(m.railHeight!, `${width}px: the right column is taller than the queue`).toBeGreaterThan(m.queueHeight!);
       expect(m.decideTop, `${width}px: a Decide row is on screen`).not.toBeNull();
       expect(m.decideTop! - m.noticeBottom!, `${width}px: notice to the first Decide row`).toBeGreaterThanOrEqual(0);
       expect(m.decideTop! - m.noticeBottom!, `${width}px: notice to the first Decide row`).toBeLessThanOrEqual(24);
     }
-    // The same page with a short schedule puts the first decision in the same place: the cards' height is not the queue's.
+    // The same page with a short schedule puts the first decision in the same place: the right column's height is not the queue's.
     await page.unroute("**/api/today/agenda");
     await page.route("**/api/today/agenda", (route) => route.fulfill({ json: [] }));
-    for (const width of [1099, 1100, 1279, 1280, 1679, 1680]) {
+    for (const width of EDGES) {
       await freshAt(page, width);
       const short = await measure(page);
       expect(Math.abs(short.firstTop! - seen[width].firstTop!), `${width}px`).toBeLessThanOrEqual(1);
@@ -119,20 +122,21 @@ test.describe("Today's center and rail", () => {
     }
   });
 
-  test("the queue is in the center column at 1680px, left of the rail", async ({ page }) => {
+  test("at 1680px the queue is in the wide column with the right column next to it, and there is no third", async ({ page }) => {
     await serve(page);
     await page.setViewportSize({ width: 1680, height: 900 });
     await openScreen(page, "today");
     await expect(page.locator("[data-learning-notice]")).toBeVisible();
+    await expect(page.locator("[data-today-rail][data-settled]")).toBeVisible();
     const m = await measure(page);
     const notice = (await page.locator("[data-learning-notice]").boundingBox())!;
-    // The queue shares the notice's left edge and sits wholly left of the rail.
+    // The queue shares the notice's left edge, and only the gap is between it and the right column.
     expect(Math.abs(m.queueX! - Math.round(notice.x))).toBeLessThanOrEqual(1);
-    expect(m.queueRight!).toBeLessThanOrEqual(m.railX!);
-    expect(m.queueX!).toBeLessThan(m.railX!);
+    expect(Math.abs(m.railX! - m.queueRight! - COLUMN_GAP), JSON.stringify(m)).toBeLessThanOrEqual(1);
+    expect(m.scheduleX).toBe(m.railX);
   });
 
-  test("at 390x844 Today and the rail stack and nothing scrolls sideways", async ({ page }) => {
+  test("at 390x844 everything on Today stacks and nothing scrolls sideways", async ({ page }) => {
     await serve(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await openScreen(page, "today");
@@ -142,9 +146,8 @@ test.describe("Today's center and rail", () => {
     expect(m.decideTop! - m.noticeBottom!, "390px: notice to the first Decide row").toBeGreaterThanOrEqual(0);
     expect(m.decideTop! - m.noticeBottom!, "390px: notice to the first Decide row").toBeLessThanOrEqual(24);
     expect(m.scrollWidth).toBeLessThanOrEqual(m.innerWidth);
-    // The rail's schedule is below the queue's first line, not beside it.
-    const rail = await page.getByRole("region", { name: "Schedule" }).boundingBox();
-    expect(rail!.y).toBeGreaterThan(m.firstTop!);
-    expect(rail!.x).toBeLessThan(40);
+    // The schedule is below the queue's first line, not beside it.
+    expect(m.scheduleTop!).toBeGreaterThan(m.firstTop!);
+    expect(m.scheduleX!).toBeLessThan(40);
   });
 });

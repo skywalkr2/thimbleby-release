@@ -7,6 +7,7 @@ import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { overflow, plantClipped, tooWide } from "./overflow";
 import { openScreen } from "./open-screen";
+import { openCameIn } from "./journey-helpers";
 
 const strings: Record<string, string> = Object.fromEntries(
   (JSON.parse(readFileSync(fileURLToPath(new URL("./fixtures/layout-strings.json", import.meta.url)), "utf8")) as Array<{ id: string; text: string }>).map(
@@ -36,13 +37,10 @@ const SCREENS: Array<{ name: string; hash: string; ready: (page: Page) => Promis
     ready: async (page) => {
       await expect(page.getByRole("heading", { level: 2, name: "Needs you", exact: true })).toBeVisible(LOADED);
       await expect(page.locator("[data-queue-line]").first()).toBeVisible(LOADED);
-      // On the phone the rail's panels are folded to one line; the one holding the failed read says so, and is opened to measure it.
-      const folded = page.getByRole("button", { name: /Came in/, expanded: false });
-      const problems = page.locator("[data-source-problems]").first();
-      await expect(folded.or(problems)).toBeVisible(LOADED);
-      if (await folded.isVisible()) await folded.click();
+      // Came in is one line that says a mailbox couldn't be read; it is opened to measure what it says of each.
+      const problems = (await openCameIn(page)).locator("[data-source-problems]").first();
       await expect(problems).toBeVisible(LOADED);
-      await expect(page.locator("[data-source-problems]").first()).toContainText("couldn't be read", LOADED);
+      await expect(problems).toContainText("couldn't be read", LOADED);
     },
   },
   { name: "Follow-ups", hash: "work/followups", ready: (page) => heading(page, "Follow-ups") },

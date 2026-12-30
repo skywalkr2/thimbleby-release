@@ -12,7 +12,7 @@ import { expect, type Page } from "@playwright/test";
 import { serverNow, test } from "./test";
 import { momentAt } from "./clock";
 import { openScreen } from "./open-screen";
-import { checkAccessibility, collectProblems } from "./journey-helpers";
+import { checkAccessibility, collectProblems, openFullBriefing } from "./journey-helpers";
 
 interface Seeded {
   enabled: boolean;
@@ -171,7 +171,7 @@ test.describe("the briefing page", () => {
     await openScreen(page, "today");
     const card = page.locator("[data-brief]");
     await expect(card.locator("[data-brief-sentence]")).toContainText(/^No decisions need you right now\. Based on Mail, checked by /);
-    await card.getByRole("button", { name: "Read the briefing" }).click();
+    await openFullBriefing(page);
     await opened(page);
     await expect(page.locator("[data-briefing-quiet]")).toHaveText(/^No decisions need you right now\. Based on Mail, checked by /);
     await expect(page.locator("[data-briefing-quiet]")).toHaveAttribute("data-briefing-quiet", "quiet");
@@ -193,7 +193,7 @@ test.describe("the briefing page", () => {
     await openScreen(page, "today");
     await expect(page.locator("[data-brief-sentence]")).toContainText("Not up to date: Studio calendar.");
     await expect(page.locator("[data-brief-sentence]")).not.toContainText("No decisions need you");
-    await page.locator("[data-brief]").getByRole("button", { name: "Read the briefing" }).click();
+    await openFullBriefing(page);
     await opened(page);
     const gap = page.locator('[data-briefing-state] [data-source="SRC-cal"]');
     await expect(gap).toContainText("Studio calendar");
@@ -214,7 +214,7 @@ test.describe("the briefing page", () => {
     await openScreen(page, "today");
     // Today's card says the first change with what follows from it.
     await expect(page.locator("[data-brief-sentence]")).toContainText(/Possible consequence: Proof review now overlaps Dentist/);
-    await page.locator("[data-brief]").getByRole("button", { name: "Read the briefing" }).click();
+    await openFullBriefing(page);
     await opened(page);
     // The cursor is on the page's heading when it opens.
     await expect(heading(page)).toBeFocused();
@@ -255,7 +255,7 @@ test.describe("the briefing page", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openScreen(page, "today");
     for (let round = 0; round < 2; round += 1) {
-      await page.locator("[data-brief]").getByRole("button", { name: "Read the briefing" }).click();
+      await openFullBriefing(page);
       await opened(page);
       await page.locator('[data-part="coming"]').getByRole("button", { name: /Open preparation/ }).click();
       await expect(page.getByRole("region", { name: "Before the meeting" })).toBeVisible();
@@ -367,12 +367,11 @@ test.describe("the briefing page", () => {
     await openScreen(page, "today");
     const card = page.locator("[data-brief]");
     // On a phone the card is one line until it is unfolded.
-    await card.getByRole("button", { name: /brief/i }).first().click();
-    const read = card.getByRole("button", { name: "Read the briefing" });
-    await read.scrollIntoViewIfNeeded();
+    await card.getByRole("button", { name: /^(Morning|Afternoon) brief$/, expanded: false }).click();
+    await card.getByRole("button", { name: /^More actions for/ }).scrollIntoViewIfNeeded();
     const place = await page.evaluate(() => Math.round(window.scrollY));
     expect(place).toBeGreaterThan(200);
-    await read.click();
+    await openFullBriefing(page);
     await opened(page);
     await expect(heading(page)).toBeFocused();
     await page.getByRole("link", { name: "Back to Today" }).click();

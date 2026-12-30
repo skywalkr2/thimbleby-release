@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { behind, forgetPlaces, moved, openedFrom, restoredRow, settle, trackPlace } from "./origin-place";
+import { revealOrKeep } from "./reveal";
 
 // A place is kept when an activation leads out of a screen and is given back when the person returns to it: the row, the scroll
 // and the control used; a row that is gone falls back to the heading.
@@ -77,6 +78,16 @@ test("a saved place restores view, row, scroll and opener, and a missing row fal
   expect(gone2).toHaveBeenCalledTimes(1);
   expect(heading2).toHaveBeenCalledTimes(1);
   expect(scrolled).toBe(0);
+});
+
+test("a screen opened to show one of its rows doesn't put back the place left there earlier", () => {
+  document.querySelector<HTMLAnchorElement>('[data-row-key="P-3"] a')!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  moved("records/people", "briefing");
+  screen = "briefing";
+  revealOrKeep("person", "P-1");
+  moved("briefing", "records/people");
+  expect(restoredRow()).toBeNull();
+  expect(settle(vi.fn(), vi.fn())).toBeNull();
 });
 
 test("a screen reached from the navigation menu starts afresh, with nothing restored", () => {

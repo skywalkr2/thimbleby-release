@@ -43,7 +43,7 @@ export function reveal(type: Revealable, id: string): boolean {
   return event.defaultPrevented;
 }
 
-let waiting: { type: Revealable; id: string } | null = null;
+let waiting: { type: Revealable; id: string; at: number } | null = null;
 
 /** How long a request kept for a screen that was still loading waits for its list to hold the row. */
 const KEPT_FOR_MS = 5000;
@@ -54,9 +54,13 @@ const KEPT_FOR_BY_TYPE: Partial<Record<Revealable, number>> = { request: 120_000
  * does, the request is kept for the list that mounts next, which opens the row. True when one did at once. */
 export function revealOrKeep(type: Revealable, id: string): boolean {
   if (reveal(type, id)) return true;
-  waiting = { type, id };
+  waiting = { type, id, at: Date.now() };
   return false;
 }
+
+/** Whether a row was just asked for on the screen about to open. That row takes the cursor there, so the place the person left on that
+ * screen earlier is not put back. */
+export const rowAwaited = (): boolean => !!waiting && Date.now() - waiting.at < KEPT_FOR_MS;
 
 /** Answer requests for one kind of item: `handle` opens the row and returns true, or returns false when it has no such row. */
 export function useReveal(type: Revealable, handle: (id: string) => RevealResult): void {

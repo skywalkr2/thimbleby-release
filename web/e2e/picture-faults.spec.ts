@@ -186,14 +186,6 @@ test("an address goes to the next line whole when it fits there, and is cut only
   await serveToday(page, await serverDay(baseURL));
   await page.setViewportSize({ width: 1440, height: 1000 });
   await openScreen(page, "today");
-  const rows = page.locator("[data-came-in]");
-  await expect(rows).toHaveCount(3, LOADED);
-  const short = await linesOf(rows.nth(0), ADDRESS);
-  const long = await linesOf(rows.nth(2), LONG_ADDRESS);
-  measured("the addresses in Came in at 1440", { short, long });
-  expect.soft(short).toEqual([ADDRESS]);
-  for (const part of long.slice(0, -1)) expect.soft(part).toMatch(/[@.]$/);
-
   await page.locator('[data-queue-line="clash"]').getByText(/^Clash: /).filter({ visible: true }).first().click();
   const panel = page.locator("[data-clash-panel]");
   await expect(panel).toBeVisible(LOADED);
@@ -258,19 +250,23 @@ test("no separator is left at the end of a line of Today's schedule or Came in (
   for (const width of [1440, 1100, 390, 320]) {
     await page.setViewportSize({ width, height: 1000 });
     await openScreen(page, "today");
-    for (const [card, title, rows] of [["Schedule", /schedule/i, "[data-event]"], ["Came in", /^Came in/, "[data-came-in]"]] as const) {
-      // In one column the cards are folded to their titles.
-      const row = page.locator(`${rows} .tb-meta`).first();
-      if (!(await row.isVisible())) await page.getByRole("button", { name: title }).filter({ visible: true }).last().click();
-      await expect(row).toBeVisible(LOADED);
-      const ends = await endInSeparator(page.locator(`:is(ul, ol):has(> ${rows})`).first());
+    for (const [card, rows] of [["Schedule", "[data-agenda]"], ["Came in", "[data-message]"]] as const) {
+      // Came in is one line until it is pressed, and in one column so is the schedule.
+      const region = page.locator("[data-today-rail]").getByRole("region", { name: card });
+      await expect(region).toBeVisible(LOADED);
+      const fold = region.getByRole("button", { name: new RegExp(`^${card}`), expanded: false });
+      if (await fold.count()) await fold.click();
+      await expect(region.locator(rows).first()).toBeVisible(LOADED);
+      const ends = await endInSeparator(region);
       measured(`${card} lines that end in a separator at ${width}`, ends);
       expect.soft(ends, `${card} at ${width}`).toEqual([]);
-      // A side that goes to a line of its own starts at the line's edge, with nothing left before it.
-      const indents = await page.locator(`${rows} .tb-meta`).evaluateAll((all) =>
-        all.flatMap((meta) => {
-          const mark = meta.querySelector("[data-side-mark]");
-          if (!mark || meta.getBoundingClientRect().width === 0) return [];
+      // Only the schedule's next entry has a line that a side ends: one that goes to a line of its own starts at the line's edge, with
+      // nothing left before it.
+      if (card !== "Schedule") continue;
+      await expect(region.locator("[data-side-mark]")).toHaveCount(1);
+      const indents = await region.locator("[data-side-mark]").evaluateAll((all) =>
+        all.flatMap((mark) => {
+          const meta = mark.closest("div")!;
           const words = document.createRange();
           words.selectNodeContents(meta);
           const box = mark.getBoundingClientRect();

@@ -21,6 +21,8 @@ export function Panel(props: {
   small?: boolean;
   /** No padding in the body, for rows that run edge to edge. */
   flush?: boolean;
+  /** No line under the heading and a little less height, for a small card whose first line stands right under its title. */
+  plain?: boolean;
   /** The body is the pane's one scroll area, between its heading and the footer of what it holds (a review opened in a pane). */
   scrollArea?: boolean;
   id?: string;
@@ -40,7 +42,7 @@ export function Panel(props: {
           {props.count !== undefined && props.count !== null && props.count !== "" && <span className="sr">{props.count}</span>}
         </>
       ) : (
-        <div className={styles.head}>
+        <div className={props.plain ? `${styles.head} ${styles.plain}` : styles.head}>
           <Heading id={headId} className={styles.title}>
             {props.title}
           </Heading>

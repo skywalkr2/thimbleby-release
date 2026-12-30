@@ -244,27 +244,25 @@ test.describe("S-0347: Today never names an area with a chopped word", () => {
   });
 });
 
-test.describe("S-0342: Today's schedule card is in time order and folds away what is past", () => {
-  test("a calendar's meeting under way, the person's own entries before and after it: one time order, the past folded before the now line, the next entries not hidden behind '1 more'", async ({ page }) => {
+test.describe("S-0342: Today's schedule card is in time order and leaves out what is over", () => {
+  test("a calendar's meeting and the person's own entries before and after it: one time order from the next one on, what is over not on the card, and the entries after it not hidden behind 'Show 1 more'", async ({ page }) => {
     await open(page, "today");
     const card = page.getByRole("region", { name: "Schedule" });
     const list = card.getByRole("list", { name: "Today" });
     await expect(list).toBeVisible(LOADED);
-    const rows = list.getByRole("listitem");
-    const names = await rows.evaluateAll((els) => els.map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim()));
-    // What has ended is one line, then the now line, then what is to come, by the time each starts, whoever kept it.
-    expect(names[0], names.join(" | ")).toMatch(/1 earlier today/);
-    expect(names[1]).toMatch(/^Now · /);
-    const coming = names.slice(2).filter((n) => !/more in the schedule/.test(n));
-    const order = ["Design review", "Yoga class", "Call the printer"].map((t) => coming.findIndex((n) => n.includes(t)));
+    const read = () => list.getByRole("listitem").evaluateAll((els) => els.map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim()));
+    // The first line is what comes next and says so, then what follows it, by the time each starts, whoever kept it.
+    const names = await read();
+    expect(names[0], names.join(" | ")).toContain("Next: Design review");
+    const order = ["Design review", "Yoga class", "Call the printer"].map((title) => names.findIndex((n) => n.includes(title)));
     expect(order, names.join(" | ")).toEqual([0, 1, 2]);
-    // Nothing that has passed is among them, and the line says how many more there are.
-    expect(names.some((n) => n.includes("Take the tablets"))).toBe(false);
-    expect(names.some((n) => /2 more in the schedule/.test(n))).toBe(true);
-    // The folded line opens on what has passed, before the now line.
-    await card.getByRole("button", { name: "1 earlier today" }).click();
-    const opened = await rows.evaluateAll((els) => els.map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim()));
-    expect(opened.findIndex((n) => n.includes("Take the tablets"))).toBeLessThan(opened.findIndex((n) => /^Now · /.test(n)));
+    // What doesn't fit is one press away, in the same order, and what is over is on the card neither before the press nor after it.
+    await expect(card).not.toContainText("Take the tablets");
+    await card.getByRole("button", { name: /^Show \d+ more$/ }).click();
+    const all = await read();
+    expect(all.slice(0, names.length)).toEqual(names);
+    expect(all.at(-1), all.join(" | ")).toContain("Pay the deposit");
+    await expect(card).not.toContainText("Take the tablets");
   });
 });
 

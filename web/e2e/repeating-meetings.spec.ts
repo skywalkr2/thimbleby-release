@@ -3,7 +3,7 @@
 // prepare for a meeting that sits on two calendars. The server (`--repeating`) reads two real calendar files on four mornings in a row;
 // /__e2e/repeating says what the meetings are called.
 import { expect, type Page } from "@playwright/test";
-import { checkAccessibility, collectProblems } from "./journey-helpers";
+import { checkAccessibility, collectProblems, openFullBriefing } from "./journey-helpers";
 import { openScreen, PAGE_LOAD } from "./open-screen";
 import { test } from "./test";
 import { laidOut } from "./overflow";
@@ -31,8 +31,7 @@ test("the briefing says a new series and a moved one in one line each, and nothi
   const { held, sent, moved, organizer } = await seeded(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await openScreen(page, "today");
-  const card = page.locator("[data-brief]");
-  await card.getByRole("button", { name: "Read the briefing" }).click();
+  await openFullBriefing(page);
   const briefing = page.locator("[data-briefing]");
   await expect(briefing.getByText(`${organizer} invited you to ${sent}, which repeats, starting`).first()).toBeVisible(PAGE_LOAD);
   await expect(briefing.locator('[data-line^="invitation:"]')).toHaveCount(2);

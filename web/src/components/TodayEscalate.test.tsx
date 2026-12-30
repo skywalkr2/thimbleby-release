@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { RestartProvider } from "../lib/restart";
-import { forgetLine } from "../lib/today";
 import { person } from "../lib/records-fixtures";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
@@ -52,7 +51,7 @@ function show(lines: Line[], extra: Routes = {}, wide = false) {
   const { client } = renderApp(
     <RestartProvider hellos={1}>
       <input aria-label="A field elsewhere" />
-      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return { calls, onView, client };
@@ -60,7 +59,6 @@ function show(lines: Line[], extra: Routes = {}, wide = false) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 const row = (kind: string) => document.querySelector<HTMLElement>(`[data-queue-line="${kind}"]`)!;
@@ -132,50 +130,14 @@ test("a stale line holding none is not shown, so no line says zero", async () =>
   expect(await screen.findByText("Nothing needs you right now.")).toBeInTheDocument();
 });
 
-describe("the cursor beside the list", () => {
+describe("the cursor and an open line", () => {
   const other = line("decision", { key: "question:Q-1", group: "decide", text: "Which printer?", question: "Q-1" });
   const redraws = async (client: { invalidateQueries: (what: { queryKey: string[] }) => Promise<void> }) => {
     for (let n = 0; n < 2; n++) await client.invalidateQueries({ queryKey: ["today"] });
     await new Promise((resolve) => setTimeout(resolve, 60));
   };
 
-  test("new data arriving never takes the cursor to the list of people from the field the person types in", async () => {
-    const lines = [escalate];
-    const { client } = show(lines, {}, true);
-    // The one line there is, so the pane shows it by itself: nobody asked for its list.
-    const picker = await screen.findByRole("combobox", { name: "Ask instead" });
-    const field = screen.getByRole("textbox", { name: "A field elsewhere" });
-    await userEvent.type(field, "Three goa");
-    lines.push(other);
-    await redraws(client);
-    await screen.findByText("Which printer?");
-    expect(field).toHaveFocus();
-    expect(picker).not.toHaveFocus();
-  });
-
-  test("moving down the list to the line shows it and leaves the cursor in the list", async () => {
-    show([other, escalate], {}, true);
-    await screen.findByRole("group", { name: "Which printer?" });
-    // What the key for the next line does: the cursor goes to its row.
-    (row("escalate").matches("[data-row]") ? row("escalate") : row("escalate").querySelector<HTMLElement>("[data-row]")!).focus();
-    await screen.findByRole("combobox", { name: "Ask instead" });
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(row("escalate").contains(document.activeElement)).toBe(true);
-  });
-
   test("Pick who takes the cursor to the list of people once: a redraw after the person has gone on leaves it where they are", async () => {
-    const lines = [escalate];
-    const { client } = show(lines, {}, true);
-    await userEvent.click(await screen.findByRole("button", { name: "Pick who" }));
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Ask instead" })).toHaveFocus());
-    const field = screen.getByRole("textbox", { name: "A field elsewhere" });
-    await userEvent.click(field);
-    lines.push(other);
-    await redraws(client);
-    expect(field).toHaveFocus();
-  });
-
-  test("under the line on a narrower window too, a redraw leaves the cursor where the person has gone", async () => {
     const lines = [escalate];
     const { client } = show(lines);
     await userEvent.click(await screen.findByRole("button", { name: "Pick who" }));

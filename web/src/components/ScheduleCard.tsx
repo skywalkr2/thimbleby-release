@@ -1,38 +1,40 @@
-// The Schedule card of Today's rail (design 7.7): today's entries, with tomorrow summarized in its footer. The week (what is
-// due, who is waiting, the meetings further on) is the inspector's when no line is chosen, never a list in this card. The
-// card is always drawn: with nothing in it, it says so, and with no calendar connected it offers one link to connect one.
+// The Schedule card of Today (design 7.7): what comes next on a tinted band, the next few entries under it, one line each, and the rest
+// in place. What is over leaves the card. When little is left of the day it goes on to tomorrow, and a day off in the week ahead is its
+// last line. The card is always drawn: with nothing in it, it says so, and with no calendar connected it offers one link to connect one.
+// Where an entry is, who added it and what is to be taken up at it are on its own page, which its title opens.
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
-import { addDays, clockDay, clockTime, onTheClock, todayOn, time } from "../lib/dates";
+import { withoutAddress } from "../lib/calendar";
+import { listOf } from "../lib/briefing-words";
+import { addDays, clockDay, clockTime, nearDay, onTheClock, todayOn } from "../lib/dates";
 import { deliveryDetails, deliveryRange, deliveryStatusWord, isOnItsWay } from "../lib/deliveries";
 import { useSideFilter } from "../lib/sides";
 import { useCalendarColor } from "../lib/marks";
-import { useIsNarrow } from "../lib/media";
 import { useQueue, useRailRows } from "../lib/today";
 import { layOutDay } from "../lib/agenda-day";
 import { USUAL_MINUTES, useEventMinutes } from "../lib/event-minutes";
 import { Icon } from "../ui/Icon";
 import { DotLine } from "../ui/DotLine";
 import { useWords } from "../lib/wording";
-import { AgendaItems } from "./AgendaList";
-import { ownWords } from "./ScheduleEntry";
 import { useChangeThis } from "./ChangeThis";
 import { LearnedLines } from "./Learned";
-import { RowMenu } from "./RowMenu";
-import { SafeLink } from "./SafeText";
-import { recordView, viewHref } from "../lib/views";
+import { RowMenu, type MenuAction } from "./RowMenu";
+import { SafeLink, domainOf } from "./SafeText";
+import { entryOnDate, eventPageView, recordView, viewHref } from "../lib/views";
 import { Button, ButtonLink } from "../ui/Button";
 import { Drawer } from "../ui/Drawer";
 import { Select } from "../ui/Select";
 import { Skeleton } from "../ui/Skeleton";
-import { Empty, Failed, RailPanel } from "./RailPanel";
-import { SourceProblems, useNow, useSourceNames, useSourceState } from "./RailSources";
+import { IconButton } from "../ui/IconButton";
+import { MarkDot, type CalendarColor } from "../ui/MarkDot";
 import { Pill } from "../ui/Pill";
+import { Empty, Failed, MoreButton, RailPanel } from "./RailPanel";
+import { SourceProblems, useNow, useSourceState } from "./RailSources";
 import { DateField } from "../ui/DateField";
 import { FormField } from "../ui/FormField";
-import styles from "./Today.module.css";
+import styles from "./ScheduleCard.module.css";
 
 type T = ReturnType<typeof useWords>["t"];
 
@@ -81,51 +83,89 @@ function whenText(event: Event, date: string, t: T): string {
     : clockTime(event.start);
 }
 
-/** The Schedule card, which is always drawn (so Today's side column is never left blank), and whether it has anything to tell:
- * `drawn` is true when the calendars have events from today on, a calendar couldn't be read, or there is a calendar to connect
- * (`onAddSource` opens Sources with the add form, offered once setup is finished; `connectHref` is the link offered otherwise);
- * `settled` is true once everything it asks has answered. */
+/** The one time a line of the card opens with: when the entry begins, "Until" its end for one that began on an earlier day, or "All day". */
+function startText(event: Event, date: string, t: T): string {
+  return event.all_day || date > clockDay(event.start) ? whenText({ ...event, delivery: null }, date, t) : clockTime(event.start);
+}
+
+/** The page an entry has in the app: its own, that of the entry kept for a connected calendar's event, or what the calendar says. */
+function pageOf(event: Event): string {
+  if (event.own) return viewHref(recordView("event", entryOnDate(event.snapshot, event.occurrence)));
+  return viewHref(event.entry ? recordView("event", event.entry) : eventPageView(event.snapshot, event.start));
+}
+
+/** A day's entries in the order the card draws them, what was called off after what stands. */
+const standingFirst = (events: Event[]): Event[] => [...events.filter((e) => !e.cancelled), ...events.filter((e) => e.cancelled)];
+
+/** How many days ahead the card says a day off. */
+const DAYS_AHEAD = 7;
+
+/** The Schedule card, which is always drawn, and whether it has anything to tell: `drawn` is true when the calendars have events from
+ * today on, a calendar couldn't be read, or there is a calendar to connect (`onAddSource` opens Sources with the add form, offered
+ * once setup is finished; `connectHref` is the link offered otherwise); `settled` is true once everything it asks has answered. */
 export function useScheduleCard(onAddSource?: () => void, connectHref?: string): { settled: boolean; drawn: boolean; card: ReactNode } {
   const { t, tn } = useWords();
   const railRows = useRailRows();
-  const sourceState = useSourceState(onAddSource ?? (connectHref ? () => {} : undefined), t("today.agenda.connect"), "calendar");
+  const { problems } = useSourceState(undefined, "", "calendar");
   const watch = useQuery({ queryKey: ["watch"], queryFn: api.watchSources });
   const agenda = useQuery({ queryKey: ["today", "agenda"], queryFn: api.agenda });
+  const week = useQuery({ queryKey: ["week-ahead"], queryFn: api.weekAhead });
+  const calendarColor = useCalendarColor();
   const now = useNow();
   const today = todayOn(now);
   const tomorrow = addDays(today, 1);
   const usual = useEventMinutes();
   const filter = useSideFilter();
-  const [showEarlier, setShowEarlier] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [showOnItsWay, setShowOnItsWay] = useState(false);
   const events = (agenda.data ?? []).filter((e) => filter.shows(e.side, e.views));
-  const sourceName = useSourceNames(events.filter((e) => !e.own).map((e) => e.source));
   // The meetings that are named in a clash line on Today say so in their own row.
   // An entry the app keeps is named by its entry; a connected calendar's meeting, by its page (the snapshot and its start).
   const clashLines = (useQueue().data ?? []).filter((l) => l.kind === "clash");
   const clashEntries = new Set(clashLines.flatMap((l) => [l.entry, l.other_entry, l.event_page, l.other_event_page, ...(l.items ?? []).flatMap((part) => [part.entry, part.event_page])]).filter((x): x is string => !!x));
+  const clashes = (e: Event) => (!!e.entry && clashEntries.has(e.entry)) || clashEntries.has(`${e.snapshot}@${e.start}`);
+  // A source that doesn't say what it reads may be a calendar.
+  const calendars = (watch.data ?? []).filter((s) => s.enabled && (!s.reads || s.reads.includes("calendar")));
+  // With one calendar its color tells nothing apart, so it is drawn from the second on, with the calendar's name.
+  const calendarOf = (e: Event): Calendar | null => {
+    const source = calendars.length > 1 && !e.own ? calendars.find((s) => s.id === e.source) : undefined;
+    return source ? { color: calendarColor(source.id), name: withoutAddress(source.label, source.account) } : null;
+  };
   const groups = groupByDay(events, today);
-  const todayGroups = groups.filter((group) => group.date === today);
-  // Deliveries with no date yet are on no day: they are listed under "On its way" at the card's end.
+  const on = (date: string) => layOutDay(groups.find((group) => group.date === date)?.events ?? [], now, usual);
+  const todays = on(today);
+  const tomorrows = on(tomorrow);
+  // Deliveries with no date yet are on no day: one line at the card's end opens them.
   const onItsWay = events.filter(isOnItsWay);
   const count = events.filter((e) => !e.cancelled && e.days.includes(today)).length;
-  const tomorrowCount = events.filter((e) => !e.cancelled && e.days.includes(tomorrow)).length;
-  const settled = !agenda.isPending && !watch.isPending;
+  const settled = !agenda.isPending && !watch.isPending && !week.isPending;
   // With no calendar connected the card offers one link to connect one: to the add form once setup is finished, else to Connections.
-  const connect = sourceState.button ? (onAddSource ? sourceState.button : { label: sourceState.button.label, href: connectHref }) : undefined;
-  const drawn = agenda.isError || groups.length > 0 || onItsWay.length > 0 || sourceState.problems.length > 0 || (!!sourceState.button && !!onAddSource);
-  const summary = count > 0 ? tn("today.agenda.count", count) : "";
-  const narrow = useIsNarrow();
-  // Nothing today or tomorrow, nothing wrong and a calendar connected: the card is one line, never a panel with a heading and two empty sentences.
-  const quiet = !narrow && !!agenda.data && todayGroups.length === 0 && onItsWay.length === 0 && tomorrowCount === 0 && sourceState.problems.length === 0 && !connect;
+  const connect = watch.data && calendars.length === 0 && (onAddSource || connectHref) ? { label: t("today.agenda.connect"), ...(onAddSource ? { run: onAddSource } : { href: connectHref }) } : undefined;
+  const drawn = agenda.isError || groups.length > 0 || onItsWay.length > 0 || problems.length > 0 || (!!connect && !!onAddSource);
 
-  const card = quiet ? (
-    <div data-col="schedule">
-      <section className={styles.scheduleLine} aria-label={t("today.schedule.title")} data-schedule-quiet="">
-        <span>{t("today.agenda.none_both")}</span>
-        <AddMeeting today={today} minutes={usual} compact />
-      </section>
-    </div>
-  ) : (
+  // What comes next is always on the card; the other lines are the all-day entries, then the timed ones, as many as fit.
+  const next = todays.upcoming.find((e) => !e.cancelled);
+  const others = [...todays.allDay, ...todays.upcoming.filter((e) => e !== next)];
+  const fit = next ? railRows : railRows + 1;
+  const kept = new Set(showAll ? others : others.slice(0, fit));
+  const lines = [...todays.allDay, ...todays.upcoming].filter((e) => e === next || kept.has(e));
+  const hidden = others.length - fit;
+  const left = [...todays.allDay, ...todays.upcoming].filter((e) => !e.cancelled).length;
+  // A day with little left in it goes on to tomorrow: its first entry, or up to three of them once today is done.
+  const ahead = standingFirst([...tomorrows.allDay, ...tomorrows.upcoming]).slice(0, left === 0 ? 3 : left <= 2 ? 1 : 0);
+  const nextTomorrow = left === 0 ? ahead.find((e) => !e.all_day && !e.cancelled) : undefined;
+  const empty = groups.every((group) => group.date !== today && group.date !== tomorrow);
+
+  const daysOff = (week.data?.days_off ?? []).filter((d) => d.day > today && d.day <= addDays(today, DAYS_AHEAD));
+  const dayOffLine =
+    daysOff.length === 0 ? null : daysOff.length === 1 ? t("today.schedule.day_off", { day: nearDay(daysOff[0].day, true), reason: daysOff[0].reason }) : t("today.schedule.days_off", { days: listOf(daysOff.map((d) => nearDay(d.day))) });
+
+  const row = (event: Event, date: string, i: number, first: boolean) => (
+    <AgendaRow key={`${event.snapshot}:${event.start}:${i}`} event={event} date={date} next={first} clash={clashes(event)} calendar={calendarOf(event)} />
+  );
+  const said = problems.length > 0 ? t("today.agenda.not_read") : t(empty ? "today.agenda.nothing_near" : "today.agenda.nothing_more");
+
+  const card = (
     <RailPanel
       id="schedule"
       title={t("today.schedule.heading")}
@@ -133,121 +173,63 @@ export function useScheduleCard(onAddSource?: () => void, connectHref?: string):
       count={agenda.data ? count : null}
       countHidden
       countText={tn("today.agenda.count", count)}
-      summary={agenda.data ? summary || (sourceState.problems.length > 0 ? t("today.rail.not_read") : t("today.agenda.none_today")) : ""}
+      summary={agenda.data ? (count > 0 ? tn("today.agenda.count", count) : problems.length > 0 ? t("today.rail.not_read") : t("today.agenda.none_today")) : ""}
       action={
-        <ButtonLink variant="quiet" size="sm" href={viewHref("schedule")} aria-label={t("schedule.open")}>
-          {t("today.schedule.open")}
-        </ButtonLink>
+        <>
+          <AddMeeting today={today} minutes={usual} compact />
+          <ButtonLink variant="quiet" size="sm" href={viewHref("schedule")} aria-label={t("schedule.open")}>
+            {t("today.schedule.open")}
+          </ButtonLink>
+        </>
       }
-      footer={
-        agenda.data ? (
-          <div className={styles.tomorrowFooter}>
-            <span>{tomorrowCount > 0 ? tn("today.agenda.tomorrow_count", tomorrowCount) : t("today.agenda.none_tomorrow")}</span>
-            <AddMeeting today={today} minutes={usual} compact />
-          </div>
-        ) : undefined
-      }
+      footer={dayOffLine ? <span data-day-off="">{dayOffLine}</span> : undefined}
     >
       {agenda.isPending || watch.isPending ? (
         <Skeleton />
       ) : agenda.isError ? (
         <Failed text={t("today.agenda.load_failed")} retry={() => void agenda.refetch()} />
-      ) : todayGroups.length === 0 && onItsWay.length === 0 ? (
-        sourceState.problems.length > 0 ? (
-          <Empty inline text={t("today.agenda.not_read")}>
-            <SourceProblems problems={sourceState.problems} />
-          </Empty>
-        ) : (
-          <Empty inline text={t("today.agenda.empty_today")} button={connect} />
-        )
+      ) : empty && connect && onItsWay.length === 0 ? (
+        <Empty inline text={t("today.agenda.connect_first")} button={connect} />
       ) : (
         <>
-          {todayGroups.map((group) => {
-            const headId = `agenda-day-${group.date}`;
-            // On today's list, entries are in time order, what has ended is folded into one line, and a line marks where the day has got to.
-            const day = layOutDay(group.events, now, usual);
-            const isToday = group.date === today;
-            const earlier = isToday ? day.past : [];
-            const timed = isToday ? [...day.upcoming] : [...day.past, ...day.upcoming];
-            const rows: Array<Event | "now"> = [...day.allDay, ...timed];
-            if (isToday && (day.past.length > 0 || day.upcoming.length > 0)) rows.splice(day.allDay.length, 0, "now");
-            // What has ended is one folded line just before "now": after the all-day entries, which are not over until the day is.
-            // The card holds a few meetings, the next ones, and one line for the rest, so the rail is never longer than the queue.
-            const events = rows.filter((r) => r !== "now").length;
-            let visible = rows;
-            let hidden = 0;
-            if (events > railRows) {
-              let taken = 0;
-              visible = rows.filter((r) => {
-                if (r === "now") return true;
-                taken += 1;
-                return taken <= railRows;
-              });
-              hidden = events - Math.min(taken, railRows);
-            }
-            return (
-              <div key={group.date} className="tb-group">
-                <h3 id={headId} className="tb-group-head">
-                  {t("today.agenda.today")}
-                </h3>
-                <ul className="tb-list" aria-labelledby={headId}>
-                  {visible.map((row, i) =>
-                    row === "now" ? (
-                      <Fragment key="now">
-                        {earlier.length > 0 && (
-                          <li className="tb-more" data-earlier="">
-                            <Button variant="quiet" size="sm" aria-expanded={showEarlier} onClick={() => setShowEarlier(!showEarlier)}>
-                              {showEarlier ? t("today.agenda.earlier_hide") : tn("today.agenda.earlier", earlier.length)}
-                            </Button>
-                          </li>
-                        )}
-                        {showEarlier &&
-                          earlier.map((past, n) => (
-                            <AgendaRow
-                              key={`earlier:${past.snapshot}:${n}`}
-                              event={past}
-                              when={whenText(past, group.date, t)}
-                              past
-                              source={sourceName(past.source)}
-                              clash={(!!past.entry && clashEntries.has(past.entry)) || clashEntries.has(`${past.snapshot}@${past.start}`)}
-                            />
-                          ))}
-                        <li className="now-line">
-                          <span>{t("today.agenda.now", { time: time(now) })}</span>
-                        </li>
-                      </Fragment>
-                    ) : (
-                      <AgendaRow
-                        key={`${row.snapshot}:${i}`}
-                        event={row}
-                        when={whenText(row, group.date, t)}
-                        past={false}
-                        source={sourceName(row.source)}
-                        clash={(!!row.entry && clashEntries.has(row.entry)) || clashEntries.has(`${row.snapshot}@${row.start}`)}
-                      />
-                    ),
-                  )}
-                  {hidden > 0 && (
-                    <li className="tb-more">
-                      <ButtonLink variant="quiet" size="sm" href={viewHref("schedule")}>
-                        {tn("today.agenda.more", hidden)}
-                      </ButtonLink>
-                    </li>
-                  )}
-                </ul>
-              </div>
-            );
-          })}
-          {onItsWay.length > 0 && (
-            <div className="tb-group">
-              <h3 id="agenda-on-its-way" className="tb-group-head">
-                {t("today.agenda.on_its_way")}
+          {lines.length > 0 && (
+            <ul className={styles.list} aria-label={t("today.agenda.today")}>
+              {lines.map((event, i) => row(event, today, i, event === next))}
+            </ul>
+          )}
+          {hidden > 0 && (
+            <MoreButton open={showAll} onPress={() => setShowAll(!showAll)}>
+              {showAll ? t("today.agenda.fewer") : tn("today.agenda.more", hidden)}
+            </MoreButton>
+          )}
+          {left === 0 && problems.length === 0 && <p className={styles.said}>{said}</p>}
+          {problems.length > 0 && (
+            <Empty inline text={said}>
+              <SourceProblems problems={problems} />
+            </Empty>
+          )}
+          {ahead.length > 0 && (
+            <div data-tomorrow="">
+              <h3 className={styles.label} id="agenda-tomorrow">
+                {t("today.agenda.tomorrow")}
               </h3>
-              <ul className="tb-list" aria-labelledby="agenda-on-its-way">
-                {onItsWay.map((row, i) => (
-                  <AgendaRow key={`${row.snapshot}:${i}`} event={row} when={t("today.agenda.delivery.no_date")} past={false} source="" />
-                ))}
+              <ul className={styles.list} aria-labelledby="agenda-tomorrow">
+                {ahead.map((event, i) => row(event, tomorrow, i, event === nextTomorrow))}
               </ul>
+            </div>
+          )}
+          {onItsWay.length > 0 && (
+            <div>
+              <MoreButton open={showOnItsWay} onPress={() => setShowOnItsWay(!showOnItsWay)}>
+                {t("today.agenda.on_its_way_count", { n: onItsWay.length })}
+              </MoreButton>
+              {showOnItsWay && (
+                <ul className={styles.list} aria-label={t("today.agenda.on_its_way")}>
+                  {onItsWay.map((event, i) => (
+                    <AgendaRow key={`${event.snapshot}:${i}`} event={event} date={null} calendar={null} />
+                  ))}
+                </ul>
+              )}
             </div>
           )}
         </>
@@ -257,7 +239,7 @@ export function useScheduleCard(onAddSource?: () => void, connectHref?: string):
   return { settled, drawn, card };
 }
 
-/** The button that adds a meeting to the agenda, opening a drawer with a short form to fill: what, the day (today to begin with),
+/** The button that adds a meeting to the agenda (`compact`: its plus alone, named "Add an entry"), opening a drawer with a short form to fill: what, the day (today to begin with),
  * the time (none: all day), when it ends (with a time) and, for a person with more than one side, which side it belongs to. The server makes the person's own calendar entry, or merges the meeting into one already
  * there and says so; Undo takes an added one back. The drawer closes once it is added; a refusal leaves what was typed. */
 export function AddMeeting(props: { today: string; compact?: boolean; primary?: boolean; minutes?: number; /** Held while the page it adds to could not be loaded. */ held?: boolean }) {
@@ -265,9 +247,13 @@ export function AddMeeting(props: { today: string; compact?: boolean; primary?: 
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Button size="sm" variant={props.primary ? "primary" : "secondary"} icon={props.compact && !props.primary ? "plus" : props.primary ? "plus" : undefined} disabled={props.held} reason={props.held ? t("meeting.add_why_load") : undefined} onClick={() => setOpen(true)}>
-        {t(props.compact ? "meeting.add_short" : "meeting.open")}
-      </Button>
+      {props.compact ? (
+        <IconButton icon="plus" size="sm" label={t("meeting.add_an_entry")} onPress={() => setOpen(true)} />
+      ) : (
+        <Button size="sm" variant={props.primary ? "primary" : "secondary"} icon={props.primary ? "plus" : undefined} disabled={props.held} reason={props.held ? t("meeting.add_why_load") : undefined} onClick={() => setOpen(true)}>
+          {t("meeting.open")}
+        </Button>
+      )}
       {open && <MeetingDrawer today={props.today} minutes={props.minutes} onClose={() => setOpen(false)} />}
     </>
   );
@@ -545,87 +531,95 @@ export function MeetingDrawer(props: { today: string; minutes?: number; initial?
   );
 }
 
-function AgendaRow(props: { event: Event; when: string; past: boolean; source: string; clash?: boolean }) {
+/** The calendar an entry comes from, by its color and its name. */
+interface Calendar {
+  color: CalendarColor | null;
+  name: string;
+}
+
+/** One entry as one line: its time, its title and, at the end, what marks it out. `next` is the one that comes next: it stands on a
+ * tinted band, with when it ends and where it is under it. `date` is the day it is listed on, none for a delivery with no day yet. */
+function AgendaRow(props: { event: Event; date: string | null; next?: boolean; clash?: boolean; calendar: Calendar | null }) {
   const { t, tn } = useWords();
-  const { event } = props;
+  const { event, date, next } = props;
   const row = useRef<HTMLLIElement>(null);
   const change = useChangeThis({ kind: "event", id: event.snapshot }, () => row.current?.focus());
   const act = useAct();
   // A plain entry that reads as a task is offered as a to-do, one click, with Undo.
   const offer = event.entry && event.todo_offer ? { entry: event.entry, text: event.todo_offer } : null;
-  const addTodo = offer
-    ? {
-        id: "add-todo",
-        label: t("today.agenda.add_todo"),
-        icon: "plus" as const,
-        run: () => void act(() => api.entryTodo(offer.entry), (made) => ({ message: t("today.agenda.todo_added", { what: offer.text }), undo: () => api.undo(made.changeset) }), undefined, { once: `entry-todo:${offer.entry}` }),
-      }
-    : null;
-  const calendarColor = useCalendarColor();
-  // Where the meeting is on is its side, never the address of the account it was read from (that is the tooltip, and Connections').
+  const addTodo: MenuAction[] = offer
+    ? [
+        {
+          id: "add-todo",
+          label: t("today.agenda.add_todo"),
+          icon: "plus",
+          run: () => void act(() => api.entryTodo(offer.entry), (made) => ({ message: t("today.agenda.todo_added", { what: offer.text }), undo: () => api.undo(made.changeset) }), undefined, { once: `entry-todo:${offer.entry}` }),
+        },
+      ]
+    : [];
+  // The way to the entry in the person's own calendar is on the next one alone; for the others it is on the page the title opens.
+  const site = event.link ? domainOf(event.link) : null;
+  const inCalendar: MenuAction[] = next && event.link && site ? [{ id: "in-calendar", label: t("schedule.open_calendar"), note: t("handled.message.open_mail_at", { domain: site }), href: event.link }] : [];
+  const actions = event.own ? [change.entry, ...inCalendar] : [...addTodo, ...inCalendar];
   const sideOptions = useSideFilter().options;
-  const sideShown = !event.own && !!event.side && sideOptions.some((o) => o.id === event.side);
-  const meta = [event.where, ...deliveryDetails(event), event.own ? ownWords(event, t) : null].filter(Boolean);
+  const sideShown = next && !!event.side && sideOptions.some((o) => o.id === event.side);
   const status = deliveryStatusWord(event, t);
   // The carrier's own page for a parcel, with its real domain; never the tracking number as text.
   const track = event.delivery?.track ?? null;
   // A meeting of a series shows how many open items wait for it, linking to the series' page; with none, nothing is said.
-  const open = event.series && (event.open_items ?? 0) > 0 ? event.open_items! : 0;
+  const open = next && event.series && (event.open_items ?? 0) > 0 ? event.open_items! : 0;
+  const until = date && event.end && !event.all_day && clockDay(event.end) === date && clockDay(event.start) === date ? t("today.agenda.until", { time: clockTime(event.end) }) : null;
+  const place = event.where?.trim() || null;
+  const meta = [
+    ...(next ? [until, place && domainOf(place) ? <SafeLink label={t("today.agenda.place_link")} url={place} /> : place] : []),
+    open > 0 && event.series ? <a href={viewHref(recordView("series", event.series))}>{tn("today.agenda.open", open)}</a> : null,
+    ...(event.delivery ? [date ? deliveryRange(event, t) : t("today.agenda.delivery.no_date"), ...deliveryDetails(event)] : []),
+    track ? <SafeLink label={t("today.agenda.delivery.track")} url={track} /> : null,
+  ].filter(Boolean);
+  const title = <a href={pageOf(event)}>{event.title}</a>;
   return (
-    <li className={props.past ? "tb-row stacked past" : "tb-row stacked"} ref={row} tabIndex={event.own ? -1 : undefined} data-event="" data-calendar-color={event.own ? undefined : (calendarColor(event.source) ?? "gray")}>
-      <span className="tb-when">{props.when}</span>
-      <div className="tb-what">
-        <div className="tb-title">
-          {event.cancelled && <Pill tone="danger" className="pill-gap">{t(event.held ? "calledoff.on_hold" : "today.agenda.called_off")}</Pill>}
-          <span className={event.cancelled ? "struck" : undefined}>
-            {event.link ? (
-              <SafeLink label={event.title} url={event.link} />
-            ) : event.entry ? (
-              <a href={viewHref(recordView("event", event.entry))}>{event.title}</a>
-            ) : (
-              event.title
-            )}
+    <li className={styles.row} ref={row} tabIndex={event.own ? -1 : undefined} data-agenda={next ? "next" : date ? "line" : "undated"}>
+      {date && (
+        <span className={date > clockDay(event.start) ? styles.when : `${styles.when} ${styles.start}`} title={event.all_day ? undefined : whenText(event, date, t)}>
+          {startText(event, date, t)}
+        </span>
+      )}
+      <span className={event.cancelled ? `${styles.title} ${styles.off}` : styles.title} title={event.title}>
+        {next ? <>{t("today.agenda.next")} {title}</> : title}
+      </span>
+      <span className={styles.end}>
+        {event.cancelled && <Pill tone="danger">{t(event.held ? "calledoff.on_hold" : "today.agenda.called_off")}</Pill>}
+        {status && <Pill tone={event.delivery?.status === "arrived" ? "ok" : "neutral"}>{status}</Pill>}
+        {props.clash && (
+          <span className={styles.clash} data-clash="">
+            <Icon name="alert" size={16} />
+            {t("today.agenda.clash")}
           </span>
-          {status && (
-            <Pill tone={event.delivery?.status === "arrived" ? "ok" : "neutral"} className="pill-gap">
-              {status}
-            </Pill>
-          )}
-          {open > 0 && event.series && (
-            <>
-              {" · "}
-              <a href={viewHref(recordView("series", event.series))}>{tn("today.agenda.open", open)}</a>
-            </>
-          )}
+        )}
+        <RowMenu label={event.title} actions={actions} />
+        {props.calendar && (
+          <span title={props.calendar.name} data-calendar={props.calendar.color ?? "gray"}>
+            <MarkDot kind="calendar" color={props.calendar.color} />
+            <span className="sr">{props.calendar.name}</span>
+          </span>
+        )}
+      </span>
+      {(meta.length > 0 || sideShown) && (
+        <div className={styles.meta}>
+          <DotLine parts={meta} side={sideShown ? event.side : null} />
         </div>
-        {event.cancelled && event.called_off_why && (
-          <div className="tb-meta" data-called-off-why="">
-            {t("today.agenda.called_off_why", { why: event.called_off_why })}
-          </div>
-        )}
-        {(meta.length > 0 || track || props.clash || sideShown) && (
-          <div className="tb-meta" title={props.source || undefined}>
-            <DotLine
-              parts={[
-                props.clash && (
-                  <span className={styles.clashMark} data-clash="">
-                    <Icon name="alert" size={16} />
-                    {t("today.agenda.clash")}
-                  </span>
-                ),
-                ...meta,
-                track && <SafeLink label={t("today.agenda.delivery.track")} url={track} />,
-              ]}
-              side={sideShown ? event.side : null}
-            />
-          </div>
-        )}
-        <AgendaItems items={event.agenda ?? []} />
-      </div>
-      {event.own && <RowMenu label={event.title} actions={[change.entry]} />}
-      {!event.own && addTodo && <RowMenu label={event.title} actions={[addTodo]} />}
-      {event.own && change.form}
-      {event.own && <LearnedLines records={[event.snapshot]} />}
+      )}
+      {event.cancelled && event.called_off_why && (
+        <div className={styles.meta} data-called-off-why="">
+          {t("today.agenda.called_off_why", { why: event.called_off_why })}
+        </div>
+      )}
+      {event.own && (
+        <div className={styles.more}>
+          {change.form}
+          <LearnedLines records={[event.snapshot]} />
+        </div>
+      )}
     </li>
   );
 }

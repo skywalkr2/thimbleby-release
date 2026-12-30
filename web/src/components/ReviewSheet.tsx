@@ -131,26 +131,7 @@ export function ReviewSheet(props: { rowKey: string; setSlot: (el: HTMLDivElemen
   );
 }
 
-/** The browser's Back closes an open review and stays on Today, in the sheet and in the rail's column alike. */
+/** The browser's Back closes an open review and stays on Today. */
 export function useReviewBack(active: boolean, onClose: () => void): void {
   useBackCloses(active, onClose);
-}
-
-/** Where a review is drawn in the rail's column, the cursor goes to the panel once it is drawn (its heading's pane), unless the person
- * has already put it inside. Runs again for each line opened. */
-export function useFocusRailPanel(slot: HTMLElement | null, key: string | null) {
-  useEffect(() => {
-    if (!slot || !key) return;
-    let done = false;
-    const settle = () => {
-      const pane = slot.querySelector<HTMLElement>(":scope > aside");
-      if (!pane || done) return;
-      done = true;
-      if (!slot.contains(document.activeElement)) pane.focus();
-    };
-    settle();
-    const watch = new MutationObserver(settle);
-    watch.observe(slot, { childList: true });
-    return () => watch.disconnect();
-  }, [slot, key]);
 }

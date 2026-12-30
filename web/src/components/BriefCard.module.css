@@ -1,27 +1,31 @@
-/* The brief (design 6.32): a card at the top of Today. It wraps and never scrolls sideways. */
+/* The brief (design 6.32): a card of Today. It wraps and never scrolls sideways, and its own width decides whether its groups stand side by side. */
 .card {
-  min-width: 0; display: grid; gap: 0;
-  padding: 0; background: var(--surface); border: 1px solid var(--pane-border); box-shadow: var(--pane-edge);
+  container-type: inline-size; min-width: 0;
+  background: var(--surface); border: 1px solid var(--pane-border); box-shadow: var(--pane-edge);
   border-radius: var(--radius-lg); font-size: var(--text-sm); line-height: var(--lh-sm);
 }
-/* The same header as every Today card (ui/Panel): 48px, the title, then its action, on one baseline. */
-.head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; min-height: var(--space-12); padding: 0 var(--space-4); }
-.card > :not(.head) { margin: 0; padding: var(--space-2) var(--space-4) var(--space-3); }
-.title { margin: 0; flex: 1 1 12rem; min-width: 0; font-size: var(--text-md); line-height: var(--lh-md); font-weight: var(--weight-semibold); }
-.headActions { display: flex; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }
+/* The header of a plain panel (ui/Panel): the title, then its actions, and no line under it. */
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); min-width: 0; min-height: calc(var(--space-10) + var(--space-1)); padding: 0 var(--space-2) 0 var(--space-4); }
+.title { margin: 0; flex: 1 1 8rem; min-width: 0; font-size: var(--text-section); line-height: var(--lh-section); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.headActions { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.body { min-width: 0; padding: var(--space-1) var(--space-4) var(--space-4); display: grid; gap: var(--space-3); }
+/* Two groups side by side where the card is wide enough for them, else one under the other. */
+.groups { min-width: 0; display: grid; gap: var(--space-3) var(--space-8); align-items: start; }
+@container (min-width: 600px) { .groups { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .section, .block { min-width: 0; display: grid; gap: var(--space-1); }
-.sub { margin: 0; font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); color: var(--text-subtle); }
+.sub { margin: 0; font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-semibold); color: var(--text-muted); }
 .lines, .rows { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); min-width: 0; }
-.line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); min-width: 0; }
-.what { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+/* A line stands on a small round mark, and its own words open it: ink like the rest, underlined under the pointer or the keyboard. */
+.line { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); min-width: 0; padding-inline-start: var(--space-3); font-size: var(--text-md); line-height: var(--lh-md); }
+.line::before { content: ""; position: absolute; inset-inline-start: 0; top: calc((var(--lh-md) - 4px) / 2); width: 4px; height: 4px; border-radius: var(--radius-full); background: var(--text-subtle); }
+.what { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+button.words { display: inline; min-height: 0; color: var(--text); font-weight: inherit; text-decoration-line: none; }
+button.words:is(:hover, :focus-visible) { text-decoration-line: underline; }
 .meta { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }
 .open { flex: none; }
-/* The short summary under the title: one muted line before the sections. */
-.summary { min-width: 0; margin: 0; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.quiet { margin: 0; color: var(--text-muted); }
-/* The day in one sentence, then the way into the briefing: it wraps, so a long sentence never widens the card. */
-.dayline { min-width: 0; display: grid; gap: var(--space-1); }
-.sentence { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+/* The day in one sentence: it wraps, so a long one never widens the card. */
+.dayline { min-width: 0; display: grid; justify-items: start; gap: var(--space-1); }
+.sentence { margin: 0; min-width: 0; max-width: var(--measure); font-size: var(--text-md); line-height: var(--lh-md); overflow-wrap: anywhere; }
 .goalList { margin: 0; padding-left: var(--space-5); display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
 .form { display: grid; gap: var(--space-2); min-width: 0; }
 .goalRow { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; min-width: 0; }
@@ -30,11 +34,9 @@
 .message { margin: 0; padding: var(--space-2) var(--space-3); background: var(--surface-sunk); border-radius: var(--radius-md); white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 /* On the phone the card is one line, its title a button that unfolds it. */
 .foldToggle {
-  display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--space-12);
+  display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--space-10);
   padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-weight: var(--weight-semibold);
   text-align: left; cursor: pointer;
 }
 .foldToggle::before { content: ""; flex: none; display: inline-block; width: var(--chevron-size); height: var(--chevron-size); background: currentColor; clip-path: var(--chevron-clip); color: var(--text-subtle); align-self: center; }
 .foldToggle[aria-expanded="true"]::before { transform: rotate(90deg); }
-
-.reopen { margin: 0; }

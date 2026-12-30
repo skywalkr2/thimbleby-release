@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { setSideChoice } from "../lib/sides";
-import { forgetLine } from "../lib/today";
 import { RestartProvider } from "../lib/restart";
 import { SideControl } from "../shell/SideControl";
 import { besidePane, fakeApi, findSideControl, pickSide, renderApp, sideChoices, statusFixture, type Routes } from "../test-utils";
@@ -82,7 +81,7 @@ function showToday(lines: Line[], extra: Routes = {}) {
   return renderApp(
     <RestartProvider hellos={1}>
       <SideControl />
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
 }
@@ -99,7 +98,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 test("with no business there is no filter on Today, whatever this browser remembered", async () => {

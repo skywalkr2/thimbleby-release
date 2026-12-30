@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { expect } from "@playwright/test";
 import { test } from "./test";
 import { choicesOf, choose } from "./choose";
-import { collectProblems, nothingToApprove, openWork, workFrom, fakeAddress, pressStart, startOnToday, visit, type Info, type Requests, type SignInSeen, FIRST_SCREEN, openView, pickFolder, leaveOut, turnOnAndGoOn, continueBackups, answerHowFarBack } from "./journey-helpers";
+import { collectProblems, nothingToApprove, openWork, workFrom, fakeAddress, pressStart, startOnToday, visit, type Info, type Requests, type SignInSeen, FIRST_SCREEN, openView, pickFolder, leaveOut, turnOnAndGoOn, continueBackups, answerHowFarBack, openCameIn } from "./journey-helpers";
 
 const FAKE = fakeAddress("JOURNEY_NEW_START_FAKE_PORT", 8794);
 
@@ -314,7 +314,7 @@ test.describe.serial("journey: new start", () => {
     await expect(page.getByRole("button", { name: /^App status: / })).not.toContainText(/No backup yet|Backup (not set up|failed|overdue)/);
 
     // 9. The recent mail is on Came in within seconds; what is older isn't.
-    const came = page.getByRole("region", { name: "Came in" });
+    const came = await openCameIn(page);
     await expect(came.getByText(recentMail[0])).toBeVisible({ timeout: 10_000 });
     // Came in lists the first few rows; the notice (S-0519) is proven below by what the assistant was handed and by Handled for you.
     for (const title of recentMail.filter((t) => t !== notice.alone).slice(0, 3)) await expect(came.getByText(title, { exact: true })).toBeVisible();

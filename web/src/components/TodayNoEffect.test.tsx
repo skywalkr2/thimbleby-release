@@ -5,7 +5,6 @@ import { QueryObserver } from "@tanstack/react-query";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { RestartProvider } from "../lib/restart";
-import { forgetLine } from "../lib/today";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
@@ -49,7 +48,7 @@ function show(lines: Line[], extra: Routes = {}) {
   const onOpenRecord = vi.fn();
   const view = renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={onOpenRecord} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={onOpenRecord} />
     </RestartProvider>,
   );
   return { calls, onOpenRecord, client: view.client };
@@ -57,7 +56,6 @@ function show(lines: Line[], extra: Routes = {}) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 const row = (kind: string) => document.querySelector<HTMLElement>(`[data-queue-line="${kind}"]`)!;

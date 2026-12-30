@@ -6,7 +6,6 @@ import type { S } from "../lib/api";
 import { RestartProvider } from "../lib/restart";
 import { forgetMoves } from "../lib/moves";
 import { setSideChoice } from "../lib/sides";
-import { forgetLine } from "../lib/today";
 import { project, unfiledItem, unfiledView } from "../lib/records-fixtures";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
@@ -54,7 +53,7 @@ function show(line: Line, sides: S["SideView"][], extra: Routes = {}) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return calls;
@@ -62,7 +61,6 @@ function show(line: Line, sides: S["SideView"][], extra: Routes = {}) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
   forgetMoves();
   window.localStorage.clear();
 });

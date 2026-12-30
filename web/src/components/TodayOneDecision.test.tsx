@@ -7,7 +7,6 @@ import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { RestartProvider } from "../lib/restart";
 import { forgetMoves } from "../lib/moves";
-import { forgetLine } from "../lib/today";
 import { besidePane, fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
@@ -94,7 +93,7 @@ function show(lines: Line[], extra: Routes = {}) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} onOpenAnswer={openAnswer} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} onOpenAnswer={openAnswer} />
     </RestartProvider>,
   );
   return calls;
@@ -103,7 +102,6 @@ function show(lines: Line[], extra: Routes = {}) {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  forgetLine();
   forgetMoves();
 });
 

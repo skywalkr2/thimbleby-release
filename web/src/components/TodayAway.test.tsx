@@ -7,7 +7,6 @@ import type { S } from "../lib/api";
 import { useReminderNotices } from "./ReminderLine";
 import { RestartProvider } from "../lib/restart";
 import { showAllCameIn } from "../lib/came-in-window";
-import { forgetLine } from "../lib/today";
 import { fakeApi, renderApp, statusFixture } from "../test-utils";
 import { Today } from "./Today";
 
@@ -54,15 +53,15 @@ function show(lines: Line[], arrived: S["ArrivedView"][] = [], width = 0) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return calls;
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
-  forgetLine();
   showAllCameIn();
 });
 
@@ -80,6 +79,7 @@ test("what waited arrives under one row that says how many, not a row for each",
 });
 
 test("Look over opens Came in with only what arrived while the person was away, and Show all brings the rest back", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-18T12:00:00Z") });
   const calls = show(
     [away(2), decision],
     [
@@ -89,7 +89,8 @@ test("Look over opens Came in with only what arrived while the person was away, 
     ],
   );
   const row = await screen.findByRole("group", { name: "Look over the 2 things that came in while you were away" });
-  expect(await screen.findByText("Lunch on Friday?")).toBeInTheDocument();
+  // Came in is one line until the row points to it, which opens it.
+  expect(await screen.findByRole("button", { name: /^Came in ./ })).toHaveAttribute("aria-expanded", "false");
   await userEvent.click(within(row).getByRole("button", { name: "Look over" }));
   expect(await screen.findByText("Showing what came in while you were away", { exact: false })).toBeInTheDocument();
   // The card asks for the row's own span, however long ago it began.

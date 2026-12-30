@@ -1,0 +1,29 @@
+/* The Schedule card of Today (design 7.7): one line for each entry, its time and its title on two edges that hold for the whole card. */
+.list { margin: 0; padding: 0; list-style: none; }
+.row { display: grid; grid-template-columns: calc(var(--space-12) + var(--space-4)) minmax(0, 1fr) auto; column-gap: var(--space-2); align-items: center; min-height: var(--space-8); }
+.row[data-agenda="undated"] { grid-template-columns: minmax(0, 1fr) auto; }
+.when { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); font-variant-numeric: tabular-nums; }
+.start { white-space: nowrap; }
+/* One line: the whole title is the tooltip. */
+.title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-medium); }
+.title a { color: inherit; }
+.title.off { color: var(--text-muted); text-decoration-line: line-through; }
+.end { display: flex; align-items: center; gap: var(--space-2); }
+.end:empty { display: none; }
+/* The menu's button is as tall as the line, whose words it stands beside. */
+.end button { margin-block: calc(-1 * var(--space-1)); }
+.clash { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--danger); font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-semibold); }
+.meta { grid-column: 2 / -1; min-width: 0; padding-bottom: var(--space-1); color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); overflow-wrap: anywhere; }
+.row[data-agenda="undated"] .meta, .more { grid-column: 1 / -1; }
+.more:empty { display: none; }
+
+/* What comes next stands on a band that reaches past the card's text edge, so its words stay on it. */
+.row[data-agenda="next"] { margin: 0 calc(-1 * var(--space-2)) var(--space-1); padding: var(--space-1) var(--space-2); border-radius: var(--radius-md); background: var(--accent-soft); }
+.row[data-agenda="next"] .meta { padding-bottom: 0; }
+/* The next one is read whole: its name takes a second line before it is cut. */
+.row[data-agenda="next"] { align-items: start; }
+.row[data-agenda="next"] .title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; font-weight: var(--weight-semibold); }
+.row[data-agenda="next"] .when { color: var(--text); font-weight: var(--weight-semibold); }
+
+.label { margin: 0; padding: var(--space-1) 0; color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-semibold); }
+.said { margin: 0; color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); }

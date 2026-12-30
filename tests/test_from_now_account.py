@@ -318,3 +318,32 @@ def test_start_for_one_account_starts_nothing_of_another_account(account):
     source_intake.start_account(ws, store, cfg, inbox.id, by="the-person")
     assert _states(store, inbox.id) == {"queued"} and _states(store, other.id) == {"needs_you"}
     assert source_intake.reach_unanswered(cfg, store, other)
+
+
+def test_a_folder_read_after_the_start_waits_for_its_own_start_however_little_it_costs(account):
+    ws, cfg, store = account
+    inbox, other = cfg.watch.sources
+    cfg.ai.budgets.confirm_above_usd = 1000.0
+    refresh(ws, store, cfg, inbox.id, NOW)
+    source_intake.start_account(ws, store, cfg, inbox.id, by="the-person")
+    refresh(ws, store, cfg, other.id, NOW)
+    assert _states(store, other.id) == {"needs_you"}
+    (line,) = _lines(ws, cfg, store)
+    assert line.sources == [other.id] and line.count == len(_taken(store, other.id))
+
+
+def test_start_leaves_out_a_folder_that_is_turned_off(account):
+    ws, cfg, store, inbox, other = _held_for_the_account(account)
+    other.enabled = False
+    assert source_intake.account_sources(cfg, inbox.id) == [inbox.id]
+    source_intake.start_account(ws, store, cfg, inbox.id, by="the-person")
+    assert _states(store, inbox.id) == {"queued"} and _states(store, other.id) == {"needs_you"}
+
+
+def test_one_start_covers_a_mailbox_connected_by_its_password_and_the_folders_read_beside_it(account):
+    ws, cfg, store, inbox, sent = _held_for_the_account(account)
+    inbox.account = sent.account = None
+    sent.mailbox = inbox.id
+    assert source_intake.account_sources(cfg, inbox.id) == source_intake.account_sources(cfg, sent.id)
+    source_intake.start_account(ws, store, cfg, inbox.id, by="the-person")
+    assert _states(store, inbox.id) == _states(store, sent.id) == {"queued"}

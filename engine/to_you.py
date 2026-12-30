@@ -17,6 +17,10 @@ from engine.written_dates import plain_dates
 
 #: Words between quotation marks, which are somebody's own.
 _QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”")
+#: The same, single quotation marks too: an apostrophe inside a word opens and closes nothing.
+_SAID = re.compile(rf"{_QUOTED.pattern}|(?<!\w)'(?:[^']|(?<=\w)'(?=\w))+'(?!\w)|‘(?:[^’]|(?<=\w)’(?=\w))+’(?!\w)")
+#: The person speaking of themselves.
+_ME = re.compile(r"(?<![\w'’@.-])(?:I|[Mm]e|[Mm]y|[Mm]ine|[Mm]yself)(?![\w@.-]*\w)")
 #: The next word after a place in a text, "isn't" included.
 _NEXT = re.compile(r"\s+([A-Za-z]+(?:n['’]t)?)(?![\w'’@-])")
 #: Where a sentence ends: not after the letter that stands for a middle name.
@@ -161,16 +165,19 @@ def speaker(view: Any, cfg: Any, pm: str | None = None) -> Callable[[str], str]:
 def to_them(cfg: Any, text: str) -> str:
     """What the assistant wrote to the person, as the person says it to somebody else: "Send you the plan you asked
     for" is "Send me the plan I asked for". Words between quotation marks stay as they are."""
-    words = {n: language_words(cfg.language.to_you, n) for n in ("verbs", "own_verbs", "how_often")}
+    lists = ("verbs", "own_verbs", "how_often", "clause_words", "after_person")
+    words = {n: language_words(cfg.language.to_you, n) for n in lists}
     own = {w.lower() for w in words["own_verbs"]}
     # These read either way: "what you need" is the person's doing, "Let you have the keys" is done to them.
     either = {pair.split()[1].lower() for pair in words["verbs"] if len(pair.split()) == 2}
     either |= {w.lower() for w in words["how_often"]}
-    quoted = [q.span() for q in _QUOTED.finditer(text)]
+    opens_a_clause = {w.lower() for w in words["clause_words"]} - {"and"}  # "send Bob and you the plan"
+    no_verb = {w.lower() for w in words["after_person"]}
+    quoted = [q.span() for q in _SAID.finditer(text)]
     out, done = [], 0
     for found in _YOU.finditer(text):
         start, end = found.span()
-        if any(a <= start < b for a, b in quoted):
+        if any(a <= start < b for a, b in quoted) or found[1].isupper():  # "YOU" in capitals is a name
             continue
         said = found[1].lower().replace("’", "'")
         follows = _NEXT.match(text, end)
@@ -179,7 +186,12 @@ def to_them(cfg: Any, text: str) -> str:
             put = _MINE[said]
         elif "'" in said:
             put = _SHORT[said.split("'")[1]]
-        elif verb in own or verb.endswith("ed") or (verb in either and len(text[:start].split()) > 1):
+        elif (
+            verb in own
+            or verb.endswith("ed")
+            or (verb in either and len(text[:start].split()) > 1)
+            or (verb and verb not in no_verb and _last_word(text[:start]) in opens_a_clause)  # "once you confirm"
+        ):
             put = "I"
             if verb in _BE:
                 put, end = f"I {_BE[verb]}", follows.end() if follows else end
@@ -191,11 +203,34 @@ def to_them(cfg: Any, text: str) -> str:
     return "".join([*out, text[done:]])
 
 
+def _last_word(text: str) -> str:
+    found = re.search(r"(\w+)\s*$", text)
+    return found[1].lower() if found else ""
+
+
 def item_words(view: Any, cfg: Any, action: str, text: str) -> str:
     """A to-do's words as they go to somebody else in the person's name: turned round to the person's own voice when
-    the assistant wrote them, and as they stand when the person did."""
+    the assistant wrote them, and as they stand when the person did. Words that already say "me" or "my" are the
+    person's voice as they are: their "you" is whoever reads them."""
+    if any(m.start() not in _inside(text) for m in _ME.finditer(text)):
+        return text
     turned = to_them(cfg, text)
     # Who wrote it matters only for words that would change, so most requests never look it up.
-    if turned == text or view.last_writers("action", ("text",)).get((action, "text")) == "pm":
-        return text
-    return turned
+    return text if turned == text or _typed(view, action, text) else turned
+
+
+def _inside(text: str) -> set[int]:
+    """The places in a text that stand between quotation marks."""
+    return {at for q in _SAID.finditer(text) for at in range(*q.span())}
+
+
+def _typed(view: Any, action: str, text: str) -> bool:
+    """Whether the person typed a to-do's words. A step of the assistant's that they said yes to is written as theirs,
+    and so is an Undo that brings older words back; neither makes the words their own."""
+    if view.last_writers("action", ("text",)).get((action, "text")) != "pm":
+        return False
+    steps = view.ledger(kind="action", record_id=action, fields=("text",))
+    wrote = next((s for s in reversed(steps) if s["op"] != "undo" and s["after"] == text), None)
+    if wrote is None or wrote["actor"] != "pm":
+        return False
+    return view.creators("changeset").get(wrote["changeset"], ("pm", ""))[0] == "pm"

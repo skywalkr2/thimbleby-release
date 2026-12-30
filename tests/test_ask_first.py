@@ -890,6 +890,27 @@ def test_a_typed_note_about_someone_whose_side_becomes_known_is_filed_with_no_qu
     assert [of(env, m)["project"] for m in made] == [BUSINESS_ID] * 2
 
 
+def test_what_a_message_gives_waits_for_the_yes_to_the_project_the_same_message_starts(env):
+    _, cfg, store = env
+    made, change = typed(env, known=True)
+    found = store.read().get("changeset", change)
+    start = {"op": {"op": "project.add", "name": "The garden wall"}, "status": "held", "index": len(found.data["ops"])}
+
+    def keep(status: str) -> None:
+        now = store.read().get("changeset", change)
+        ops = [*found.data["ops"], {**start, "status": status}]
+        with store.transaction() as tx:
+            tx.update("changeset", change, {"ops": ops}, whose._ENGINE, read_version=now.version)
+
+    keep("held")
+    apply_as_person(
+        store, cfg, [{"op": "person.join", "id": one(env, "side").person, "side": BUSINESS_ID}], "Their page"
+    )
+    assert whose.settle(store, cfg) == 0 and not any(of(env, m).get("project") for m in made)
+    keep("declined")  # the project was turned down, so their side says where it goes
+    assert whose.settle(store, cfg) == 2
+
+
 def test_a_typed_note_that_names_nobody_is_one_question_for_all_of_it(env):
     ws, cfg, store = env
     me = store.read().get("person", People(store, cfg).pm).data["full_name"]

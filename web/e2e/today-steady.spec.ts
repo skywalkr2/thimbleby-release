@@ -50,6 +50,8 @@ async function serve(page: Page, side = false) {
   // at once, it reconnects every few seconds, so each reconnect is one background update of the same kind a server's change brings.
   await page.route("**/api/events", (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body: "event: hello\ndata: {}\n\n" }));
   await page.route("**/api/followups", (route) => route.fulfill({ json: followups(state.lines) }));
+  // No brief to read, so every line of the long list shows and the page is scrolled to one far down it.
+  await page.route(/\/api\/brief(\?.*)?$/, (route) => route.fulfill({ json: { form: null, day: DAY.slice(0, 10), forms: [], quiet: true, afternoon_from_hour: 12, on_today: 0, sections: [], goals: null, message: null } }));
   return state;
 }
 
@@ -75,17 +77,19 @@ const snapshot = (page: Page, key: string) =>
   page.evaluate((k) => {
     const row = document.querySelector(`[data-line-key="${CSS.escape(k)}"]`);
     const active = document.activeElement as HTMLElement | null;
-    const inspector = document.querySelector("[data-queue-inspector]");
+    // What is open under the line, and how many lines are open.
+    const opened = row?.querySelector("[data-inset]");
     return {
-      focused: active ? `${active.tagName}|${active.getAttribute("aria-label") ?? active.getAttribute("name") ?? ""}|${active.closest("[data-line-key]")?.getAttribute("data-line-key") ?? (active.closest("[data-queue-inspector]") ? "inspector" : "")}` : "",
+      focused: active ? `${active.tagName}|${active.getAttribute("aria-label") ?? active.getAttribute("name") ?? ""}|${active.closest("[data-line-key]")?.getAttribute("data-line-key") ?? ""}` : "",
       text: active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement ? active.value : null,
       rowTop: row ? Math.round(row.getBoundingClientRect().top) : null,
-      inspector: inspector ? (inspector.querySelector("h2,h3")?.textContent ?? "") + "|" + (inspector.textContent?.match(/\d+ of \d+/)?.[0] ?? "") : null,
+      opened: opened ? `${Math.round(opened.getBoundingClientRect().height)}|${opened.textContent ?? ""}` : null,
+      openLines: document.querySelectorAll("[data-inset]").length,
       rows: document.querySelectorAll("[data-queue-line]").length,
       // The count line's words, without the lines a narrow window puts under it in the same subtitle.
       countText: (() => {
         const line = document.querySelector("[data-new-slot]")?.parentElement?.cloneNode(true) as HTMLElement | undefined;
-        line?.querySelectorAll("[data-week-line], [data-what-was-done]").forEach((el) => el.remove());
+        line?.querySelectorAll("[data-what-was-done]").forEach((el) => el.remove());
         return line?.textContent ?? "";
       })(),
       // The count line's height without the room "N new" holds: shorter than with it when adding "· 1 new" is what wraps the line.
@@ -116,9 +120,9 @@ async function arrives(page: Page, size: { width: number; height: number; wide: 
     const key = "decision:Q-12";
     await scrollTo(page, key);
     const row = page.locator(`[data-line-key="${key}"]`);
-    // Select the line and open its answer box: beside the queue it is the inspector's, else the row's own.
+    // Select the line, which opens its answer box under it.
     await row.getByText("Cover finish 12").first().click();
-    const box = size.wide ? page.locator("[data-queue-inspector]").getByRole("textbox", { name: "Your answer" }) : row.getByRole("textbox", { name: "Your answer" });
+    const box = row.locator("[data-inset]").getByRole("textbox", { name: "Your answer" });
     // Choosing the line opens its answer: the box is waited for, never pressed for a second time while the line is opening.
     await expect(box).toBeVisible();
     await box.click();
@@ -144,7 +148,9 @@ async function arrives(page: Page, size: { width: number; height: number; wide: 
     await shot(page, `steady-${size.width}-after`);
     expect(after.focused, "the cursor").toBe(before.focused);
     expect(after.text, "the typed words").toBe(before.text);
-    expect(after.inspector, "the inspector's line and number").toBe(before.inspector);
+    expect(before.openLines, "one line is open").toBe(1);
+    expect(after.opened, "what is open under the line").toBe(before.opened);
+    expect(after.openLines, "the same one line is open").toBe(1);
     expect(after.rows, "the rows on screen").toBe(before.rows);
     expect(Math.abs(after.scroll - before.scroll), "the list's scroll position").toBeLessThanOrEqual(1);
     expect(Math.abs((after.rowTop ?? 0) - (before.rowTop ?? 0)), "the selected row's place on screen").toBeLessThanOrEqual(1);

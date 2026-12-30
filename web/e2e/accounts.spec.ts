@@ -9,7 +9,7 @@ import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openAccountsFold } from "./accounts-fold";
 import { choicesOf, choose } from "./choose";
-import { collectProblems, fakeAddress, pressStart, showSteps, type Info, toToday } from "./journey-helpers";
+import { collectProblems, fakeAddress, pressStart, showSteps, type Info, toToday, openCameIn } from "./journey-helpers";
 import { pickSide, sideFilter } from "./side-pick";
 import { laidOut } from "./overflow";
 
@@ -177,17 +177,17 @@ test.describe.serial("several accounts", () => {
     test.setTimeout(120_000);
     await page.goto(`?token=${info.token}`);
     await go(page, "today");
-    const came = page.getByRole("region", { name: /Came in/ });
-    await expect(came).toBeVisible(LOADED);
-    // The card lists the first rows of what came in (`ui.today.rail_rows`) and folds the rest behind "N more".
+    const came = await openCameIn(page);
+    // The card lists the first rows of what came in (`ui.today.rail_rows`) and folds the rest behind "Show N more".
     // The rows are read before the fold is looked for, so a slow read can't be mistaken for "nothing is folded".
     await expect(came.getByRole("listitem").first()).toBeVisible(LOADED);
-    const more = came.getByRole("button", { name: /^\d+ more$/ });
+    const more = came.getByRole("button", { name: /^Show \d+ more$/ });
     if (await more.count()) await more.click();
     const thread = came.getByText("Joint lease renewal");
     await expect(thread.first()).toBeVisible(LOADED);
     await expect(thread).toHaveCount(1);
-    await expect(came.getByText(/also in Your inbox, /)).toHaveCount(1);
+    // The mailboxes it is in are the sender's tooltip.
+    await expect(came.getByTitle(/also in Your inbox, /)).toHaveCount(1);
   });
 
   test("X82. a business added after the accounts asks which of the connected mailboxes and calendars serve it, and Connections can change it later", async ({ page }) => {
@@ -256,11 +256,13 @@ test.describe.serial("several accounts", () => {
     await page.goto(`?token=${info.token}`);
     await go(page, "today");
     await expect(sideFilter(page)).toBeVisible(LOADED);
-    const came = page.getByRole("region", { name: /Came in/ });
-    // The card lists the first rows of what came in (`ui.today.rail_rows`) and folds the rest behind "N more": opened before a row is looked for.
+    const came = page.getByRole("region", { name: "Came in" });
+    // The card is one line, and opened it lists the first rows of what came in (`ui.today.rail_rows`) and folds the rest behind
+    // "Show N more": opened before a row is looked for.
     const all = async () => {
-      await expect(came).toBeVisible(LOADED);
-      const more = came.getByRole("button", { name: /^\d+ more$/ });
+      await openCameIn(page);
+      await expect(came.locator("[data-message]").first()).toBeVisible(LOADED);
+      const more = came.getByRole("button", { name: /^Show \d+ more$/ });
       if (await more.count()) await more.click();
     };
     await all();

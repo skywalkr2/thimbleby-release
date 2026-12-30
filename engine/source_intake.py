@@ -287,6 +287,7 @@ def take_in(
         go=not waits,
         scope=FIRST_WINDOW,
         awaits_reach=asked,
+        held=waits,
     )
     if made:
         _authorize_first_window(store, source, made, now, days, held=waits)
@@ -313,11 +314,17 @@ def account_started(cfg: Any, store: Any, source: Any) -> bool:
     """Whether the person started older mail of another source of the same account: they answered for the account, so
     what this one still holds has its own go and never waits for an answer nobody asks for."""
     view = store.read()
-    return bool(source.account) and any(
+    return any(
         _started_by_person(view, other.id)
         for other in cfg.watch.sources
-        if other.id != source.id and other.account == source.account
+        if other.id != source.id and _account_of(other) == _account_of(source)
     )
+
+
+def _account_of(source: Any) -> tuple[str, str]:
+    """What a source shares with the others of its account: the account it signs in to, else the mailbox it reads a
+    folder of, which is itself for a mailbox connected by its server and password."""
+    return ("account", source.account) if source.account else ("mailbox", source.mailbox or source.id)
 
 
 def _started_by_person(view: Any, source_id: str) -> bool:
@@ -435,7 +442,9 @@ def take_late(ws: Any, store: Any, cfg: Any, source: Any, now: datetime, router:
 
     waits = older_mail_waits(cfg, store, source)
     asked = waits and not account_started(cfg, store, source)
-    return _take(ws, store, cfg, source, now, router, accept, go=not waits, scope=FIRST_WINDOW, awaits_reach=asked)
+    return _take(
+        ws, store, cfg, source, now, router, accept, go=not waits, scope=FIRST_WINDOW, awaits_reach=asked, held=waits
+    )
 
 
 def _take(
@@ -450,11 +459,13 @@ def _take(
     go: bool = False,
     scope: str = FIRST_WINDOW,
     awaits_reach: bool = False,
+    held: bool = False,
 ) -> list[str]:
     """Hand in the window the source takes, held for one go. Every request carries its `scope`, and a go approves only
     requests of its own. With `go` (a source's first window) connecting the source
     is the go: the window is started at once whatever its estimate, and the worker sorts its mail; the daily and
-    monthly stops of the spending limits are the cap, and nothing asks the person to start the reading."""
+    monthly stops of the spending limits are the cap, and nothing asks the person to start the reading. `held` mail is
+    older than the person agreed to: it waits for their Start whatever it costs."""
     made = watch._hand_in_window(
         ws,
         store,
@@ -475,12 +486,12 @@ def _take(
         sort=False,  # the assistant's sorting is part of the one total: it runs when the intake starts
     )
     view = store.read()
-    held = [r for r in made if waits_on_go(view.get("request", r).data)]
-    if not held:
+    waits = [r for r in made if waits_on_go(view.get("request", r).data)]
+    if not waits:
         return made
-    catch_up._price(ws, store, cfg, router, held, now, _ENGINE)
-    if awaits_reach:
-        return made  # nothing starts, whatever the price: the person's answer to how far back is the go
+    catch_up._price(ws, store, cfg, router, waits, now, _ENGINE)
+    if awaits_reach or held:
+        return made  # nothing starts, whatever the price: the person's answer or their Start is the go
     if go:
         grant_go(ws, store, cfg, source.id, router, now, scope=scope)
         return made
@@ -488,7 +499,7 @@ def _take(
     # A run whose price isn't known always waits for the go; one on a flat account only when the person asked for a go
     # before those too, as single runs do. Starting without asking is decided on the most it could cost, never on the
     # likely figure: the configured amount is a ceiling on what starts unasked.
-    priced_enough = cost.unpriced == 0 or not any(_go_for_price(ws, store, cfg, router, r, now) for r in held)
+    priced_enough = cost.unpriced == 0 or not any(_go_for_price(ws, store, cfg, router, r, now) for r in waits)
     if cost.count and priced_enough and (cost.at_most or 0.0) <= cfg.ai.budgets.confirm_above_usd:
         # Sorting first, while they are held, so mail it sets aside never queues; with no go given, its own checks hold.
         watch.sort_before_first_go(ws, store, cfg, router, now, only=source.id, go=False)
@@ -675,9 +686,12 @@ def account_waiting_cost(ws: Any, store: Any, cfg: Any, source_id: str, router: 
 
 
 def account_sources(cfg: Any, source_id: str) -> list[str]:
-    """The sources one Start covers: the source and every other source of its account, in the order they are kept."""
-    account = next((s.account for s in cfg.watch.sources if s.id == source_id), None)
-    return [s.id for s in cfg.watch.sources if s.account == account] if account else [source_id]
+    """The sources one Start covers: the source and every other source of its account that is turned on, in the order
+    they are kept."""
+    of = next((_account_of(s) for s in cfg.watch.sources if s.id == source_id), None)
+    if of is None:
+        return [source_id]
+    return [s.id for s in cfg.watch.sources if s.id == source_id or (s.enabled and _account_of(s) == of)]
 
 
 def _adopt_reach(ws: Any, store: Any, cfg: Any, source_id: str, by: str, now: datetime) -> None:

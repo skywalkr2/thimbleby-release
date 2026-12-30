@@ -5,7 +5,6 @@ import { useState } from "react";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { dateAndTime, useReminderNotices } from "./ReminderLine";
-import { forgetLine } from "../lib/today";
 import { wallTime } from "../lib/dates";
 import { RestartProvider } from "../lib/restart";
 import { fakeApi, renderApp, statusFixture, type Routes, typeMoment, timeBesideDay } from "../test-utils";
@@ -68,7 +67,7 @@ function show(lines: Line[], extra: Routes = {}) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return calls;
@@ -76,7 +75,6 @@ function show(lines: Line[], extra: Routes = {}) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 const rowOf = async (title: string) => (await screen.findByRole("group", { name: title })) as HTMLElement;

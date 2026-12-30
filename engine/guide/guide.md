@@ -306,18 +306,18 @@ its work over. A figure says "Too early to tell" until there is enough to count.
 
 ## The brief
 
-On Today's side, a card gives a **Morning brief**, an **Afternoon brief**, an **Evening wrap-up** and, on Mondays, **This
-week's briefing**. **Read the briefing** opens it, at no cost: what matters most with its evidence, what to prepare next, the
+Under Today's list, a card gives a **Morning brief**, an **Afternoon brief**, an **Evening wrap-up** and, on Mondays, **This
+week's briefing**. **Open the full briefing**, in its menu, opens it, at no cost: what matters most with its evidence, what to prepare next, the
 decision waiting (answered on Today), what you might have missed and what is done. Each line says whether it is confirmed, a
 possible consequence, proposed or done. A source that is behind is named, with its last check and next try. **Show updated
 briefing** appears when a newer one is ready. While a source is behind, a line beside the week's message says so,
 to you only. What you change on
-the page yourself shows there at once. **Close for today** puts the card away. On Mondays it offers goals for the
+the page yourself shows there at once. **Done reading** puts the card away; a link under the greeting brings it back. On Mondays it offers goals for the
 week, to confirm, change or drop, and can draft the message to the person you report to: after **Review before sending** the
 briefing says where it stands: waiting for your yes, going out, sent, not sent and why, or not certain, when you look in your
 sent mail before you send anything. A draft that didn't come says why, and you can ask again. Goals saved in another window are
-never written over unseen. On other days a **This week** card shows the week's days off and your goals. Offering goals waits for
-your go above the amount you set. The week card shows days and times as they are now; a button shows what doesn't fit.
+never written over unseen. On other days your goals wait in one line under the schedule. Offering goals waits for
+your go above the amount you set.
 
 ## AI accounts and costs
 

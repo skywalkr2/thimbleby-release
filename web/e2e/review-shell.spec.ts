@@ -1,9 +1,7 @@
-// The width-aware shell of one review of 41 items (design 7.7, "The review panel"): where the window holds both an open review takes the rail's
-// place in a panel wide enough for long titles and full action labels; below that, and on a phone, it is one full-height sheet
-// with one scroll area between a fixed heading and a fixed footer, a Close that is always in reach, and a way back to the row
-// that opened it (Escape, Close and the browser's Back). The queue is served by the test with one review of 41 items whose titles
+// The shell of one review of 41 items (design 7.7, "The review panel"): at every width it is one full-height panel at the window's
+// right edge, 640px wide where the window has the room and the whole window on a phone, with one scroll area between a fixed heading
+// and a fixed footer, a Close that is always in reach, and a way back to the row that opened it (Escape, Close and the browser's Back). The queue is served by the test with one review of 41 items whose titles
 // run long, so the checks are of the shell and not of the demo's data; it shares the server of Today's capacity.
-import { PANE_FROM } from "../src/lib/widths";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
@@ -79,19 +77,21 @@ const lastNotRight = (page: Page) => page.locator("[data-batch-detail]").getByRo
 
 test.describe("The review shell for one review of 41 items", () => {
   for (const width of [1280, 1440, 1680]) {
-    test(`at ${width}px the open review takes the rail's place, right of the queue, wide enough for long titles and full labels`, async ({ page }) => {
-      await open(page, width);
-      const panel = page.locator("[data-queue-inspector]");
-      await expect(panel).toBeVisible();
+    test(`at ${width}px the open review is a panel at the window's right edge, over a page that keeps its place, wide enough for long titles and full labels`, async ({ page }) => {
+      await serve(page);
+      await page.setViewportSize({ width, height: 900 });
+      await openScreen(page, "today");
+      await expect(page.locator("[data-today-rail][data-settled]")).toBeVisible();
+      const behind = async () => ({ line: await box(row(page)), rail: await box(page.locator("[data-today-rail]")) });
+      const before = await behind();
+      await row(page).getByRole("button", { name: "Look over", exact: true }).click();
+      const panel = page.locator("[data-review-sheet]");
+      await expect(panel.locator("[data-queue-inspector] [data-batch-detail]")).toBeVisible();
       const p = await box(panel);
-      const q = await box(page.locator('[data-queue-line="review"]'));
-      const railCards = page.locator("[data-today-rail] [data-brief], [data-today-rail] [data-brief-closed]").filter({ visible: true });
-      console.log(`MEASURE ${width} panel x=${Math.round(p.x)} w=${Math.round(p.width)} h=${Math.round(p.height)} queueRight=${Math.round(q.x + q.width)}`);
-      expect(p.x, "the panel is right of the queue").toBeGreaterThanOrEqual(q.x + q.width - 1);
-      expect(p.width, "wide enough for long titles").toBeGreaterThanOrEqual(480);
-      expect(p.x + p.width).toBeLessThanOrEqual(width);
-      // The rail's own cards give way to it (at 1680 the rail keeps its own column beside the panel).
-      await expect(railCards).toHaveCount(width < 1680 ? 0 : 1);
+      const across = await page.evaluate(() => document.documentElement.getBoundingClientRect().width);
+      console.log(`MEASURE ${width} panel x=${Math.round(p.x)} w=${Math.round(p.width)} h=${Math.round(p.height)} page=${across}`);
+      expect({ width: Math.round(p.width), right: Math.round(p.x + p.width), top: Math.round(p.y), height: Math.round(p.height) }).toEqual({ width: 640, right: Math.round(across), top: 0, height: 900 });
+      expect(await behind(), "the list and the right column hold still behind it").toEqual(before);
       // Long titles wrap inside the panel and the action label shows in full.
       const first = page.locator("[data-batch-item]").nth(5);
       await first.scrollIntoViewIfNeeded();
@@ -159,7 +159,7 @@ test.describe("The review shell for one review of 41 items", () => {
   for (const width of [390, 900, 1000, 1280, 1440]) {
     test(`at ${width}px Escape, Close and Back return to the same Today row with its focus`, async ({ page }) => {
       await open(page, width, width === 390 ? 844 : 900);
-      const panel = width >= PANE_FROM ? page.locator("[data-queue-inspector]") : page.locator("[data-review-sheet]");
+      const panel = page.locator("[data-review-sheet]");
       await expect(panel).toBeVisible();
       // On open the cursor is in the panel (its heading or first control).
       await expect.poll(() => panel.evaluate((e) => e.contains(document.activeElement)), { message: "focus starts in the review" }).toBe(true);
@@ -174,7 +174,7 @@ test.describe("The review shell for one review of 41 items", () => {
       await expect(panel).toBeVisible();
       await panel.getByRole("button", { name: "Close", exact: true }).click();
       await back();
-      // Back closes the review in the rail as it closes the sheet (B3.2).
+      // The browser's Back closes it too and stays on Today (B3.2).
       await row(page).getByRole("button", { name: "Look over", exact: true }).click();
       await expect(panel).toBeVisible();
       await page.goBack();
@@ -247,10 +247,10 @@ const scrollTop = (page: Page) => page.evaluate(() => { const s = document.query
 const SIZES: [number, number][] = [[300, 568], [350, 568], [400, 568], [390, 844]];
 
 test.describe("The narrow sheet keeps the review's workflow: evidence, correction, focus and scroll", () => {
-  for (const [width, height, where] of [[300, 568, "[data-review-sheet]"], [1440, 900, "[data-queue-inspector]"]] as [number, number, string][]) {
+  for (const [width, height] of [[300, 568], [1440, 900]] as [number, number][]) {
     test(`the full words of a long title and of a file name are in the review, wrapped, at ${width}px`, async ({ page }) => {
       await openCompanion(page, width, height);
-      const shown = page.locator(where);
+      const shown = page.locator("[data-review-sheet]");
       await expect(shown).toBeVisible();
       for (const words of [`Confirm in writing that ${WORDS}`, `Check ${FILE} against the hall's fire-safety capacity limits for the evening reading`]) {
         const el = shown.getByText(words, { exact: true });
@@ -412,20 +412,19 @@ test.describe("The narrow sheet keeps the review's workflow: evidence, correctio
 // Build B2 (S-0950, S-0951, S-0952): the panel's own scroll, the range and "Go to item", the full names, evidence in place and the
 // words of the correction with its one receipt.
 const fullOf = (n: number) => (n % 5 === 0 ? `${LONG} (${n + 1})` : n % 7 === 0 ? `Check ${FILE} item ${n + 1}` : `Send the spine options for edition ${n + 1}`);
-const panelOf = (page: Page, width: number) => (width >= PANE_FROM ? page.locator("[data-queue-inspector]") : page.locator("[data-review-sheet]"));
+const panelOf = (page: Page) => page.locator("[data-review-sheet]");
 const correct = (scope: Locator, n: number) => scope.getByRole("button", { name: `Correct: ${fullOf(n)}`, exact: true });
-const scroller = (page: Page) => page.locator("[data-queue-inspector] > section > :last-child").first();
+const scroller = (page: Page) => page.locator("[data-review-sheet] [data-review-scroll]");
 
 test.describe("B2.1 and B2.2: the desktop panel scrolls only its items, and says where the person is", () => {
   for (const width of [1280, 1440, 1680]) {
     test(`at ${width}px the heading, Close and Dismiss stay where they are while item 41 is scrolled to`, async ({ page }) => {
       await open(page, width);
-      const panel = page.locator("[data-queue-inspector]");
+      const panel = panelOf(page);
       const heading = panel.getByRole("heading").first();
       const keep = panel.getByRole("button", { name: "Dismiss", exact: true });
       const close = panel.getByRole("button", { name: "Close", exact: true });
-      const hasClose = (await close.count()) > 0;
-      const still = async () => ({ panel: await box(panel), heading: await box(heading), keep: await box(keep), close: hasClose ? await box(close) : null });
+      const still = async () => ({ panel: await box(panel), heading: await box(heading), keep: await box(keep), close: await box(close) });
       await expect(keep, "the footer is in view before any scrolling").toBeInViewport();
       const before = await still();
       const win = await page.evaluate(() => window.scrollY);
@@ -445,7 +444,7 @@ test.describe("B2.1 and B2.2: the desktop panel scrolls only its items, and says
 
     test(`at ${width}px the items are a plain list: no range, no picker, and several items are in view at once (S-1263)`, async ({ page }) => {
       await open(page, width);
-      const panel = page.locator("[data-queue-inspector]");
+      const panel = panelOf(page);
       await expect(panel.locator("[data-review-count]")).toHaveCount(0);
       await expect(panel.getByRole("combobox", { name: "Go to item" })).toHaveCount(0);
       await expect(panel.getByText(/^Items \d+ to \d+ of/)).toHaveCount(0);
@@ -540,7 +539,7 @@ test.describe("B2.4: every item and its controls are named by the full words", (
   for (const width of [1440, 300]) {
     test(`at ${width}px the item, its Correct control and its evidence control carry the whole title, however long`, async ({ page }) => {
       await open(page, width, width === 300 ? 568 : 900);
-      const panel = panelOf(page, width);
+      const panel = panelOf(page);
       for (const n of [0, 6, 20, 40]) {
         const full = fullOf(n);
         await expect(panel.getByRole("listitem", { name: full, exact: true }), `item ${n + 1} is named`).toHaveCount(1);
@@ -557,7 +556,7 @@ test.describe("B2.5: an item's evidence opens and closes in place", () => {
   for (const [width, height] of [[1440, 900], [390, 844]] as [number, number][]) {
     test(`at ${width}px the exact quote and the source open under the item and close again, and item 41 is still reachable`, async ({ page }) => {
       await open(page, width, height);
-      const panel = panelOf(page, width);
+      const panel = panelOf(page);
       const toggle = panel.getByRole("button", { name: `Show evidence: ${fullOf(40)}`, exact: true });
       await toggle.scrollIntoViewIfNeeded();
       const li = panel.locator("[data-batch-item]").nth(40);
@@ -587,7 +586,7 @@ test.describe("B2.5: an item's evidence opens and closes in place", () => {
 
   test("an item with no quote has no evidence control", async ({ page }) => {
     await open(page, 1440);
-    const panel = panelOf(page, 1440);
+    const panel = panelOf(page);
     await expect(panel.getByRole("button", { name: /^Show evidence: / })).toHaveCount(11);
     await expect(panel.getByRole("button", { name: `Show evidence: ${fullOf(1)}`, exact: true })).toHaveCount(0);
   });
@@ -597,7 +596,7 @@ test.describe("B2.6 and B2.7: Correct, Send correction, and one receipt", () => 
   for (const [width, height] of [[1440, 900], [390, 844]] as [number, number][]) {
     test(`at ${width}px Correct opens a note that says it asks the assistant to revisit that item, and Send correction gives one receipt that names it`, async ({ page }) => {
       const log = await openCompanion(page, width, height);
-      const panel = panelOf(page, width);
+      const panel = panelOf(page);
       const draft = panel.locator("[data-batch-item]").nth(1);
       const name = `Correct: The reply to the hall manager about ${FILE}`;
       await draft.getByRole("button", { name, exact: true }).click();
@@ -620,7 +619,7 @@ test.describe("B2.6 and B2.7: Correct, Send correction, and one receipt", () => 
 
   test("Correct and an exact approval each have their own receipt, each said once", async ({ page }) => {
     const log = await openCompanion(page, 1440, 900, true);
-    const panel = panelOf(page, 1440);
+    const panel = panelOf(page);
     const toast = page.locator("[data-toast]");
     const said: string[] = [];
     const draft = panel.locator("[data-batch-item]").nth(1);

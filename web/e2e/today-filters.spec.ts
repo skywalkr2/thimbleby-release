@@ -1,6 +1,7 @@
-// Today keeps to what the person does (design 7.7), in a browser: a line to ask someone else, shown beside the list, never takes the cursor
-// from a field the person is typing in; choosing a side or an area with a line open shows that choice's lines, none of the others as
-// settled and none as new; and Look over closes the open line that stands over Came in. The queue is served by the test, and what arrives comes
+// Today keeps to what the person does (design 7.7), in a browser: an open line to ask someone else never takes the cursor from a field the
+// person is typing in, whatever arrives; choosing a side or an area with a line open shows that choice's lines, none of the others as
+// settled and none as new; and Look over at what came in while away closes the
+// line that is open and shows it. The queue is served by the test, and what arrives comes
 // with the live stream's next hello, which makes the page ask again; it shares the server of Today's capacity. Pictures only when a capture folder
 // is given (SHOT_DIR).
 import { expect, type Page } from "@playwright/test";
@@ -48,19 +49,23 @@ const shot = async (page: Page, name: string) => {
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/${process.env.SHOT_TAG ?? "after"}-${name}.png` });
 };
 const openLine = async (page: Page, line: Line) => {
-  await page.locator(`[data-line-key="${line.key}"]`).getByRole("button", { name: "Answer" }).click();
-  await expect(page.locator("[data-rail-detail] [data-queue-inspector]")).toBeVisible();
+  const row = page.locator(`[data-line-key="${line.key}"]`);
+  await row.getByRole("button", { name: "Answer" }).click();
+  await expect(row.locator("[data-inset]")).toBeVisible();
 };
 
-test("a line to ask someone else beside the list never takes the cursor from the goals being typed, and Pick who takes it once", async ({ page, baseURL }) => {
+test("an open line to ask someone else never takes the cursor from the goals being typed, and Pick who takes it once", async ({ page, baseURL }) => {
   const day = new Date(await serverNow(baseURL!)).toISOString().slice(0, 10);
   const goals = { first: day, last: day, confirmed: false, goals: [], proposed: [], proposed_sides: [], fewest: 1, most: 5, offer: "none", offer_estimate_usd: null, can_offer: false, editable: true };
   await page.route(/\/api\/brief(\?.*)?$/, (route) => route.fulfill({ json: { form: "monday", day, forms: ["monday", "morning"], quiet: false, afternoon_from_hour: 12, on_today: 0, revision: "r1", prepared_at: `${day}T08:00:00Z`, coverage: { state: "ready", sources: [], gaps: [], checked_by: null, unprocessed: 0, new_unprocessed: 0 }, sections: [], goals, message: null } }));
   const queue = await serve(page, [escalate]);
   await page.setViewportSize({ width: 1720, height: 960 });
   await openScreen(page, "today");
-  const people = page.locator("[data-queue-inspector]").getByRole("combobox", { name: "Ask instead" });
-  await expect(people).toBeVisible(PAGE_LOAD);
+  // The person asks for the list of people: it has the cursor, and once they have gone on to their goals it is left there.
+  const row = page.locator(`[data-line-key="${escalate.key}"]`);
+  const people = row.locator("[data-inset]").getByRole("combobox", { name: "Ask instead" });
+  await row.getByRole("button", { name: "Pick who" }).click(PAGE_LOAD);
+  await expect(people).toBeFocused();
   const card = page.locator("[data-brief=monday]");
   await card.getByRole("button", { name: "Set goals" }).click();
   const goal = card.getByRole("textbox", { name: "Goal 1" });
@@ -72,8 +77,10 @@ test("a line to ask someone else beside the list never takes the cursor from the
   await expect(goal).toHaveValue("Ship the proof");
   await expect(goal).toBeFocused();
   await expect(people).toHaveAttribute("aria-expanded", "false");
-  // The person asks for the list: it has the cursor, and once they have gone back to their goals it is left there.
-  await page.locator(`[data-line-key="${escalate.key}"]`).getByRole("button", { name: "Pick who" }).click();
+  // Asked for again, it has the cursor again, and once they have gone back to their goals it is left there.
+  await row.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(people).toHaveCount(0);
+  await row.getByRole("button", { name: "Pick who" }).click();
   await expect(people).toBeFocused();
   await goal.click();
   await queue.arrive([decision(2)]);
@@ -135,7 +142,7 @@ test("Look over closes the line open at 1366, so what came in is on screen with 
   const note = page.locator("[data-came-in-window]");
   await expect(note).toBeVisible();
   await expect(note).toBeFocused();
-  await expect(page.locator("[data-queue-inspector]")).toHaveCount(0);
+  await expect(page.locator("[data-inset]")).toHaveCount(0);
   await expect(page.getByText("Parcel to collect")).toBeVisible();
   await shot(page, "look-over-1366");
 });

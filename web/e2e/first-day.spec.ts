@@ -125,14 +125,14 @@ test.describe("the first day, read as a person reads it", () => {
     await expect(person.getByText("Full name", { exact: true })).toHaveCount(0);
   });
 
-  // F4: with no mailbox and no calendar, Today still has the Schedule card under the queue and setup beside it, so the queue is not left in two
-  // thirds of the width with a blank column beside it.
-  test("at 1440 Today's queue and its side column fill the width, with a Schedule card that says nothing is on and offers a calendar", async ({ page }) => {
+  // F4: with no mailbox and no calendar, Today still has the Schedule card beside the queue, so the queue is not left in two thirds of the
+  // width with a blank column beside it.
+  test("at 1440 Today's queue and its side column fill the width, with a Schedule card that offers a calendar", async ({ page }) => {
     await openScreen(page, "today", /^Good (morning|afternoon|evening)/);
     const schedule = page.getByRole("group", { name: "Schedule and mail" }).getByRole("region", { name: "Schedule" });
     await expect(schedule).toBeVisible();
-    await expect(schedule.getByText(/^Nothing on your calendar/)).toBeVisible();
-    await expect(schedule.getByRole("link", { name: "Connect a calendar" })).toHaveAttribute("href", /#settings\/connections$/);
+    await expect(page.locator("[data-today-rail] [data-col]").first()).toHaveAttribute("data-col", "schedule");
+    await expect(schedule.getByRole("link", { name: /calendar/i })).toHaveAttribute("href", /#settings\/connections$/);
     await expect(page.locator("main [data-skeleton]")).toHaveCount(0);
     const boxes = await page.evaluate(() => {
       const main = document.querySelector("main")!;

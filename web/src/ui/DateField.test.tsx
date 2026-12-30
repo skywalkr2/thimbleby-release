@@ -3,7 +3,6 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { fakeApi, renderApp } from "../test-utils";
-import { todayOn } from "../lib/dates";
 import { DateField } from "./DateField";
 import { FormField } from "./FormField";
 
@@ -28,6 +27,8 @@ function Day(props: { start?: string; kind?: "date" | "time" | "datetime-local";
 
 const schedule = (week_starts_on: number, work_days = [0, 1, 2, 3, 4]) => ({ "GET schedule": () => ({ today: "2026-11-03", first: "2026-11-03", days: [], on_its_way: [], work_days, week_starts_on, grid_starts: "07:00", grid_ends: "19:00", month_entries: 3 }) });
 
+afterEach(() => vi.useRealTimers());
+
 test("a date is a text box with a calendar button, not the browser's date input", () => {
   fakeApi({});
   const { container } = renderApp(<Day start="2026-10-28" />);
@@ -38,6 +39,8 @@ test("a date is a text box with a calendar button, not the browser's date input"
 });
 
 test("what is typed is read in the locale and handed on as the ISO date, when the box is left or Enter is pressed", async () => {
+  // A day typed without a year is the nearest one, so the test says which day it is.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 10, 3, 12) });
   fakeApi({});
   const seen: string[] = [];
   const user = userEvent.setup();
@@ -46,8 +49,8 @@ test("what is typed is read in the locale and handed on as the ISO date, when th
   await user.type(box, "10/28");
   expect(seen).toEqual([]);
   await user.tab();
-  expect(seen).toEqual([`${todayOn(new Date()).slice(0, 4)}-10-28`]);
-  expect(box).toHaveValue(new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(Number(todayOn(new Date()).slice(0, 4)), 9, 28)));
+  expect(seen).toEqual(["2026-10-28"]);
+  expect(box).toHaveValue(new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(2026, 9, 28)));
   await user.clear(box);
   await user.type(box, "tomorrow{Enter}");
   const tomorrow = new Date();

@@ -1,8 +1,8 @@
-// The brief (design 6.32): a card at the top of Today with the morning brief, the evening wrap-up or the Monday briefing,
-// whichever is due. Built by rules on the server, so every line here is a kind and its values worded from the sheet. A
-// line that waits for the person's yes opens Today's own line; the rest open their record. The card closes for the day,
-// which is remembered in this browser only and is no signal of anything. The Monday form also holds the week's goals
-// (kept as confirmed) and the message to whoever the person reports to.
+// The brief (design 6.32): a card of Today with the morning brief, the evening wrap-up or the Monday briefing, whichever is due.
+// Built by rules on the server, so every line here is a kind and its values worded from the sheet. It is the day in one sentence, then
+// a few lines in two groups at most, and the rest in place; a line's own words open it. "Done reading" closes it for the day, which is
+// remembered in this browser only and is no signal of anything, and `BriefLink` brings it back. The Monday form also holds the week's
+// goals (kept as confirmed) and the message to whoever the person reports to.
 import { plainDates } from "../lib/read";
 import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -20,7 +20,7 @@ import { useMoney } from "../lib/money";
 import { reveal } from "../lib/reveal";
 import { showInOutgoing, useDraftAct, useSendOptions } from "../lib/acts";
 import { useToasts } from "../lib/toasts";
-import { useQueue, useRailRows, useTodayCount, type QueueLine } from "../lib/today";
+import { useQueue, useRailRows, type QueueLine } from "../lib/today";
 import { sameWords, sentenceWords, shortTitle, wholeShortTitle } from "../lib/title-dates";
 import { useWords } from "../lib/wording";
 import { gapIsNoAccount, gapNames, listOf, quietWords, verifiedQuiet } from "../lib/briefing-words";
@@ -28,7 +28,8 @@ import { useReadiness } from "../lib/ai-ready";
 import { AddAccountButton } from "../ui/AddAccountButton";
 import { Button } from "../ui/Button";
 import { useLineTitle } from "./TodayQueue";
-import { RowMenu } from "./RowMenu";
+import { MoreButton } from "./RailPanel";
+import { RowMenu, type MenuAction } from "./RowMenu";
 import { WeekAhead } from "./WeekAhead";
 import styles from "./BriefCard.module.css";
 import { BehindNote, LeftOutNote } from "./DraftNotes";
@@ -128,17 +129,20 @@ const briefHasContent = (data: Brief) =>
  * nothing of the person's own changed, the next meeting to prepare for, then what is due, then the next meeting; a detail read in a mail only when there is
  * none of those; on a verified quiet day, that it is quiet and what that rests on. While a
  * source is behind, `gap` says so. Either is empty when there is nothing to say. With no AI account of the person's own (`noAccount`)
- * and every source behind only for want of one, `gap` gives that one reason and `addAccount` asks for the button that adds one. */
-export function daySentence(data: Brief, words: (line: Line) => string, t: T, noAccount = false): { lead: string; gap: string; gapList: string[]; addAccount: boolean } {
+ * and every source behind only for want of one, `gap` gives that one reason and `addAccount` asks for the button that adds one. `line` is
+ * the line the sentence says and `said` the keys of every line in it, so the list under it says none of them again. */
+export function daySentence(data: Brief, words: (line: Line) => string, t: T, noAccount = false): { lead: string; line: Line | null; said: string[]; gap: string; gapList: string[]; addAccount: boolean } {
   const bare = (line: Line) => words(line).replace(/[.!]+$/, "");
   const changed = data.sections.find((s) => s.key === "changed")?.lines ?? [];
   const first = changed.find((line) => line.kind !== "fact");
   const due = data.sections.find((s) => s.key === "risk")?.lines.find((line) => line.kind === "own_due");
   const last = due ?? data.next_meeting ?? changed[0];
   const prepare = data.sections.find((s) => s.key === "prepare")?.lines[0];
+  const line = first ?? prepare ?? last ?? null;
+  const consequence = (first?.related ?? []).find((r) => r.kind === "consequence");
+  const said = [line?.key, consequence?.key].filter((key): key is string => !!key);
   let lead = "";
   if (first) {
-    const consequence = (first.related ?? []).find((r) => r.kind === "consequence");
     lead = consequence ? t("brief.sentence.consequence", { what: bare(first), consequence: bare(consequence) }) : t("brief.sentence.changed", { what: bare(first) });
   } else if (prepare) {
     lead = t("brief.sentence.prepare", { what: bare(prepare) });
@@ -147,15 +151,15 @@ export function daySentence(data: Brief, words: (line: Line) => string, t: T, no
   } else if (data.quiet && data.form === "morning" && verifiedQuiet(data.coverage)) {
     lead = quietWords(data.coverage, t);
   }
-  if (gapIsNoAccount(data.coverage, noAccount)) return { lead, gap: t("brief.sentence.gap_no_account"), gapList: [], addAccount: true };
+  if (gapIsNoAccount(data.coverage, noAccount)) return { lead, line, said, gap: t("brief.sentence.gap_no_account"), gapList: [], addAccount: true };
   const names = gapNames(data.coverage);
   // Several sources behind are one line each, never one run-on sentence.
   const many = data.coverage?.state === "preparing" && names.length > 1;
   const gap = data.coverage?.state !== "preparing" ? "" : many ? t("brief.sentence.gap_many") : names.length > 0 ? t("brief.sentence.gap", { sources: listOf(names) }) : t("brief.sentence.gap_new_mail");
-  return { lead, gap, gapList: many ? names : [], addAccount: false };
+  return { lead, line, said, gap, gapList: many ? names : [], addAccount: false };
 }
 
-/** Whether the brief is due, has something in it and was closed for the day: the card then leaves a button to bring it back. */
+/** Whether the brief is due, has something in it and was closed for the day: the card then draws nothing, and `BriefLink` brings it back. */
 export function briefClosed(data: Brief | undefined, workspace: string): boolean {
   return !!data && data.form !== null && closedFor(workspace, data.form, data.day) && briefHasContent(data);
 }
@@ -165,6 +169,12 @@ const longWeekday = (iso: string) => {
   const [y, m, d] = clockDay(iso).split("-").map(Number);
   return longWeekdayFormat.format(new Date(Date.UTC(y, m - 1, d)));
 };
+
+/** What a brief is called: its form, and past noon the morning one is the afternoon's. */
+function briefTitle(form: Form, data: Brief, t: T): string {
+  if (form === "morning") return t(isAfternoon(new Date(), data.afternoon_from_hour) ? "brief.title.afternoon" : "brief.title.morning");
+  return t(form === "evening" ? "brief.title.evening" : "brief.title.monday");
+}
 
 const clock = (at: string | null | undefined) => (at ? wallTime(`T${at}`) : "");
 
@@ -394,13 +404,39 @@ export function lineView(line: Line): ((open: (view: View) => void) => void) | u
   };
 }
 
-function LineRow(props: { line: Line; queue: QueueLine | undefined; showAgain?: boolean; onOpenRecord: (kind: string, id: string) => void; onOpenView?: (view: View) => void }) {
+/** Opens what a line is about: the list it counts, Today's own line, or its record; undefined for a line that opens nothing. */
+function lineOpener(line: Line, on: { onOpenRecord: (kind: string, id: string) => void; onOpenView?: (view: View) => void }): (() => void) | undefined {
+  const { onOpenView } = on;
+  const view = lineView(line);
+  if (view && onOpenView) return () => view(onOpenView);
+  if (reminderOffer(line) || (!line.queue && !line.link)) return undefined;
+  return () => {
+    if (line.queue && reveal("line", line.queue)) return;
+    if (line.link) on.onOpenRecord(line.link.kind, line.link.id);
+  };
+}
+
+/** The reminder a line offers to set, when it offers one. */
+const reminderOffer = (line: Line) => (line.kind === "yes" && line.change === "reminder_offer" && line.link && line.when ? { action: line.link.id, at: line.when } : null);
+
+/** Brings lines of a kind the person turned off back onto Today. */
+function ShowAgain(props: { quieted: string }) {
+  const { t } = useWords();
+  const attention = useAttention();
+  return (
+    <Button size="sm" className={styles.open} onClick={() => void attention.showAgain(props.quieted)} aria-label={`${t("brief.show_again")}: ${attention.kindWords(props.quieted)}`}>
+      {t("brief.show_again")}
+    </Button>
+  );
+}
+
+/** One line of the brief: its own words open what it is about. */
+function LineRow(props: { line: Line; queue: QueueLine | undefined; showAgain?: boolean; onOpen?: () => void }) {
   const { t } = useWords();
   const act = useAct();
-  const attention = useAttention();
   const words = useLineWords();
   const { line } = props;
-  const offer = line.kind === "yes" && line.change === "reminder_offer" && line.link && line.when ? { action: line.link.id, at: line.when } : null;
+  const offer = reminderOffer(line);
   const remind = () => {
     if (!offer) return;
     void act(
@@ -408,36 +444,26 @@ function LineRow(props: { line: Line; queue: QueueLine | undefined; showAgain?: 
       (result) => ({ message: t("brief.remind.saved", { text: line.text ?? "" }), undo: () => api.undo(result.changeset) }),
     );
   };
-  const view = lineView(line);
-  const open = () => {
-    if (view && props.onOpenView) {
-      view(props.onOpenView);
-      return;
-    }
-    if (line.queue && reveal("line", line.queue)) return;
-    if (line.link) props.onOpenRecord(line.link.kind, line.link.id);
-  };
-  const opens = !offer && (Boolean(line.queue) || Boolean(line.link) || Boolean(view && props.onOpenView));
-  const meta = [line.kind === "own_due" && line.person_name ? t("brief.line.own_due.for", { name: line.person_name }) : "", line.kind === "week_promise" && line.you && line.person_name ? t("brief.line.week.to", { name: line.person_name }) : "", line.on_today_line ? t("brief.line.on_today_marked") : "", line.kind === "on_today" && line.change === "need" ? (line.subjects ?? []).join(" · ") : "", line.ready ? t("brief.ready") : ""].filter(Boolean);
+  const meta = [line.kind === "own_due" && line.person_name ? t("brief.line.own_due.for", { name: line.person_name }) : "", line.kind === "week_promise" && line.you && line.person_name ? t("brief.line.week.to", { name: line.person_name }) : "", line.on_today_line ? t("brief.line.on_today_marked") : "", line.ready ? t("brief.ready") : ""].filter(Boolean);
+  const said = words(line, props.queue);
   return (
     <li className={styles.line} data-kind={line.kind}>
-      <span className={styles.what}>{words(line, props.queue)}</span>
-      {meta.length > 0 && <span className={styles.meta}>{meta.join(" · ")}</span>}
+      <span className={styles.what}>
+        {props.onOpen ? (
+          <button type="button" className={`link-button ${styles.words}`} onClick={props.onOpen}>
+            {said}
+          </button>
+        ) : (
+          said
+        )}
+        {meta.length > 0 && <span className={styles.meta}> {meta.join(" · ")}</span>}
+      </span>
       {offer && (
         <Button size="sm" className={styles.open} onClick={remind}>
           {t("brief.remind")}
         </Button>
       )}
-      {props.showAgain && line.quieted && (
-        <Button size="sm" className={styles.open} onClick={() => void attention.showAgain(line.quieted ?? "")} aria-label={`${t("brief.show_again")}: ${attention.kindWords(line.quieted)}`}>
-          {t("brief.show_again")}
-        </Button>
-      )}
-      {opens && (
-        <Button size="sm" className={styles.open} onClick={open} aria-label={line.kind === "on_today" || line.kind === "carried_late" ? `${t("brief.show_lines")}: ${words(line, props.queue)}` : undefined}>
-          {line.kind === "on_today" || line.kind === "carried_late" ? t("brief.show_lines") : t("brief.open")}
-        </Button>
-      )}
+      {props.showAgain && line.quieted && <ShowAgain quieted={line.quieted} />}
     </li>
   );
 }
@@ -462,8 +488,9 @@ function useOwnWrite() {
   };
 }
 
-/** The goals for the week: the proposed or confirmed ones, and a small form to set them (the cursor in the first field). */
-export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
+/** The goals for the week: the proposed or confirmed ones, and a small form to set them (the cursor in the first field).
+ * `untitled` leaves its own heading out, where what holds it is already named after the goals. */
+export function Goals(props: { goals: NonNullable<Brief["goals"]>; untitled?: boolean }) {
   const { t, tn } = useWords();
   const filter = useSideFilter();
   const act = useAct();
@@ -512,7 +539,7 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]> }) {
   };
   return (
     <div className={styles.block} data-block="goals">
-      <h3 className={styles.sub}>{t("brief.goals.title")}</h3>
+      {!props.untitled && <h3 className={styles.sub}>{t("brief.goals.title")}</h3>}
       {readOnly ? (
         <>
           {shown.length > 0 && (
@@ -808,13 +835,30 @@ export function WhoFor(props: { message: NonNullable<Brief["message"]> }) {
   );
 }
 
+/** A group of the brief: a heading and the lines under it, with how many more the brief itself left out. */
+interface Group {
+  key: string;
+  lines: Line[];
+  more: number;
+}
+
+/** The groups the card opens on: the first two that have lines, up to `most` lines each, and the room one of them leaves goes to the other. */
+function openingGroups(groups: Group[], most: number): Group[] {
+  const [a, b] = groups.filter((g) => g.lines.length > 0);
+  if (!a) return [];
+  const second = b?.lines.length ?? 0;
+  const first = Math.min(a.lines.length, Math.max(most, 2 * most - second));
+  const shown = [{ ...a, lines: a.lines.slice(0, first) }];
+  return b ? [...shown, { ...b, lines: b.lines.slice(0, 2 * most - first) }] : shown;
+}
+
 export function BriefCard(props: {
   workspace: string;
   onOpenRecord: (kind: string, id: string) => void;
   onOpenView?: (view: View) => void;
   /** Called when the card is closed for the day, so the screen around it can count it gone. */
   onClosed?: () => void;
-  /** Called with the form the person asked for (or none), so the rail's own This week card gives way to the Monday form. */
+  /** Called with the form the person asked for (or none), so the rail's own goals give way to the Monday form. */
   onAsked?: (form: Form | null) => void;
 }) {
   const { t, tn } = useWords();
@@ -823,20 +867,19 @@ export function BriefCard(props: {
   const { onAsked } = props;
   useEffect(() => onAsked?.(asked), [asked, onAsked]);
   useBriefClosings();
-  const [unfolded, setUnfolded] = useState<boolean | null>(null);
-  // The card holds `ui.today.rail_rows` lines before one button says how many more there are, so a long day never makes the rail longer than the queue.
+  const [unfolded, setUnfolded] = useState(false);
+  // Two groups of `ui.today.rail_rows` lines at most, before one press shows every group and line, so a long day never makes a long card.
   const [allRows, setAllRows] = useState(false);
   const railRows = useRailRows();
   const narrow = useIsNarrow();
+  const due = useBrief(null).data;
   const found = useBrief(asked);
   const queue = useQueue();
   const filter = useSideFilter();
-  // How many things need the person is Today's own count (the heading's), so the two never disagree.
-  const needing = useTodayCount(filter.picked);
   const id = useId();
   const words = useLineWords();
   const noAccount = useReadiness() === "none";
-  const data = found.data;
+  const data = found.data ?? due;
   // The morning brief shown for the first time on a day is kept, so the next one covers everything since it; once a day, and nothing refetches on it.
   const shownDay = data?.form === "morning" ? `${props.workspace}:${data.day}` : null;
   useEffect(() => {
@@ -846,151 +889,165 @@ export function BriefCard(props: {
   }, [shownDay]);
   if (!data || data.form === null) return null;
   const form = data.form;
-  if (closedFor(props.workspace, form, data.day)) {
-    if (!briefHasContent(data)) return null;
-    return (
-      <p className={styles.reopen} data-brief-closed={form}>
-        <Button variant="quiet" onClick={() => reopenFor(props.workspace, form, data.day)}>
-          {form === "morning" ? t("brief.show.morning") : form === "evening" ? t("brief.show.evening") : t("brief.show.monday")}
-        </Button>
-      </p>
-    );
-  }
+  // Closed, the card is gone until it is brought back; a form the person asked for shows whether or not it was closed.
+  if (asked === null && closedFor(props.workspace, form, data.day)) return null;
   const byKey = new Map((queue.data ?? []).map((line) => [line.key, line]));
+  const queueOf = (line: Line) => (line.queue ? byKey.get(line.queue) : undefined);
   const others = data.forms.filter((f) => f !== form);
-  const title = form === "morning" ? t(isAfternoon(new Date(), data.afternoon_from_hour) ? "brief.title.afternoon" : "brief.title.morning") : form === "evening" ? t("brief.title.evening") : t("brief.title.monday");
+  const title = briefTitle(form, data, t);
   const showWords = (f: Form) => (f === "morning" ? t("brief.show.morning") : f === "evening" ? t("brief.show.evening") : t("brief.show.monday"));
-  const quiet = form === "morning" ? t("brief.quiet.morning") : t("brief.quiet.evening");
-  const isUnfolded = unfolded ?? (!narrow && form !== "morning");
-  const sentence = daySentence(data, (line) => words(line, line.queue ? byKey.get(line.queue) : undefined, true), t, noAccount);
+  const isUnfolded = !narrow || unfolded;
+  const sentence = daySentence(data, (line) => words(line, queueOf(line), true), t, noAccount);
+  const lead = sentence.lead || (data.quiet && form !== "monday" ? t(form === "morning" ? "brief.quiet.morning" : "brief.quiet.evening") : "");
+  const openLead = sentence.lead && sentence.line ? lineOpener(sentence.line, props) : undefined;
+  // What the sentence says and what the page counts beside the list are not said again; what Today already lists comes after what is news.
+  const groups: Group[] = data.sections
+    .map((section) => ({ key: section.key, more: section.more, lines: section.lines.filter((line) => onSide(line.side, filter.choice) && !sentence.said.includes(line.key) && !(line.kind === "on_today" && line.change === "need")) }))
+    .filter((g) => g.lines.length > 0 || g.more > 0)
+    .sort((a, b) => Number(a.key === "today") - Number(b.key === "today"));
+  const opening = openingGroups(groups, railRows);
+  const count = (list: Group[]) => list.reduce((n, g) => n + g.lines.length, 0);
+  const hidden = count(groups) - count(opening);
+  const whole = allRows || hidden === 0;
+  const close = () => {
+    // The form that is due is closed with the one shown, so the card is gone and not another brief in its place.
+    const closing = [...new Set([form, ...(due?.form ? [due.form] : [])])].filter((f) => !closedFor(props.workspace, f, data.day));
+    const before = asked;
+    for (const f of closing) closeFor(props.workspace, f, data.day);
+    setAsked(null);
+    props.onClosed?.();
+    void act(
+      async () => undefined,
+      () => ({
+        message: t("brief.closed"),
+        undo: async () => {
+          for (const f of closing) reopenFor(props.workspace, f, data.day);
+          setAsked(before);
+          return { undo: "done" as const };
+        },
+      }),
+    );
+  };
+  const actions: MenuAction[] = [
+    // Folded on a phone the card is its title and this menu, so the way to close it is here.
+    ...(isUnfolded ? [] : [{ id: "close", label: t("brief.done_reading"), run: close }]),
+    ...(props.onOpenView ? [{ id: "open-full", label: t("briefing.open_full"), run: () => props.onOpenView?.(briefingView(form)) }] : []),
+    // A day with nothing in it has no other forms to ask for: the brief shows by itself at its time.
+    ...(data.quiet ? [] : others.map((f) => ({ id: `show-${f}`, label: showWords(f), run: () => setAsked(f) }))),
+    // Dismissing the week's briefing ends the offer for this week only.
+    ...(form === "monday" || (!data.quiet && others.includes("monday"))
+      ? [
+          {
+            id: "weekly-dismiss",
+            label: t("brief.weekly.dismiss"),
+            run: () =>
+              void act(
+                () => api.dismissWeekly(),
+                () => ({ message: t("brief.weekly.dismissed"), undo: () => undone(api.undismissWeekly()) }),
+              ).then(() => setAsked(null)),
+          },
+        ]
+      : []),
+  ];
   return (
     <section className={styles.card} aria-labelledby={`${id}-head`} data-brief={form} data-folded={!isUnfolded ? "" : undefined}>
       <div className={styles.head}>
-        <h2 id={`${id}-head`} className={styles.title}>
-          <button type="button" className={styles.foldToggle} aria-expanded={isUnfolded} aria-controls={`${id}-body`} onClick={() => setUnfolded(!isUnfolded)}>
-            {title}
-          </button>
+        <h2 id={`${id}-head`} className={styles.title} tabIndex={-1} data-brief-title="">
+          {narrow ? (
+            <button type="button" className={styles.foldToggle} aria-expanded={isUnfolded} aria-controls={`${id}-body`} onClick={() => setUnfolded(!unfolded)}>
+              {title}
+            </button>
+          ) : (
+            title
+          )}
         </h2>
         <div className={styles.headActions}>
-          {/* A day with nothing in it has no other forms to ask for: the brief shows by itself at its time. */}
-          {/* Folded on a phone the card is one line, its title and its menu; the buttons come when it unfolds. */}
-          {!data.quiet &&
-            !(narrow && !isUnfolded) &&
-            !props.onOpenView &&
-            others.map((f) => (
-              <Button key={f} size="sm" onClick={() => setAsked(f)}>
-                {showWords(f)}
-              </Button>
-            ))}
-          {/* One primary (the other form of the brief), then the card's menu: the week's briefing is offered until it is used or
-              dismissed (dismissing ends the offer for this week only), and the card closes for the day. */}
-          <RowMenu
-            label={title}
-            actions={[
-              // Where the card has its own "Read the briefing" button, the other forms are in this menu: one button, not three.
-              ...(props.onOpenView && !data.quiet ? others.map((f) => ({ id: `show-${f}`, label: showWords(f), run: () => setAsked(f) })) : []),
-              ...(form === "monday" || (!data.quiet && others.includes("monday"))
-                ? [
-                    {
-                      id: "weekly-dismiss",
-                      label: t("brief.weekly.dismiss"),
-                      run: () =>
-                        void act(
-                          () => api.dismissWeekly(),
-                          () => ({ message: t("brief.weekly.dismissed"), undo: () => undone(api.undismissWeekly()) }),
-                        ).then(() => setAsked(null)),
-                    },
-                  ]
-                : []),
-              {
-                id: "close",
-                label: t("brief.close"),
-                run: () => {
-                  closeFor(props.workspace, form, data.day);
-                  props.onClosed?.();
-                  void act(
-                    async () => undefined,
-                    () => ({ message: t("brief.closed"), undo: async () => (reopenFor(props.workspace, form, data.day), { undo: "done" as const }) }),
-                  );
-                },
-              },
-            ]}
-          />
+          {isUnfolded && (
+            <Button size="sm" variant="quiet" onClick={close}>
+              {t("brief.done_reading")}
+            </Button>
+          )}
+          <RowMenu label={title} actions={actions} />
         </div>
       </div>
-      {!(narrow && !isUnfolded) && (sentence.lead || sentence.gap || props.onOpenView) && (
-        <div className={styles.dayline} data-brief-sentence="">
-          {sentence.lead && <p className={styles.sentence}>{sentence.lead}</p>}
-          {sentence.gap && (
-            <div className="hint" data-brief-gap="">
-              <p>{sentence.gap}</p>
-              {sentence.addAccount && <AddAccountButton size="sm" label={t("queue.no_account.open")} />}
-              {sentence.gapList.length > 0 && (
-                <ul>
-                  {sentence.gapList.map((name, i) => (
-                    <li key={`${name}:${i}`}>{name}</li>
-                  ))}
-                </ul>
+      {isUnfolded && (
+        <div id={`${id}-body`} className={styles.body}>
+          {(lead || sentence.gap) && (
+            <div className={styles.dayline} data-brief-sentence="">
+              {lead && (
+                <div className={styles.sentence}>
+                  {openLead ? (
+                    <button type="button" className={`link-button ${styles.words}`} onClick={openLead}>
+                      {lead}
+                    </button>
+                  ) : (
+                    lead
+                  )}
+                </div>
+              )}
+              {sentence.lead && sentence.line?.quieted && <ShowAgain quieted={sentence.line.quieted} />}
+              {sentence.gap && (
+                <div className="hint" data-brief-gap="">
+                  <p>{sentence.gap}</p>
+                  {sentence.addAccount && <AddAccountButton size="sm" label={t("queue.no_account.open")} />}
+                  {sentence.gapList.length > 0 && (
+                    <ul>
+                      {sentence.gapList.map((name, i) => (
+                        <li key={`${name}:${i}`}>{name}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               )}
             </div>
           )}
-          {props.onOpenView && (
-            <p className={styles.actions}>
-              <Button size="sm" onClick={() => props.onOpenView?.(briefingView(form))}>
-                {t("briefing.read")}
-              </Button>
-            </p>
+          {form === "monday" && <WeekAhead headingLevel={3} leaveOutAgenda />}
+          {/* The goals ask for a decision, so they come straight after the week, before the lines that follow. */}
+          {data.goals && <Goals goals={data.goals} />}
+          {data.message && (data.message.state === "ask" ? <WhoFor message={data.message} /> : <Message message={data.message} coverage={data.coverage} />)}
+          {groups.length > 0 && (
+            <div className={styles.groups}>
+              {(whole ? groups : opening).map((group) => (
+                <div key={group.key} className={styles.section} data-section={group.key}>
+                  <h3 className={styles.sub}>{heading(group.key, t)}</h3>
+                  {group.lines.length > 0 && (
+                    <ul className={styles.lines}>
+                      {group.lines.map((line, n) => (
+                        <LineRow key={line.key} showAgain={Boolean(line.quieted) && group.lines.findIndex((x) => x.quieted === line.quieted) === n} line={line} queue={queueOf(line)} onOpen={lineOpener(line, props)} />
+                      ))}
+                    </ul>
+                  )}
+                  {group.more > 0 && whole && <p className="hint">{tn("brief.more", group.more)}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+          {hidden > 0 && (
+            <MoreButton open={allRows} onPress={() => setAllRows(!allRows)}>
+              {allRows ? t("brief.rows.fewer") : tn("brief.rows.more", hidden)}
+            </MoreButton>
           )}
         </div>
       )}
-      {data.on_today > 0 && (
-        <p className={styles.summary} data-brief-summary="">
-          {tn("brief.on_today", data.on_today)}
-        </p>
-      )}
-      <div id={`${id}-body`} hidden={!isUnfolded}>
-        {form === "monday" && <WeekAhead headingLevel={3} leaveOutAgenda />}
-        {/* The goals ask for a decision, so they come straight after the week, before the lines that follow. */}
-        {data.goals && <Goals goals={data.goals} />}
-        {data.message && (data.message.state === "ask" ? <WhoFor message={data.message} /> : <Message message={data.message} coverage={data.coverage} />)}
-        {(() => {
-          const filtered = data.sections
-            .map((section) => ({ section, lines: section.lines.filter((line) => onSide(line.side, filter.choice)) }))
-            .filter(({ section, lines }) => lines.length > 0 || section.lines.length === 0);
-          let room = allRows ? Number.POSITIVE_INFINITY : railRows;
-          const capped = filtered.map(({ section, lines }) => {
-            const take = Math.min(lines.length, room);
-            room -= take;
-            return { section, lines: lines.slice(0, take), left: lines.length - take };
-          });
-          const hidden = capped.reduce((sum, c) => sum + c.left, 0);
-          return (
-            <>
-              {capped
-                .filter(({ section, lines }) => lines.length > 0 || section.lines.length === 0)
-                .map(({ section, lines }) => (
-                  <div key={section.key} className={styles.section} data-section={section.key}>
-                    <h3 className={styles.sub}>{heading(section.key, t)}</h3>
-                    <ul className={styles.lines}>
-                      {lines.map((line, n) => (
-                        <LineRow key={line.key} showAgain={Boolean(line.quieted) && lines.findIndex((x) => x.quieted === line.quieted) === n} line={line.kind === "on_today" && line.change === "need" && needing ? { ...line, count: needing } : line} queue={line.queue ? byKey.get(line.queue) : undefined} onOpenRecord={props.onOpenRecord} onOpenView={props.onOpenView} />
-                      ))}
-                    </ul>
-                    {section.more > 0 && !hidden && <p className="hint">{tn("brief.more", section.more)}</p>}
-                  </div>
-                ))}
-              {(hidden > 0 || (allRows && filtered.reduce((n, f) => n + f.lines.length, 0) > railRows)) && (
-                <p className={styles.actions} data-brief-more="">
-                  <Button variant="quiet" size="sm" aria-expanded={allRows} onClick={() => setAllRows(!allRows)}>
-                    {allRows ? t("brief.rows.fewer") : tn("brief.rows.more", hidden)}
-                  </Button>
-                </p>
-              )}
-            </>
-          );
-        })()}
-        {data.quiet && form !== "monday" && <p className={styles.quiet}>{quiet}</p>}
-      </div>
     </section>
+  );
+}
+
+/** The way back to a brief that was closed for the day: a link with its name. It draws nothing while the brief is on the page, or when
+ * there is none. The cursor goes to the card it brings back. */
+export function BriefLink(props: { workspace: string }) {
+  const { t } = useWords();
+  useBriefClosings();
+  const { data } = useBrief(null);
+  if (!data || data.form === null || !briefClosed(data, props.workspace)) return null;
+  const { form, day: on } = data;
+  const reopen = () => {
+    reopenFor(props.workspace, form, on);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-brief-title]")?.focus());
+  };
+  return (
+    <button type="button" className="link-button" data-brief-link={form} onClick={reopen}>
+      {briefTitle(form, data, t)}
+    </button>
   );
 }

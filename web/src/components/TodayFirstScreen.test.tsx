@@ -138,7 +138,7 @@ test("the Schedule card holds today's agenda and not the week, which is never a 
   show([line("send", { key: "send:PER-2", person: "PER-2", person_name: "Robin Sample", count: 1, questions: ["Q-2"] })], agenda);
   const panel = await screen.findByRole("region", { name: "Schedule" });
   expect(panel.closest("[data-col='schedule']")).not.toBeNull();
-  expect(panel.closest("[aria-label='Briefing, schedule and mail']")).not.toBeNull();
+  expect(panel.closest("[aria-label='Schedule and mail']")).not.toBeNull();
   expect(await within(panel).findByText("Print sync")).toBeInTheDocument();
   expect(within(panel).queryByText("Send the proofs")).toBeNull();
   expect(document.querySelector("[data-week='section']")).toBeNull();
@@ -243,12 +243,12 @@ test("a follow-up nobody has waited a day for says nothing was heard yet, never 
 
 // ---- the rail has no filled button -----------------------------------------------------------------------------------
 
-test("no filled button is anywhere in the rail; the Schedule card's compact action is Add", async () => {
+test("no filled button is anywhere in the rail; the Schedule card's compact action is Add an entry", async () => {
   show([line("send", { key: "send:PER-2", person: "PER-2", person_name: "Robin Sample", count: 1, questions: ["Q-2"] })], agenda);
-  const rail = await screen.findByRole("group", { name: "Briefing, schedule and mail" });
+  const rail = await screen.findByRole("group", { name: "Schedule and mail" });
   await within(rail).findByText("Print sync");
   expect(rail.querySelectorAll("button[data-key='primary'], [data-variant='primary']")).toHaveLength(0);
-  expect(within(rail).getByRole("button", { name: "Add" })).toBeInTheDocument();
+  expect(within(rail).getByRole("button", { name: "Add an entry" })).toBeInTheDocument();
 });
 
 // ---- the phone folds the rail's panels ---------------------------------------------------------------------------------
@@ -261,20 +261,20 @@ test("on the phone each card below the queue is one line that says what is in it
   }, { narrow: true });
   const schedule = await screen.findByRole("button", { name: /^Schedule · / });
   expect(schedule).toHaveAttribute("aria-expanded", "false");
-  const cameIn = await screen.findByRole("button", { name: "Came in · 1" });
+  const cameIn = await screen.findByRole("button", { name: "Came in 1 message today" });
   expect(screen.queryByText("Proof is ready")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add an entry" })).toBeNull();
   await user.click(cameIn);
   expect(cameIn).toHaveAttribute("aria-expanded", "true");
   expect(await screen.findByText("Proof is ready")).toBeInTheDocument();
   await user.click(schedule);
-  expect(await screen.findByRole("button", { name: "Add" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Add an entry" })).toBeInTheDocument();
 });
 
 test("off the phone the cards are open", async () => {
   show([], agenda);
   const schedule = await screen.findByRole("region", { name: "Schedule" });
-  expect(await within(schedule).findByRole("button", { name: "Add" })).toBeInTheDocument();
+  expect(await within(schedule).findByRole("button", { name: "Add an entry" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^Schedule ·/ })).toBeNull();
 });
 

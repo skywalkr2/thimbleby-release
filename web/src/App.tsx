@@ -468,7 +468,6 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
             onOpenGuide={openGuide}
             onHandIn={() => setHandIn(true)}
             onOpenAnswer={(reveal) => setAsk({ reveal })}
-            shortcuts={rc.shortcuts}
             onAddAccount={() => {
               setAddAccount(Date.now());
               setView(settingsView("ai"));

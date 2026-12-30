@@ -324,6 +324,11 @@ export function dayLong(iso: string): string {
   return writeLongDay(clockDay(iso));
 }
 
+/** A day of the coming week, "Fri, Jan 1" or, in full words, "Friday, January 1": near enough that no year is needed, whatever year it is. */
+export function nearDay(iso: string, full = false): string {
+  return (full ? writeLongDay : writeDay)(clockDay(iso), "never");
+}
+
 /** A day in full, "Tuesday, October 27, 2026", for the heading of a one-day view. */
 export function fullDay(iso: string): string {
   return fullDayFormat.format(dateOf(iso));

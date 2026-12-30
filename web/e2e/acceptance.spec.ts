@@ -6,8 +6,9 @@ import { serverDay, test } from "./test";
 import { openScreen, screenReady } from "./open-screen";
 import { choicesOf, choose } from "./choose";
 import { pasteIn } from "./paste-in";
-import { openAddPerson, expectQueueShows, openFold, pressStart, settingsSections, showSteps, widerThanWindow, FIRST_SCREEN, toToday } from "./journey-helpers";
+import { openAddPerson, expectQueueShows, openFold, pressStart, settingsSections, showEveryLine, showSteps, widerThanWindow, FIRST_SCREEN, toToday } from "./journey-helpers";
 import { laidOut } from "./overflow";
+import { COLUMN_GAP } from "../src/lib/widths";
 
 interface Case {
   id: string;
@@ -299,7 +300,7 @@ async function openStatus(page: Page) {
   return page.getByRole("dialog", { name: "Status" });
 }
 
-/** The rail's place on the page, read from the page itself so an empty rail (no card has anything) still has one. */
+/** The right column's place on the page, read from the page itself. */
 async function railBox(page: Page): Promise<{ x: number; width: number }> {
   return page.evaluate(() => {
     const r = document.querySelector("[data-today-rail]")!.getBoundingClientRect();
@@ -395,7 +396,7 @@ test.describe.serial("acceptance scenario", () => {
     };
     await page.route("**/api/today/agenda", (route) => route.fulfill({ json: [parcel] }));
     await signIn(page);
-    const row = page.locator("[data-event]").filter({ hasText: "Corner shop delivery" });
+    const row = page.locator("[data-agenda]").filter({ hasText: "Corner shop delivery" });
     await expect(row).toBeVisible();
     await expect(row).toContainText("Example Freight");
     const track = row.getByRole("link", { name: "Track" });
@@ -777,6 +778,7 @@ test.describe.serial("acceptance scenario", () => {
     const before = ((await (await page.request.get("api/unfiled")).json()) as { count: number }).count;
     // Today carries one line for it, starting with the verb, and no line when there is none.
     await go(page, "Today");
+    await showEveryLine(page);
     await expect(page.locator('[data-queue-line="unfiled"]')).toContainText(`File ${before} item`);
     await page.locator('[data-queue-line="unfiled"]').getByRole("button", { name: "File them" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Projects", exact: true })).toBeVisible();
@@ -1188,45 +1190,44 @@ test.describe.serial("acceptance scenario", () => {
     await checkAccessibility(page);
   });
 
-  test("on a laptop-sized window Today is the queue with the rail beside it, and the inspector waits for a wider window", async ({ page }) => {
+  test("on a laptop-sized window Today is the queue with the right column beside it, the schedule first, and nothing between them", async ({ page }) => {
     await page.setViewportSize({ width: 1512, height: 860 });
     await signIn(page);
     await expect(page.getByRole("region", { name: /^Finish setting up/ })).toBeVisible();
     await expect(page.getByRole("heading", { level: 2, name: "Needs you", exact: true })).toBeVisible();
-    // The rail holds at most three cards, and never Top priorities, Your to-dos or Agenda (This week is its card on every day, S-0762).
+    // The right column holds at most three cards, the schedule first, and never the brief, Top priorities, Your to-dos or Agenda.
     for (const gone of ["Top priorities", "Your to-dos", "Agenda"]) {
       await expect(page.getByRole("heading", { name: gone, exact: true })).toHaveCount(0);
     }
-    expect(await page.locator('[data-today-rail] [data-col]:not([data-col="plugin-panels"]), [data-today-rail] [data-brief]').count()).toBeLessThanOrEqual(3);
+    const cards = page.locator('[data-today-rail] [data-col]:not([data-col="plugin-panels"])');
+    await expect(cards.first()).toHaveAttribute("data-col", "schedule");
+    expect(await cards.count()).toBeLessThanOrEqual(3);
+    await expect(page.locator("[data-today-rail] [data-brief]")).toHaveCount(0);
     const queue = (await page.getByRole("region", { name: "Needs you" }).boundingBox())!;
     const rail = await railBox(page);
-    // The queue is the wide pane on the left; the rail is beside it, and nothing sits between them.
+    // The queue is the wide column on the left; the right column is beside it, with only the gap between them.
     expect(rail.x).toBeGreaterThanOrEqual(queue.x + queue.width);
+    expect(rail.x - (queue.x + queue.width)).toBeLessThanOrEqual(COLUMN_GAP + 1);
     expect(queue.width).toBeGreaterThan(rail.width * 1.5);
     expect(queue.width).toBeGreaterThanOrEqual(560);
-    await expect(page.getByRole("complementary", { name: "Details" })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     await checkAccessibility(page);
   });
 
-  test("from 1680px the inspector sits between the queue and the rail, and is never blank: it shows the first line, or says nothing needs you", async ({ page }) => {
+  test("a wide window has the same two columns, with no pane that opened by itself between them", async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1000 });
     await signIn(page);
-    const inspector = page.getByRole("complementary", { name: "Details" });
-    await expect(inspector).toBeVisible();
-    await expect(inspector.getByRole("heading", { level: 2 })).not.toHaveText("");
-    await expect(inspector).not.toContainText("Choose an item to see its details.");
     const queue = (await page.getByRole("region", { name: "Needs you" }).boundingBox())!;
-    const box = (await inspector.boundingBox())!;
     const rail = await railBox(page);
-    expect(box.x).toBeGreaterThanOrEqual(queue.x + queue.width);
-    expect(rail.x).toBeGreaterThanOrEqual(box.x + box.width);
-    expect(queue.width).toBeGreaterThanOrEqual(560);
+    expect(rail.x).toBeGreaterThanOrEqual(queue.x + queue.width);
+    expect(rail.x - (queue.x + queue.width)).toBeLessThanOrEqual(COLUMN_GAP + 1);
+    expect(queue.width).toBeGreaterThan(rail.width * 1.5);
+    await expect(page.locator("[data-inset], [data-queue-inspector]")).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     await checkAccessibility(page);
   });
 
-  test("a tablet puts the rail under the queue, and a phone stacks everything with no sideways scrolling", async ({ page }) => {
+  test("a tablet puts the right column under the queue, and a phone stacks everything with no sideways scrolling", async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 900 });
     await signIn(page);
     // The queue and each card load on their own, and each load moves what is below it, so the boxes are read in one step (all
@@ -1240,7 +1241,7 @@ test.describe.serial("acceptance scenario", () => {
       });
     const wrongWith = (found: Awaited<ReturnType<typeof layout>>) => {
       const broken = [
-        found.railTop < found.queueBottom - 1 ? "the rail is under the queue" : "",
+        found.railTop < found.queueBottom - 1 ? "the right column is under the queue" : "",
         found.overflow > 0 ? "nothing scrolls sideways" : "",
       ].filter(Boolean);
       return broken.length > 0 ? `${broken.join("; ")} ${JSON.stringify(found)}` : "";

@@ -8,6 +8,7 @@ import { expect, type Page, type Route } from "@playwright/test";
 import { test } from "./test";
 import { openScreen, PAGE_LOAD } from "./open-screen";
 import { expectPicked, pickSide } from "./side-pick";
+import { openFullBriefing } from "./journey-helpers";
 
 interface Seeded {
   enabled: boolean;
@@ -44,9 +45,9 @@ const shot = async (page: Page, name: string) => {
 
 /** On a phone the morning card is folded to its title (and folds again when the side changes); a person unfolds it to read it. */
 async function unfold(page: Page) {
+  await expect(card(page).getByRole("heading", { level: 2, name: /^(Morning|Afternoon) brief$/ })).toBeVisible(PAGE_LOAD);
   const toggle = card(page).getByRole("button", { name: /^(Morning|Afternoon) brief$/ });
-  await expect(toggle).toBeVisible(PAGE_LOAD);
-  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  if ((await toggle.count()) > 0 && (await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
 }
 async function openCard(page: Page) {
   await openScreen(page, "today");
@@ -54,7 +55,7 @@ async function openCard(page: Page) {
   await expect(card(page).locator("[data-brief-sentence]")).toBeVisible(PAGE_LOAD);
 }
 async function readTheBriefing(page: Page) {
-  await card(page).getByRole("button", { name: "Read the briefing" }).click();
+  await openFullBriefing(page);
   await expect(page.getByRole("heading", { level: 1, name: "Daily briefing" })).toBeVisible(PAGE_LOAD);
   await expect(body(page)).toBeVisible(PAGE_LOAD);
 }

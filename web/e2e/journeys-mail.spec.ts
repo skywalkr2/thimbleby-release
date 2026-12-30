@@ -9,7 +9,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "./test";
 import { choicesOf, choose } from "./choose";
 import { pressRefresh } from "./check-now";
-import { checkAccessibility, collectProblems, dismissToasts, nothingToApprove, openWork, workFrom, fakeAddress, openView, pressStart, startOnToday, visit, widerThanWindow, type Info, type MailActsSeen, type Requests, type SignInSeen, FIRST_SCREEN, leaveOut, turnOnAndGoOn, answerHowFarBack } from "./journey-helpers";
+import { checkAccessibility, collectProblems, dismissToasts, nothingToApprove, openWork, workFrom, fakeAddress, openView, pressStart, startOnToday, visit, widerThanWindow, type Info, type MailActsSeen, type Requests, type SignInSeen, FIRST_SCREEN, leaveOut, turnOnAndGoOn, answerHowFarBack, openCameIn } from "./journey-helpers";
 
 const FAKE = fakeAddress("JOURNEY_MAIL_FAKE_PORT", 8792);
 
@@ -165,7 +165,7 @@ test.describe.serial("journey: mail", () => {
     // The sign-in's sources were read at once; taking them in waits for the Start on Today, which shows its cost first. One
     // request for each item taken in, each item once. The stand-in rules find the person's own to-dos in these messages,
     // and they arrive below as lines to look over.
-    const came = page.getByRole("region", { name: "Came in" });
+    const came = await openCameIn(page);
     await expect(came.getByText(recentMail[0])).toBeVisible({ timeout: 10_000 });
     await startOnToday(page);
     await expect.poll(async () => (await requests()).work, { timeout: 60_000 }).toBe(handedIn);
@@ -287,7 +287,7 @@ test.describe.serial("journey: mail", () => {
     // sorting, with no request for the assistant.
     const later = await (await fetch(`${FAKE}/__e2e/mail-later`, { method: "POST" })).json();
     await openView(page, "Today");
-    const cameIn = page.getByRole("region", { name: "Came in" });
+    const cameIn = await openCameIn(page);
     await expect(cameIn.getByRole("button", { name: /^Check/ })).toHaveCount(0);
     await pressRefresh(page, { checked: true });
     await expect(cameIn.getByText(later.subject)).toHaveCount(0);

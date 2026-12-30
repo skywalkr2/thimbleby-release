@@ -49,7 +49,7 @@ function open(agenda: S["AgendaItemView"][], extra: Routes = {}) {
     "GET setup": () => ({ finished: true, steps: [], settled: 0, total: 0 }),
     ...extra,
   });
-  renderApp(<TodayRail onView={vi.fn()} queueEmpty={false} />);
+  renderApp(<TodayRail onView={vi.fn()} />);
   return screen.findByRole("region", { name: "Schedule" });
 }
 
@@ -59,32 +59,31 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-test("a dated delivery for tomorrow is summarized in the Tomorrow footer, not listed as a future row", async () => {
+test("a delivery due tomorrow is tomorrow's first entry on Today's card, one line with its carrier's page", async () => {
   const col = await open([parcel("Parcel from the corner shop", {})]);
-  expect(await within(col).findByText("1 thing tomorrow")).toBeInTheDocument();
-  expect(within(col).queryByText("Parcel from the corner shop")).toBeNull();
+  const [row] = within(await within(col).findByRole("list", { name: "Tomorrow" })).getAllByRole("listitem");
+  expect(row).toHaveTextContent("Parcel from the corner shop");
+  expect(within(row).getByRole("link", { name: "Track" })).toHaveAttribute("href", TRACK);
 });
 
 test("a delivery with no date yet is listed under On its way at the card's end, not on a day", async () => {
   const col = await open([parcel("Parcel from the corner shop", {}), undated("Order shipped")]);
-  await within(col).findByText("Order shipped");
-  const heads = within(col).getAllByRole("heading", { level: 3 });
-  expect(heads.at(-1)).toHaveTextContent("On its way");
-  const waiting = within(within(col).getByRole("list", { name: "On its way" })).getAllByRole("listitem");
+  await userEvent.click(await within(col).findByRole("button", { name: "On its way: 1" }));
+  const lists = within(col).getAllByRole("list");
+  expect(lists.at(-1)).toHaveAccessibleName("On its way");
+  const waiting = within(lists.at(-1)!).getAllByRole("listitem");
   expect(waiting).toHaveLength(1);
   expect(waiting[0]).toHaveTextContent("Order shipped");
   expect(waiting[0]).toHaveTextContent("No date yet");
   // No day's list holds it.
-  for (const list of within(col).getAllByRole("list").filter((l) => l.getAttribute("aria-labelledby") !== "agenda-on-its-way")) {
-    expect(within(list).queryByText("Order shipped")).toBeNull();
-  }
+  for (const list of lists.slice(0, -1)) expect(within(list).queryByText("Order shipped")).toBeNull();
 });
 
-test("a card with only an undated delivery is still drawn, under On its way", async () => {
+test("a card with only an undated delivery has it on its way, and still says nothing is on", async () => {
   const col = await open([undated("Order shipped")]);
-  expect(await within(col).findByRole("heading", { level: 3, name: "On its way" })).toBeInTheDocument();
-  expect(within(col).queryByText(/Nothing on your calendar/)).toBeNull();
-  expect(within(col).queryByText(/event.? today/)).toBeNull();
+  expect(await within(col).findByRole("button", { name: "On its way: 1" })).toBeInTheDocument();
+  expect(within(col).getByText("Nothing today or tomorrow.")).toBeInTheDocument();
+  expect(within(col).queryByText(/entr.* today/)).toBeNull();
 });
 
 test("a delivery that has arrived says Arrived in words, and one out for delivery says so", async () => {

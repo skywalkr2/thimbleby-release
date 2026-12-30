@@ -5,7 +5,6 @@ import type { S } from "../lib/api";
 import { useShortcuts } from "../lib/keys";
 import { showNewLines } from "../lib/queue-hold";
 import { RestartProvider } from "../lib/restart";
-import { forgetLine } from "../lib/today";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
@@ -122,7 +121,7 @@ function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; unnamed
   const { client } = renderApp(
     <RestartProvider hellos={1}>
       <Keys />
-      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={onOpenGuide} onHandIn={onHandIn} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={onOpenGuide} onHandIn={onHandIn} onOpenRecord={vi.fn()} />
     </RestartProvider>,
     {},
     { unnamed: over.unnamed },
@@ -135,7 +134,6 @@ function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; unnamed
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 const KINDS: Line["kind"][] = [
@@ -161,7 +159,6 @@ it("each kind of line with none of its optional parts is drawn, and Today stays"
     );
     if (!stayed) broke.push(kind);
     cleanup();
-    forgetLine();
   }
   quiet.mockRestore();
   expect(broke).toEqual([]);

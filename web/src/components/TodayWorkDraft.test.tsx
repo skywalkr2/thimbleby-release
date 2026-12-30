@@ -3,7 +3,6 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
-import { forgetLine } from "../lib/today";
 import { RestartProvider } from "../lib/restart";
 import { fakeApi, renderApp, statusFixture } from "../test-utils";
 import { Today } from "./Today";
@@ -26,7 +25,6 @@ const line: S["QueueLineView"] = {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 test("a draft that waits is a line that opens it", async () => {
@@ -51,7 +49,7 @@ test("a draft that waits is a line that opens it", async () => {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   const row = await screen.findByRole("group", { name: "Review the draft for: Order the lanterns" });

@@ -13,6 +13,26 @@ export interface NextSetupStep {
   total: number;
 }
 
+export interface SetupStep {
+  id: string;
+  label: string;
+  /** What the step gives, in a sentence. */
+  why: string;
+}
+
+/** The counted steps still to do, in setup's own order: neither done nor left out. Empty once setup is finished and until the answer has loaded. */
+export function useSetupSteps(): SetupStep[] {
+  const { t, has } = useWords();
+  const setup = useQuery({ queryKey: ["setup"], queryFn: api.setup });
+  return (setup.data?.steps ?? [])
+    .filter((s) => s.counted && !s.done && !s.skipped)
+    .map((s) => ({
+      id: s.id,
+      label: s.label || (has(`setup_step.${s.id}`) ? t(`setup_step.${s.id}`) : s.id),
+      why: s.explanation || (has(`setup_step.${s.id}.explanation`) ? t(`setup_step.${s.id}.explanation`) : ""),
+    }));
+}
+
 /** The step setup asks for next while any counted step is neither done nor left out, or nothing once they all are, and
  * until the answer has loaded. A step the person left out (after the confirmation that says what that gives up) is
  * settled: it is never counted as unfinished, so no line says "3 of 6" over it. */

@@ -3,7 +3,7 @@ import { screen, waitFor } from "@testing-library/react";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { RestartProvider } from "../lib/restart";
-import { forgetLine, useTodayCount } from "../lib/today";
+import { useTodayCount } from "../lib/today";
 import { fakeApi, Refuse, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
@@ -34,14 +34,13 @@ function show(extra: Routes) {
   renderApp(
     <RestartProvider hellos={1}>
       <Menu />
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
 }
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 const saysNothing = () => document.querySelector("[data-queue-empty], [data-all-clear]") !== null || screen.queryByText(/nothing needs you/i) !== null;

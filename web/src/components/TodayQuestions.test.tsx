@@ -9,7 +9,6 @@ import { sendKeyTo } from "../lib/keys";
 import { RestartProvider } from "../lib/restart";
 import { reveal } from "../lib/reveal";
 import { setSideChoice } from "../lib/sides";
-import { forgetLine } from "../lib/today";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
@@ -48,7 +47,7 @@ function show(lines: Line[] | (() => Line[]), extra: Routes = {}) {
   });
   renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return calls;
@@ -56,7 +55,6 @@ function show(lines: Line[] | (() => Line[]), extra: Routes = {}) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
   setSideChoice("all");
 });
 

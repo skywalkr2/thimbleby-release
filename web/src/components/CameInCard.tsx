@@ -1,7 +1,7 @@
-// The Came in card of Today's rail (design 7.7): the mail that arrived, with a button that reads every source now, and one
-// quiet line counting the mail handled without the person today. A card with nothing in it is not drawn; it is drawn when
-// mail arrived, a mailbox couldn't be read, a source is connected (so "Check now" is there even when nothing came in), mail
-// was handled today, or there is a mailbox to connect (given only once setup is finished).
+// The Came in card of Today (design 7.7): one folded line that says how many messages came in today, or which mailbox couldn't be read.
+// It opens in place on the latest messages, one line each, the automatic mail with nothing for the person, what the last check
+// found and the mail handled without the person. It is drawn when a message came in today, a mailbox couldn't be read, or found
+// mail is still being read; a day with none of these has no line for it.
 import { withoutAddress } from "../lib/calendar";
 import { keepNumber } from "../lib/keep-number";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,11 +9,9 @@ import { Fragment, useEffect, useState, useSyncExternalStore, type ReactNode } f
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { listOf } from "../lib/packs";
-import { clockDay, clockTime, todayOn, wallWhen, weekday } from "../lib/dates";
+import { addDays, clockDay, clockTime, momentOf, todayOn, wallWhen, weekday } from "../lib/dates";
 import { useSetAside } from "../lib/set-aside";
 import { useSideFilter, useSides } from "../lib/sides";
-import { useSideSlot } from "../lib/marks";
-import { DotLine } from "../ui/DotLine";
 import { showAllCameIn, useCameInWindow } from "../lib/came-in-window";
 import { useRailRows } from "../lib/today";
 import { recordView, viewHref } from "../lib/views";
@@ -21,16 +19,16 @@ import { Button } from "../ui/Button";
 import { senderShown } from "../lib/queue-words";
 import { useWords } from "../lib/wording";
 import { Skeleton } from "../ui/Skeleton";
-import { Empty, Failed, RailPanel, useOpenPanel } from "./RailPanel";
+import { Empty, Failed, MoreButton, RailPanel, useOpenPanel } from "./RailPanel";
 import { SourceProblems, useNow, useSourceNames, useSourceState } from "./RailSources";
 import { FailedSaveLine } from "../ui/NotSaved";
 import { inYourMail } from "./mail-link";
 import { RowMenu, type MenuAction } from "./RowMenu";
-import { SafeLink } from "./SafeText";
+import { SafeLink, domainOf } from "./SafeText";
+import { failedReads } from "../lib/sources";
+import styles from "./CameInCard.module.css";
 
 type T = ReturnType<typeof useWords>["t"];
-
-/** A mailbox's label with the account's address left out ("Your inbox, avery@example.com" is "Your inbox"): the address is on Connections and in the tooltip. */
 
 /** One source a check couldn't read, as a sentence: its kind and label, and why for a failed one; then when it is tried again
  * and when it was last read, where known. */
@@ -144,7 +142,7 @@ export function useCheckConnections(): { checking: boolean; run: () => Promise<v
   return { checking, run };
 }
 
-/** Something has narrowed Came in to what arrived while the person was away: open the card where it is folded (a phone) and put the
+/** Something has narrowed Came in to what arrived while the person was away: open the card where it is folded and put the
  * cursor on its note. It draws nothing, and sits beside the card so it is inside the rail's folds. */
 function PointedTo() {
   const narrowed = useCameInWindow();
@@ -158,10 +156,23 @@ function PointedTo() {
   return null;
 }
 
-/** The Came in card and whether to draw it; `settled` is true once what it asks has answered. */
-export function useCameInCard(onAddSource?: () => void): { settled: boolean; drawn: boolean; card: ReactNode } {
-  const { t, tn } = useWords();
-  const sourceState = useSourceState(onAddSource, t("today.arrived.connect"), "mail");
+/** The moment a day begins on the person's clock. */
+const startOf = (day: string): string => (momentOf(`${day}T00:00`) ?? new Date(`${day}T00:00`)).toISOString();
+
+/** What the folded line says is wrong, in place of its count: the one mailbox that couldn't be read by its name, or how many. */
+function wrongText(failed: string[], stale: string[], loadFailed: boolean, { t, tn }: ReturnType<typeof useWords>): string {
+  if (loadFailed) return t("today.arrived.folded.load_failed");
+  if (failed.length > 1) return tn("today.arrived.folded.failed_many", failed.length);
+  if (failed.length === 1) return t("today.arrived.folded.failed", { source: failed[0] });
+  return stale.length > 0 ? t("today.arrived.folded.stale", { source: listOf(stale) }) : "";
+}
+
+/** The Came in card and whether to draw it; `settled` is true once what it asks has answered. Connecting a mailbox is offered by setup and
+ * by Connections, never here, so what opens the add form is taken and not used. */
+export function useCameInCard(): { settled: boolean; drawn: boolean; card: ReactNode } {
+  const wording = useWords();
+  const { t, tn } = wording;
+  const { problems } = useSourceState(undefined, "", "mail");
   const watch = useQuery({ queryKey: ["watch"], queryFn: api.watchSources });
   // The side filter and the time the person was away are asked for, so the count is of everything they hold and not of a list that was cut.
   // Mail from a mailbox that serves no side comes under every choice.
@@ -192,9 +203,17 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
   // The card holds a few lines and one line for the rest, so the rail is never longer than the queue beside it.
   const [all, setAll] = useState(false);
   const railRows = useRailRows();
-  const slotOf = useSideSlot();
   const shown = all ? items : items.slice(0, railRows);
   const more = total - shown.length;
+  // The line counts today's messages. A list that was cut before it reached yesterday can't tell, so the count of the whole day is asked for.
+  const listedToday = items.filter((m) => clockDay(m.received) === today).length;
+  const cut = !narrowed && total > items.length && listedToday === items.length;
+  const wholeDay = useQuery({
+    queryKey: ["today", "arrived", side ?? "", today, "", "count"],
+    queryFn: () => api.arrived(side, { from: startOf(today), to: startOf(addDays(today, 1)) }),
+    enabled: cut,
+  });
+  const cameToday = cut ? (wholeDay.data?.total ?? listedToday) : listedToday;
   // The messages past the most the list holds are counted by mailbox, so a quiet one the busy one crowded out is still named.
   const unlisted = (arrived.data?.mailboxes ?? []).map((m) => ({ source: m.source, count: m.count - items.filter((i) => i.source === m.source).length })).filter((m) => m.count > 0);
   const { setAside: moveToFolder, isPersonal, isSideCorrection } = useSetAside();
@@ -212,47 +231,35 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
   };
   const sourceName = useSourceNames([...[...items, ...(quietMail.data?.items ?? [])].flatMap((m) => [m.source, ...(m.also_in ?? [])]), ...unlisted.map((m) => m.source)]);
   const received = (iso: string) => (clockDay(iso) === today ? clockTime(iso) : weekday(clockDay(iso)));
-  const settled = !arrived.isPending && !watch.isPending;
-  // A source that reads mail is connected: the card is there to read it now, even when nothing came in.
+  const settled = !arrived.isPending && !watch.isPending && !acquisition.isPending;
   const connected = !!watch.data && watch.data.some((s) => s.enabled && (s.reads ?? ["mail"]).includes("mail"));
-  const drawn = arrived.isError || items.length > 0 || sourceState.problems.length > 0 || unreadable.length > 0 || !!sourceState.button || connected || handledToday > 0;
+  const beingRead = connected && (stillReading || moreComing.length > 0);
+  const mailboxName = (label: string, account?: string | null) => withoutAddress(label, account) || t("today.arrived.folded.mailbox");
+  const failed = [...new Set([...failedReads(watch.data ?? [], "mail").map((s) => mailboxName(s.label, s.account)), ...unreadable.filter((p) => p.read_state !== "stale").map((p) => mailboxName(p.label))])];
+  const stale = unreadable.filter((p) => p.read_state === "stale").map((p) => mailboxName(p.label));
+  const wrong = wrongText(failed, stale, arrived.isError, wording);
+  const drawn = wrong !== "" || !!narrowed || cameToday > 0 || beingRead;
 
   const messageRow = (message: S["ArrivedView"], i: number) => {
-    // A thread held by two mailboxes is one row, naming the others that hold it.
+    // What it is called and when, and under it who it is from. The address, the side, the mailbox and the others that hold the thread are the sender's tooltip.
     const also = (message.also_in ?? []).map(sourceName).filter(Boolean);
-    const sideSlot = (message.sides ?? []).length === 1 ? slotOf((message.sides ?? [])[0]) : null;
-    // The mailbox is told by its side, never by its address (that is the tooltip); a mailbox that serves several sides is named by its label.
-    // With another mailbox holding the thread the address stays: it is what tells the two apart.
-    const mailbox = sideSlot === null ? (also.length > 0 ? sourceName(message.source) : withoutAddress(sourceName(message.source))) : "";
-    const meta = [senderShown(message.sender, message.sender_known === false ? message.sender_address : null, t), mailbox, also.length > 0 ? t("today.arrived.also_in", { names: listOf(also) }) : ""].filter(Boolean);
-    const side = sideSlot === null ? undefined : (message.sides ?? [])[0];
+    const sender = senderShown(message.sender, message.sender_known === false ? message.sender_address : null, t);
+    const on = (message.sides ?? []).map((id) => asSides.find((side) => side.id === id)?.name).filter((name): name is string => !!name);
+    const from = [message.sender_address, listOf(on), sourceName(message.source), also.length > 0 ? t("today.arrived.also_in", { names: listOf(also) }) : ""].filter(Boolean).join(" · ");
+    const site = !message.saved && message.link ? domainOf(message.link) : null;
     return (
       <Fragment key={`${message.snapshot}:${i}`}>
-      <li className={message.unread ? "tb-row unread" : "tb-row"} data-came-in="">
-        <div className="tb-what">
-          <div className="tb-title">
-            {message.unread && (
-              <span className="tb-unread-dot" data-unread-dot="">
-                {t("today.arrived.new")}
-              </span>
-            )}
-            <span>
-              {message.saved ? (
-                <a href={viewHref(recordView("source", message.saved))}>{keepNumber(message.title)}</a>
-              ) : message.link ? (
-                <SafeLink label={keepNumber(message.title)} url={message.link} />
-              ) : (
-                keepNumber(message.title)
-              )}
-            </span>
-          </div>
-          {(meta.length > 0 || side) && (
-            <div className="tb-meta" title={[message.sender_address, sourceName(message.source)].filter(Boolean).join(" · ") || undefined}>
-              <DotLine parts={meta} side={side} />
-            </div>
+      <li className={styles.row} data-message="">
+        <span className={styles.title} data-title="" title={site ? `${message.title} (${site})` : message.title}>
+          {message.saved ? (
+            <a href={viewHref(recordView("source", message.saved))}>{keepNumber(message.title)}</a>
+          ) : message.link ? (
+            <SafeLink label={keepNumber(message.title)} url={message.link} />
+          ) : (
+            keepNumber(message.title)
           )}
-        </div>
-        <time className="tb-when" dateTime={message.received}>
+        </span>
+        <time className={styles.when} dateTime={message.received}>
           {received(message.received)}
         </time>
         <RowMenu
@@ -263,6 +270,9 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
             ...(message.saved ? inYourMail(message.link, t) : []),
           ]}
         />
+        <span className={styles.sender} title={from || undefined}>
+          {sender}
+        </span>
       </li>
       <FailedSaveLine failedId={message.snapshot} asItem className="tb-failed" />
       </Fragment>
@@ -275,16 +285,18 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
     <RailPanel
       id="arrived"
       title={t("today.arrived.title")}
-      count={arrived.data && !arrived.isPlaceholderData ? total : null}
-      countText={tn("today.arrived.count", total)}
+      folded
+      problem={wrong || undefined}
       summary={
-        arrived.data
-          ? items.length > 0
-            ? String(total)
-            : sourceState.problems.length > 0 || unreadable.length > 0
-              ? t("today.rail.not_read")
-              : t("today.rail.nothing")
-          : ""
+        !arrived.data || arrived.isPlaceholderData
+          ? ""
+          : narrowed
+            ? tn("today.arrived.count", total)
+            : cameToday > 0
+              ? tn("today.arrived.today", cameToday)
+              : beingRead
+                ? t("today.arrived.folded.reading")
+                : t("today.arrived.folded.none")
       }
       footer={
         handledToday > 0 ? (
@@ -312,50 +324,46 @@ export function useCameInCard(onAddSource?: () => void): { settled: boolean; dra
           {t("today.arrived.more_coming", { source: listOf(moreComing) })}
         </p>
       )}
+      {(unreadable.length > 0 || problems.length > 0) && (
+        <Empty inline text={unreadableText || t("today.arrived.not_read")}>
+          <SourceProblems problems={problems} />
+        </Empty>
+      )}
       {arrived.isPending || arrived.isPlaceholderData ? (
         <Skeleton />
       ) : arrived.isError ? (
         <Failed text={t("today.arrived.load_failed")} retry={() => void arrived.refetch()} />
       ) : items.length === 0 ? (
-        unreadable.length > 0 ? (
-          <Empty inline text={unreadableText}>
-            <SourceProblems problems={sourceState.problems} />
-          </Empty>
-        ) : sourceState.problems.length > 0 ? (
-          <Empty inline text={t("today.arrived.not_read")}>
-            <SourceProblems problems={sourceState.problems} />
-          </Empty>
-        ) : (
-          <Empty inline text={t(quiet > 0 ? "today.arrived.only_quiet" : "today.arrived.empty")} button={sourceState.button} />
-        )
+        // With a mailbox that couldn't be read, nothing in the list is no news of the mail.
+        !wrong && <Empty inline text={t(quiet > 0 ? "today.arrived.only_quiet" : "today.arrived.empty")} />
       ) : (
-        <ul className="tb-list">
-          {shown.map(messageRow)}
-          {all && total > items.length && (
-            <li className="tb-meta" data-not-listed="">
-              {tn("today.arrived.not_listed", total - items.length)}
-              {unlisted.length > 1 && `: ${listOf(unlisted.map((m) => t("today.arrived.not_listed.of", { source: withoutAddress(sourceName(m.source)), n: m.count })))}`}
-            </li>
+        <>
+          <ul className={styles.list}>
+            {shown.map(messageRow)}
+            {all && total > items.length && (
+              <li className={styles.note} data-not-listed="">
+                {tn("today.arrived.not_listed", total - items.length)}
+                {unlisted.length > 1 && `: ${listOf(unlisted.map((m) => t("today.arrived.not_listed.of", { source: withoutAddress(sourceName(m.source)), n: m.count })))}`}
+              </li>
+            )}
+          </ul>
+          {items.length > railRows && (
+            <MoreButton open={all} onPress={() => setAll(!all)}>
+              {all ? t("today.arrived.fewer") : tn("today.arrived.more", more)}
+            </MoreButton>
           )}
-          {(more > 0 || all) && items.length > railRows && (
-            <li className="tb-more">
-              <Button variant="quiet" size="sm" aria-expanded={all} onClick={() => setAll(!all)}>
-                {all ? t("today.arrived.fewer") : tn("today.arrived.more", more)}
-              </Button>
-            </li>
-          )}
-        </ul>
+        </>
       )}
       {quiet > 0 && arrived.data && !arrived.isPlaceholderData && (
         <div data-came-in-quiet="">
-          <Button variant="quiet" size="sm" aria-expanded={quietOpen} onClick={() => setQuietOpen(!quietOpen)}>
+          <MoreButton open={quietOpen} onPress={() => setQuietOpen(!quietOpen)}>
             {tn("today.arrived.quiet", quiet)}
-          </Button>
+          </MoreButton>
           {quietOpen &&
             (quietMail.isError ? (
               <Failed text={t("today.arrived.load_failed")} retry={() => void quietMail.refetch()} />
             ) : quietMail.data ? (
-              <ul className="tb-list">{quietMail.data.items.map(messageRow)}</ul>
+              <ul className={styles.list}>{quietMail.data.items.map(messageRow)}</ul>
             ) : (
               <Skeleton />
             ))}

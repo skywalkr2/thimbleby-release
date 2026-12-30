@@ -71,7 +71,7 @@ test("a schedule that did not load keeps the date in its heading and holds Add, 
   window.localStorage.setItem("cockpit:schedule-view", "day");
   renderApp(<Schedule />);
   await screen.findByText(/Your schedule couldn't be loaded/);
-  expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/2026/);
+  expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(String(new Date().getFullYear()));
   const add = screen.getByRole("button", { name: "Add to schedule" });
   expect(add).toBeDisabled();
   expect(screen.getByText("Adding comes back when the schedule loads.")).toBeInTheDocument();

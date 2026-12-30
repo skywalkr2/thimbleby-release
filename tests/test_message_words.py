@@ -34,6 +34,12 @@ _PM = WriteContext(actor="pm", trust="trusted", op="action.add")
         ("Send Ana the thank you card", "Send Ana the thank you card"),
         ("Reply to “can you come”", "Reply to “can you come”"),
         ("Write to you@example.com", "Write to you@example.com"),
+        ("Send you the plan once you confirm the room", "Send me the plan once I confirm the room"),
+        ("Tell you how you get there", "Tell me how I get there"),
+        ("Make sure you arrive on time", "Make sure I arrive on time"),
+        ("Send Ana and you the plan", "Send Ana and me the plan"),
+        ("Reply to 'can't you come' and tell you", "Reply to 'can't you come' and tell me"),
+        ("Send the YOU magazine back", "Send the YOU magazine back"),
     ],
 )
 def test_the_assistants_words_to_the_person_are_turned_round_for_somebody_else(env, kept, said):
@@ -84,6 +90,23 @@ def test_a_promise_past_its_day_or_with_none_is_still_asked_when_to_expect_it(en
 def test_words_the_person_typed_go_out_as_they_typed_them(env):
     promised(env, "Tell the printer you agree", due=TODAY - timedelta(days=2), made=TODAY - timedelta(days=9), ctx=_PM)
     assert "Tell the printer you agree" in theirs(env).nudge.text
+
+
+@pytest.mark.parametrize("words", ["Send me the hours you worked last week", "Tell my printer when you are free"])
+def test_a_to_do_in_the_persons_own_voice_speaks_to_whoever_reads_it(env, words):
+    promised(env, words, due=TODAY - timedelta(days=2), made=TODAY - timedelta(days=9))
+    assert words in theirs(env).nudge.text
+
+
+def test_a_step_the_person_said_yes_to_is_still_the_assistants_words(env):
+    _, cfg, store = env
+    store.clock = lambda: f"{TODAY - timedelta(days=9)}T09:00:00+00:00"
+    with store.transaction() as tx:
+        kept = {"request": "REQ-1", "status": "applied", "trust": "trusted", "created_at": store.clock(), "ops": []}
+        run = tx.create("changeset", kept, _ASSISTANT).id
+    let_in = WriteContext(actor="pm", trust="trusted", op="action.add", changeset=run)
+    item = promised(env, "Send you the floor plan", due=None, made=TODAY - timedelta(days=9), ctx=let_in)
+    assert to_you.item_words(store.read(), cfg, item, "Send you the floor plan") == "Send me the floor plan"
 
 
 def test_a_note_that_something_is_called_off_is_turned_round_too(env):

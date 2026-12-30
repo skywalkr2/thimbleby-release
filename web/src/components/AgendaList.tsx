@@ -1,6 +1,6 @@
 // What is to be taken up at a meeting (design 7.14): each item is the words it is there under, linking to the action,
 // question or note it came from, with who put it there and when. Record display only: an item is listed, never changed
-// from here. Shown on a meeting's page, on its series' page and under its row in Today's agenda.
+// from here. Shown on a meeting's page and on its series' page.
 import type { S } from "../lib/api";
 import { day } from "../lib/dates";
 import { recordView, viewHref } from "../lib/views";
@@ -32,20 +32,5 @@ export function AgendaSection(props: { items: Line[]; id: string }) {
         ))}
       </RowList>
     </section>
-  );
-}
-
-/** The items as a short list under a Today agenda row, each a link; nothing when there are none. */
-export function AgendaItems(props: { items: Line[] }) {
-  const { t } = useWords();
-  if (props.items.length === 0) return null;
-  return (
-    <ul className="tb-agenda" aria-label={t("agenda.heading")}>
-      {props.items.map((item) => (
-        <li key={`${item.kind}:${item.id}`}>
-          <a href={viewHref(recordView(item.kind, item.id))}>{shortTitle(item.text)}</a>
-        </li>
-      ))}
-    </ul>
   );
 }

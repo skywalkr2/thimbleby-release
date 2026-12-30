@@ -1,18 +1,19 @@
 // The panels of Today's rail (design 7.7): a heading with its count, a body sized to its content, and the two one-line
-// states a panel has besides its rows, empty and failed to load. On the phone, below the queue, a panel is folded to one
-// line that says what is in it ("Schedule · nothing today") and a press opens it.
+// states a panel has besides its rows, empty and failed to load. What supports the day without being needed (what came in, the
+// week's goals) is `folded` to one line at every width; the others fold on the phone alone, below the queue, to a line that says
+// what is in them ("Schedule · nothing today"). A press opens either in place.
 import { createContext, useCallback, useContext, useId, useMemo, useState, type ReactNode } from "react";
 import { useIsNarrow } from "../lib/media";
 import { useWords } from "../lib/wording";
 import { Panel } from "../ui/Panel";
-import styles from "./Today.module.css";
+import styles from "./RailPanel.module.css";
 import { useConnection } from "../lib/connection";
 import { EmptyState } from "../ui/EmptyState";
 import { CardSaid } from "./cardSaid";
 type Folds = { open: ReadonlySet<string>; toggle: (id: string) => void };
 const FoldContext = createContext<Folds | null>(null);
 
-/** Keeps which panels the person opened on the phone for the rail as a whole. A panel is left out of the page while what it
+/** Keeps which folded panels the person opened, for the rail as a whole. A panel is left out of the page while what it
  * asks is on its way and drawn again after, which would fold it again if it kept its own fold. */
 export function RailFolds(props: { children: ReactNode }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
@@ -29,7 +30,7 @@ export function RailFolds(props: { children: ReactNode }) {
   return <FoldContext.Provider value={folds}>{props.children}</FoldContext.Provider>;
 }
 
-/** Opens a panel that is folded on the phone, for something that points the person to it (and stays open, as if they had pressed it). */
+/** Opens a panel that is folded, for something that points the person to it (and stays open, as if they had pressed it). */
 export function useOpenPanel(): (id: string) => void {
   const folds = useContext(FoldContext);
   return useCallback(
@@ -40,18 +41,23 @@ export function useOpenPanel(): (id: string) => void {
   );
 }
 
-/** A rail panel: a visible heading with its count (said in words for a screen reader) and a body sized to its content. */
+/** A rail panel: a visible heading with its count (said in words for a screen reader) and a body sized to its content. With `folded`
+ * it is one line at every width, its name and what is in it, that opens in place; without it, only on the phone. */
 export function RailPanel(props: {
   id: string;
   title: string;
   /** The panel's short name, for the one line it folds to on a phone and for its region, when its heading says more ("Today's schedule"). */
   short?: string;
-  count: number | null;
+  /** One line at every width, which opens in place. */
+  folded?: boolean;
+  count?: number | null;
   /** The count is said to a screen reader and not drawn. */
   countHidden?: boolean;
-  countText: string;
-  /** What the panel says when it is folded to one line on the phone: "nothing today", "3". Empty while it loads. */
+  countText?: string;
+  /** What the panel says when it is folded to one line: "4 messages today", "nothing today". Empty while it loads. */
   summary?: string;
+  /** What is wrong, said on a `folded` line in place of what is in it, so it is never only inside. */
+  problem?: string;
   /** A control at the end of the heading row. */
   action?: ReactNode;
   footer?: ReactNode;
@@ -63,21 +69,31 @@ export function RailPanel(props: {
   const open = folds ? folds.open.has(props.id) : own;
   const setOpen = () => (folds ? folds.toggle(props.id) : setOwn(!own));
   const id = useId();
-  if (narrow) {
+  if (narrow || props.folded) {
+    const said = props.problem || props.summary;
+    // One line that is folded everywhere says its name and its summary side by side; a problem, and a phone's fold, follow a dot.
+    const dot = props.problem || !props.folded ? "· " : "";
     return (
       <div data-col={props.id}>
-        <section className={styles.fold} aria-labelledby={`${id}-head`} data-folded={open ? undefined : ""}>
-          <h2 id={`${id}-head`} className={styles.foldHead}>
-            <button type="button" className={styles.foldToggle} aria-expanded={open} aria-controls={`${id}-body`} onClick={setOpen}>
-              <span>{props.short ?? props.title}</span>
-              {props.summary ? <> <span className={styles.foldSummary}>{`· ${props.summary}`}</span></> : null}
+        <section className={props.folded ? `${styles.fold} ${styles.one}` : styles.fold} aria-labelledby={`${id}-name`} data-folded={open ? undefined : ""} data-folds={props.folded ? "always" : "narrow"}>
+          <h2 className={styles.head}>
+            <button type="button" className={styles.toggle} aria-expanded={open} aria-controls={`${id}-body`} onClick={setOpen}>
+              <span id={`${id}-name`} className={styles.name}>{props.short ?? props.title}</span>
+              {said ? (
+                <>
+                  {" "}
+                  <span className={styles.summary} title={props.folded ? said : undefined} data-problem={props.problem ? "" : undefined}>
+                    {`${dot}${said}`}
+                  </span>
+                </>
+              ) : null}
             </button>
           </h2>
           {open && (
             <div id={`${id}-body`}>
-              {props.action && <div className={styles.foldAction}>{props.action}</div>}
-              <div className={styles.railBody}>{props.children}</div>
-              {props.footer && <div className={styles.railFoot}>{props.footer}</div>}
+              {props.action && <div className={styles.action}>{props.action}</div>}
+              <div className={styles.body}>{props.children}</div>
+              {props.footer && <div className={styles.foot}>{props.footer}</div>}
             </div>
           )}
         </section>
@@ -87,14 +103,14 @@ export function RailPanel(props: {
   return (
     <div data-col={props.id}>
       <Panel
-        small
+        plain
         flush
         title={props.title}
         label={props.short}
         countHidden={props.countHidden}
         count={
           // A panel with nothing in it shows no count, rather than "0".
-          props.count === null || props.count === 0 ? null : (
+          !props.count ? null : (
             <>
               <span aria-hidden="true">{props.count}</span>
               <span className="sr">{props.countText}</span>
@@ -103,10 +119,19 @@ export function RailPanel(props: {
         }
         actions={props.action}
       >
-        <div className={styles.railBody}>{props.children}</div>
-        {props.footer && <div className={styles.railFoot}>{props.footer}</div>}
+        <div className={styles.body}>{props.children}</div>
+        {props.footer && <div className={styles.foot}>{props.footer}</div>}
       </Panel>
     </div>
+  );
+}
+
+/** The words at the end of a card's lines that open the rest in place, or put them away. */
+export function MoreButton(props: { open: boolean; onPress: () => void; children: ReactNode }) {
+  return (
+    <button type="button" className={`link-button ${styles.more}`} aria-expanded={props.open} onClick={props.onPress}>
+      {props.children}
+    </button>
   );
 }
 

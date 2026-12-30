@@ -6,7 +6,6 @@ import type { S } from "../lib/api";
 import { project } from "../lib/records-fixtures";
 import { RestartProvider } from "../lib/restart";
 import { setSideChoice } from "../lib/sides";
-import { forgetLine } from "../lib/today";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
@@ -53,7 +52,7 @@ function show(lines: Line[] | (() => Line[]), extra: Routes = {}) {
   });
   const app = renderApp(
     <RestartProvider hellos={1}>
-      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={onOpenGuide} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={onOpenGuide} onOpenRecord={vi.fn()} />
     </RestartProvider>,
   );
   return { onView, onOpenGuide, client: app.client };
@@ -66,7 +65,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 // A 2 "Keep the page steady": new background results wait below the active item; focus and typing stay across an inbox update.

@@ -12,7 +12,6 @@ import { useShortcuts } from "../lib/keys";
 import { takeFilters } from "../lib/open-items";
 import { showNewLines } from "../lib/queue-hold";
 import { RestartProvider } from "../lib/restart";
-import { forgetLine } from "../lib/today";
 import { fakeApi, Refuse, renderApp, setupStep, setupView, statusFixture, type Routes, optionsOf } from "../test-utils";
 import { Today } from "./Today";
 
@@ -112,9 +111,9 @@ function Keys() {
 
 const emptyWeek: S["ThisWeekView"] = { first: "2026-10-19", last: "2026-10-23", due: [], waiting: [], meetings: [] };
 
-function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; beside?: boolean; unnamed?: boolean } = {}) {
+function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; unnamed?: boolean } = {}) {
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: (!!over.wide && /min-width: 1680px/.test(query)) || (!!(over.wide || over.beside) && query === PANE_QUERY),
+    matches: !!over.wide && query === PANE_QUERY,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   }));
@@ -144,7 +143,7 @@ function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; beside?
   const { client } = renderApp(
     <RestartProvider hellos={1}>
       <Keys />
-      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={onOpenGuide} onHandIn={onHandIn} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+      <Today workspace="Workspace" onView={onView} onAddSource={vi.fn()} onOpenGuide={onOpenGuide} onHandIn={onHandIn} onOpenRecord={vi.fn()} />
     </RestartProvider>,
     {},
     { unnamed: over.unnamed },
@@ -156,11 +155,10 @@ function show(lines: Line[], extra: Routes = {}, over: { wide?: boolean; beside?
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
 });
 
 const row = (kind: string) => document.querySelector<HTMLElement>(`[data-queue-line="${kind}"]`)!;
-/** Where an open review is drawn: the sheet over Today where there is no room beside the queue, else the line's own row. */
+/** Where an open line is drawn: a review in the panel over Today, else the line's own row. */
 const opened = (kind: string) => document.querySelector<HTMLElement>("[data-review-sheet]") ?? row(kind);
 
 test("the queue is one ranked list in the engine's order, each line starting with a verb and offering one primary", async () => {
@@ -203,10 +201,10 @@ test("the heading says how many lines need the person, and the same number is th
   expect(within(screen.getByRole("region", { name: "Needs you" })).getByText("4", { selector: "[aria-hidden]" })).toBeInTheDocument();
 });
 
-test("an empty queue says so in one line", async () => {
+test("an empty queue says so in one line, and the line under the greeting doesn't say it again", async () => {
   show([]);
   expect(await screen.findByText("Nothing needs you right now.")).toBeInTheDocument();
-  expect(screen.getByText(/Nothing needs you$/)).toBeInTheDocument();
+  expect(screen.getAllByText(/Nothing needs you/)).toHaveLength(1);
 });
 
 test("a failed read of what waits to go out is a line of its own, and Today never says nothing needs the person (S-0687)", async () => {
@@ -243,20 +241,26 @@ test("with no AI service and setup left behind, Today's heading never says nothi
   const { onOpenGuide } = show([], { "GET status": () => statusFixture({}, { ai: { state: "not_set_up", detail: null } }) });
   expect(await screen.findByText(/Connect an AI service to get started\./)).toBeInTheDocument();
   expect(screen.queryByText(/Nothing needs you/)).toBeNull();
-  // The heading's line says what is missing too, in its own words.
-  expect(screen.getByText(/Connect an AI service$/)).toBeInTheDocument();
+  expect(screen.getAllByText(/Connect an AI service/)).toHaveLength(1);
   expect(onOpenGuide).not.toHaveBeenCalled();
 });
 
-test("with setup unfinished an empty Today says which step is next, never that nothing needs the person (X91)", async () => {
+test("with setup unfinished and nothing in the list the steps left are the list, at most three, each said once, never that nothing needs the person (X91, S-3164)", async () => {
   const user = userEvent.setup();
-  const steps = ["workspace", "work", "ai", "mail", "promises", "backup", "people"].map((id) => setupStep(id, id === "workspace" ? { done: true } : {}));
-  const { onOpenGuide } = show([], { "GET setup": () => setupView(steps), "GET status": () => statusFixture({}, { ai: { state: "not_set_up", detail: null } }) });
-  expect(await screen.findByText("Setup isn't finished. Next in setup: Say what you'll use it for.")).toBeInTheDocument();
-  expect(screen.getByText(/Next in setup: Say what you'll use it for$/)).toBeInTheDocument();
+  const steps = ["workspace", "work", "ai", "mail", "backup", "people"].map((id) => setupStep(id, id === "workspace" ? { done: true } : {}));
+  const { onOpenGuide } = show([line("no_account", { key: "no_account", group: "setup" }), line("backup", { key: "backup", group: "setup", state: "unset" })], { "GET setup": () => setupView(steps), "GET status": () => statusFixture({}, { ai: { state: "not_set_up", detail: null } }) });
+  await screen.findByText("Say what you'll use it for");
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-setup-step]")];
+  expect(rows.map((r) => r.dataset.setupStep)).toEqual(["work", "ai", "mail"]);
+  expect(document.querySelector("h1")!.parentElement!.textContent).toContain("5 steps to set up");
+  expect(screen.getByText(/2 more steps come after these\./)).toBeInTheDocument();
   expect(screen.queryByText(/Nothing needs you/)).toBeNull();
-  await user.click(within(document.querySelector<HTMLElement>('[data-queue-empty="setup"]')!).getByRole("button", { name: "Continue setup" }));
-  expect(onOpenGuide).toHaveBeenCalledWith("work");
+  // Nothing repeats a step: no line about setup under the list, no other row for the AI account or the backup.
+  expect(document.querySelector("[data-setup-card]")).toBeNull();
+  expect(document.querySelectorAll('[data-queue-line="no_account"], [data-queue-line="backup"]')).toHaveLength(0);
+  const buttons = screen.getAllByRole("button", { name: "Set up" });
+  await user.click(buttons[1]);
+  expect(onOpenGuide).toHaveBeenCalledWith("ai");
 });
 
 test("with a service connected and nothing worked on yet, an empty Today says what to hand in", async () => {
@@ -305,7 +309,6 @@ test("when a source couldn't be read, neither the heading nor the empty Today sa
   show([], { "GET watch": () => [watched("m", { label: "Work mail", read_at: read, last: { outcome: "failed", started_at: read, new: 0, changed: 0, removed: 0 } })] });
   const empty = await screen.findByText((_, el) => el?.hasAttribute("data-queue-empty") === true && /couldn't be read/.test(el.textContent ?? ""));
   expect(empty.textContent).toMatch(/^Nothing found that needs you/);
-  expect(screen.getByText(/Nothing found that needs you$/)).toBeInTheDocument();
   expect(screen.queryByText(/Nothing needs you/)).toBeNull();
   expect(screen.getAllByText(/Work mail couldn't be read since/)).toHaveLength(1);
 });
@@ -315,7 +318,6 @@ test("a source not read lately is named where Today would say nothing needs you,
   show([], { "GET watch": () => [watched("m", { label: "Work mailbox", read_at: old, stale: true, last: { outcome: "ok", started_at: old, new: 0, changed: 0, removed: 0 } })] });
   const empty = await screen.findByText((_, el) => el?.hasAttribute("data-queue-empty") === true && /hasn't been read since/.test(el.textContent ?? ""));
   expect(empty.textContent).toMatch(/^Nothing found that needs you/);
-  expect(screen.getByText(/Nothing found that needs you$/)).toBeInTheDocument();
   expect(screen.queryByText(/Nothing needs you/)).toBeNull();
   expect(screen.getAllByText(/Work mailbox hasn't been read since/)).toHaveLength(1);
   expect(screen.queryByText(/Checked 1 connection/)).toBeNull();
@@ -644,7 +646,7 @@ test("a to-do's words in a line's title never show a raw date: the line's own da
   expect(document.body.textContent).not.toMatch(/2026-11-0\d/);
 });
 
-test("a line that has items opens them under itself below 1680px, and the primary says it is open", async () => {
+test("a line that has items opens them under itself, and its button then closes it", async () => {
   const user = userEvent.setup();
   show([decision]);
   const answer = await screen.findByRole("button", { name: "Answer" });
@@ -658,16 +660,27 @@ test("a line that has items opens them under itself below 1680px, and the primar
   expect(within(row("decision")).queryByRole("textbox")).toBeNull();
 });
 
-test("from 1680px the items open in the inspector beside the queue, and the row stays one line", async () => {
+test("a line opens under its own row however wide the window is, and no pane stands beside the list (S-3164)", async () => {
   const user = userEvent.setup();
-  show([decision], {}, { wide: true });
-  const inspector = await screen.findByRole("complementary", { name: "Details" });
-  // The first line is open from the start, with the items to answer; showing it changes nothing.
-  expect(await within(inspector).findByRole("textbox", { name: "Your answer" })).toBeInTheDocument();
-  expect(within(row("decision")).queryByRole("textbox")).toBeNull();
-  await waitFor(() => expect(row("decision")).not.toBeNull());
+  show([decision, send], {}, { wide: true });
+  await screen.findByText("Matte or soft-touch?", { selector: "li *" });
+  await waitFor(() => expect(row("decision")).toHaveFocus());
+  expect(screen.queryByRole("textbox", { name: "Your answer" })).toBeNull();
+  expect(screen.queryByRole("complementary", { name: "Details" })).toBeNull();
+  await user.keyboard("j");
+  expect(screen.queryByRole("complementary", { name: "Details" })).toBeNull();
   await user.click(within(row("decision")).getByRole("button", { name: "Answer" }));
-  expect(await within(inspector).findByRole("textbox", { name: "Your answer" })).toHaveFocus();
+  expect(await within(row("decision")).findByRole("textbox", { name: "Your answer" })).toBeInTheDocument();
+});
+
+test("j follows the rows as drawn, when the engine's order is not the group order", async () => {
+  const user = userEvent.setup();
+  show([send, decision, review], {}, { wide: true });
+  await waitFor(() => expect(row("send")).toHaveFocus());
+  await user.keyboard("j");
+  expect(row("decision")).toHaveFocus();
+  await user.keyboard("j");
+  expect(row("review")).toHaveFocus();
 });
 
 test("Review & copy opens the message to copy, with the cursor able to edit it", async () => {
@@ -748,7 +761,7 @@ test("the line that has the keyboard focus is the cursor row once a key is press
   expect(row("decision")).toHaveAttribute("aria-current", "true");
 });
 
-test("a line opened in place is an inset card under its row, closed by its own Close", async () => {
+test("a line opened in place is an inset card under its row, closed by the button that opened it", async () => {
   const user = userEvent.setup();
   show([decision, review, send]);
   await screen.findByText("Matte or soft-touch?", { selector: "li *" });
@@ -760,21 +773,20 @@ test("a line opened in place is an inset card under its row, closed by its own C
     expect(el).not.toBeNull();
     return el as HTMLElement;
   });
-  expect(within(inset).getByRole("button", { name: "Close" })).toBeInTheDocument();
+  // One Close, and it is the row's own button: none inside the card.
+  expect(within(inset).queryByRole("button", { name: "Close" })).toBeNull();
+  await user.click(within(row("decision")).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(row("decision").querySelector("[data-inset]")).toBeNull());
+  expect(within(row("decision")).getByRole("button", { name: "Answer" })).toBeInTheDocument();
 });
 
-test("the pane keys take the cursor from the queue into the details, the day's cards and the right column and back, so none is reached only by the mouse", async () => {
+test("the pane keys take the cursor from the queue into the right column and back, so none is reached only by the mouse", async () => {
   const user = userEvent.setup();
   show([decision, review, send], { "GET brief": () => briefing, "GET today/arrived": () => mail() }, { wide: true });
   await screen.findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
   await screen.findByText("Matte or soft-touch?", { selector: "li *" });
   await waitFor(() => expect(row("decision")).toHaveFocus());
-  const inspector = document.querySelector<HTMLElement>("[data-queue-inspector]")!;
   const holds = (selector: string) => document.querySelector(selector)?.contains(document.activeElement) ?? false;
-  await user.keyboard("]");
-  expect(inspector.contains(document.activeElement)).toBe(true);
-  await user.keyboard("]");
-  expect(holds("[data-today-day][data-region]")).toBe(true);
   await user.keyboard("]");
   expect(holds("[data-today-rail][data-region]")).toBe(true);
   await user.keyboard("]");
@@ -894,133 +906,6 @@ test("a line that holds one item is titled by the item itself; a line that group
   expect(screen.getByText("Approve the proof", { selector: "li *" })).toBeInTheDocument();
   expect(screen.queryByText("Finish 1 overdue to-do")).toBeNull();
   expect(screen.getByText(/Was due .*5 days ago/)).toBeInTheDocument();
-});
-
-// ---- the details pane follows the line that has the cursor (designer answer 34) ------------------------------------
-
-const inspector = () => screen.findByRole("complementary", { name: "Details" });
-
-test("from 1680px the pane opens on the first line at once, headed by the line's subject and where it is in the list", async () => {
-  show([decision, review, send], {}, { wide: true });
-  const pane = await inspector();
-  expect(await within(pane).findByRole("heading", { name: "Matte or soft-touch?" })).toBeInTheDocument();
-  expect(within(pane).getByText("1 of 3 · j / k")).toBeInTheDocument();
-  expect(await within(pane).findByRole("textbox", { name: "Your answer" })).toBeInTheDocument();
-  expect(within(pane).queryByText("Choose an item to see its details.")).toBeNull();
-});
-
-test("the pane's number and j follow the rows as drawn, when the engine's order is not the group order", async () => {
-  const user = userEvent.setup();
-  show([send, decision, review], {}, { wide: true });
-  const pane = await inspector();
-  await waitFor(() => expect(row("send")).toHaveFocus());
-  expect(await within(pane).findByRole("heading", { name: "Send 2 items to Robin Sample" })).toBeInTheDocument();
-  expect(within(pane).getByText("1 of 3 · j / k")).toBeInTheDocument();
-  await user.keyboard("j");
-  expect(row("decision")).toHaveFocus();
-  expect(await within(pane).findByRole("heading", { name: "Matte or soft-touch?" })).toBeInTheDocument();
-  expect(within(pane).getByText("2 of 3 · j / k")).toBeInTheDocument();
-  await user.keyboard("j");
-  expect(row("review")).toHaveFocus();
-  expect(await within(pane).findByText("3 of 3 · j / k")).toBeInTheDocument();
-});
-
-test("the pane shows the line that has the cursor, and showing a line marks nothing", async () => {
-  const user = userEvent.setup();
-  const { calls } = show([decision, review, send], {}, { wide: true });
-  const pane = await inspector();
-  await within(pane).findByRole("textbox", { name: "Your answer" });
-  await waitFor(() => expect(row("decision")).toHaveFocus());
-  await user.keyboard("j");
-  expect(row("review")).toHaveFocus();
-  expect(await within(pane).findByRole("heading", { name: "Look over 3 to-dos Helper added" })).toBeInTheDocument();
-  expect(within(pane).getByText("2 of 3 · j / k")).toBeInTheDocument();
-  expect(await within(pane).findByText("Send two spine options")).toBeInTheDocument();
-  await user.keyboard("j");
-  expect(await within(pane).findByRole("heading", { name: "Send 2 items to Robin Sample" })).toBeInTheDocument();
-  // Looking at lines wrote nothing.
-  expect(calls.filter((c) => c.route.startsWith("POST"))).toEqual([]);
-});
-
-test("an answer typed in the pane for one question is not carried to the next question", async () => {
-  const user = userEvent.setup();
-  const second: Line = line("decision", { key: "question:Q-3", text: "Cloth or paper cover?", question: "Q-3", project: "PRJ-1", project_name: "Spring book" });
-  show([decision, second], { "GET followups": () => [pm([decisionQuestion, { ...decisionQuestion, id: "Q-3", title: "Cloth or paper cover?" }]), robin] }, { wide: true });
-  const pane = await inspector();
-  const box = await within(pane).findByRole("textbox", { name: "Your answer" });
-  await user.type(box, "Matte, please");
-  await user.click(screen.getByText("Cloth or paper cover?", { selector: "li *" }));
-  expect(await within(pane).findByRole("heading", { name: "Cloth or paper cover?" })).toBeInTheDocument();
-  expect(await within(pane).findByRole("textbox", { name: "Your answer" })).toHaveValue("");
-});
-
-test("a click on a line shows it in the pane, and clicking it again keeps it there", async () => {
-  const user = userEvent.setup();
-  show([decision, review], {}, { wide: true });
-  const pane = await inspector();
-  await screen.findByText(/Look over 3 to-dos Helper added/, { selector: "li *" });
-  await user.click(within(row("review")).getByText(/Look over 3 to-dos/));
-  expect(await within(pane).findByRole("heading", { name: "Look over 3 to-dos Helper added" })).toBeInTheDocument();
-  await user.click(within(row("review")).getByText(/Look over 3 to-dos/));
-  expect(within(pane).getByRole("heading", { name: "Look over 3 to-dos Helper added" })).toBeInTheDocument();
-});
-
-test("after a line is settled the cursor and the pane move to the next line, not back to the top", async () => {
-  const user = userEvent.setup();
-  let lines = [decision, review, send];
-  show([], {
-    "GET today/queue": () => lines,
-    "POST changesets/dismiss": () => {
-      lines = [decision, send];
-      return { changesets: ["CS-1"], signals: ["SIG-1"] };
-    },
-  }, { wide: true });
-  const pane = await inspector();
-  await within(pane).findByRole("textbox", { name: "Your answer" });
-  await waitFor(() => expect(row("decision")).toHaveFocus());
-  await user.keyboard("j");
-  await user.click(await within(pane).findByRole("button", { name: "Dismiss" }));
-  await waitFor(() => expect(row("send")).toHaveFocus());
-  expect(await within(pane).findByRole("heading", { name: "Send 2 items to Robin Sample" })).toBeInTheDocument();
-  expect(within(pane).getByText("2 of 2 · j / k")).toBeInTheDocument();
-});
-
-test("the pane remembers its line when Today is opened again in the same session", async () => {
-  const user = userEvent.setup();
-  const first = show([decision, review, send], {}, { wide: true });
-  void first;
-  const pane = await inspector();
-  await screen.findByText(/Send 2 items/, { selector: "li *" });
-  await user.click(within(row("send")).getByText(/Send 2 items/));
-  expect(await within(pane).findByRole("heading", { name: "Send 2 items to Robin Sample" })).toBeInTheDocument();
-  cleanup();
-  show([decision, review, send], {}, { wide: true });
-  expect(await within(await inspector()).findByRole("heading", { name: "Send 2 items to Robin Sample" })).toBeInTheDocument();
-  // If its line is gone, the pane takes the line now in its position.
-  cleanup();
-  show([decision, review], {}, { wide: true });
-  expect(await within(await inspector()).findByRole("heading", { name: "Look over 3 to-dos Helper added" })).toBeInTheDocument();
-});
-
-test("with nothing that needs the person the pane says so and what comes next, and is never blank", async () => {
-  show([], {
-    "GET watch": () => [
-      { id: "mail-1", label: "Inbox", connector: "x", connector_label: "", reads: ["mail"], enabled: true, every_minutes: 30, items: 0, read_at: "2026-10-16T11:00:00+00:00", failures: 0, secrets: [] },
-    ],
-  }, { wide: true });
-  const pane = await inspector();
-  expect(await within(pane).findByText("Nothing needs you")).toBeInTheDocument();
-  expect(within(pane).getByText(/Next check /)).toBeInTheDocument();
-});
-
-test("below 1680px nothing changes: there is no pane, and Enter expands the line in place", async () => {
-  const user = userEvent.setup();
-  show([decision, review]);
-  await screen.findByText("Matte or soft-touch?", { selector: "li *" });
-  expect(screen.queryByRole("complementary", { name: "Details" })).toBeNull();
-  await waitFor(() => expect(row("decision")).toHaveFocus());
-  await user.keyboard("{Enter}");
-  expect(await within(row("decision")).findByRole("textbox", { name: "Your answer" })).toBeInTheDocument();
 });
 
 // ---- N new, held for the pointer too, removals held, Shift+N (designer answer 38) ----------------------------------
@@ -1314,7 +1199,7 @@ const busyWeek: S["ThisWeekView"] = {
   meetings: [{ snapshot: "EVT-1", source: "", title: "Print sync", start: "2026-10-22T10:00:00", end: null, all_day: false, cancelled: false, own: true, open_items: 0, days: ["2026-10-22"] }],
 };
 
-test("The Schedule card is today's view, and the week with what is due, who is waiting and later meetings is the inspector's", async () => {
+test("The Schedule card is today's view, and Today has no card for the week", async () => {
   show([decision], { "GET today/week": () => busyWeek, "GET today/agenda": () => [meeting()] });
   const panel = await screen.findByRole("region", { name: "Schedule" });
   expect(panel.closest("[data-col='schedule']")).not.toBeNull();
@@ -1326,16 +1211,6 @@ test("The Schedule card is today's view, and the week with what is due, who is w
   expect(document.querySelector("[data-week='section']")).toBeNull();
 });
 
-test("the week's one-line summary names a to-do counted ahead by its own lead time with the day it must be started by", async () => {
-  const week: S["ThisWeekView"] = {
-    ...busyWeek,
-    due: [{ action: "ACT-2", text: "Prepare the board pack", due: "2026-10-26", project: null, project_name: null, owners: [], mine: true, kind: "lead" }],
-  };
-  show([], { "GET today/week": () => week }, { wide: true });
-  const pane = await screen.findByRole("complementary", { name: "Details" });
-  expect(await within(pane).findByText(`Start 1 to-do by ${day("2026-10-26")} · 1 person waiting on you · 1 meeting`)).toBeInTheDocument();
-});
-
 test("The Schedule card is not counted in the heading or the menu", async () => {
   show([decision], { "GET today/week": () => busyWeek, "GET today/agenda": () => [meeting()] });
   await screen.findByRole("region", { name: "Schedule" });
@@ -1343,13 +1218,13 @@ test("The Schedule card is not counted in the heading or the menu", async () => 
   expect(screen.queryByText(/2 things need you/)).toBeNull();
 });
 
-// ---- the rail: at most three cards, none drawn empty, an empty Today one line (design 7.7, check U10) -------------------------
+// ---- the right column: the schedule first, always, and Came in under it (design 7.7, S-3164) -------------------------
 
 const todayIso = (): string => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
-const RAIL = "Briefing, schedule and mail";
+const RAIL = "Schedule and mail";
 const briefing: S["BriefView"] = {
   form: "morning",
   day: "2026-10-20",
@@ -1363,59 +1238,78 @@ const briefing: S["BriefView"] = {
 const meeting = (): S["AgendaItemView"] => ({ snapshot: "EVT-1", source: "", title: "Print sync", start: todayIso(), all_day: true, cancelled: false, own: true, open_items: 0, days: [todayIso()] });
 const mail = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0, quiet: 0 });
 
-test("the rail is at most three cards, Schedule and Came in first, then the Briefing, and has no Top priorities or Your to-dos", async () => {
+test("the right column is the schedule and then Came in, with the brief under the list and no card for priorities, the week or the person's to-dos", async () => {
   show([decision], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail(), "GET today/week": () => busyWeek });
   const rail = await screen.findByRole("group", { name: RAIL });
-  await within(rail).findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
-  await within(rail).findByRole("region", { name: "Schedule" });
+  const brief = await screen.findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
   await within(rail).findByRole("region", { name: "Came in" });
-  expect(within(rail).getAllByRole("region")).toHaveLength(3);
-  expect(within(rail).getAllByRole("region").map((r) => r.parentElement?.getAttribute("data-col") ?? "briefing")).toEqual(["schedule", "arrived", "briefing"]);
+  expect([...rail.querySelectorAll("[data-col]:not([data-col='plugin-panels'])")].map((r) => r.getAttribute("data-col"))).toEqual(["schedule", "arrived"]);
+  expect(rail).not.toContainElement(brief);
+  expect(document.querySelector("[data-today-center]")).toContainElement(brief);
   for (const gone of ["Top priorities", "Your to-dos", "This week", "Agenda"]) {
     expect(screen.queryByRole("heading", { name: gone })).toBeNull();
   }
-  expect(screen.queryByText("Nothing else needs you today")).toBeNull();
 });
 
 const weekWithDayOff = (): S["WeekAheadView"] => ({ first: todayIso(), last: todayIso(), state: "empty", sentence: null, rows: [], read_again: true, days_off: [{ day: todayIso(), reason: "Founders' Day" }], working_days: 4 });
-const BESIDE = "Briefing, this week and setup";
 const setupSteps = () => setupView(["workspace", "work", "ai"].map((id) => setupStep(id, id === "workspace" ? { done: true } : {})));
 const after = (first: Element, second: Element) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
 
-test("where two columns fit the Schedule and Came in stand under the list, and the right column holds the briefing first, then This week and setup (S-2745)", async () => {
-  show([decision], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail(), "GET week-ahead": weekWithDayOff, "GET setup": setupSteps }, { beside: true });
-  const day = await screen.findByRole("group", { name: "Schedule and mail" });
-  const side = await screen.findByRole("group", { name: BESIDE });
-  await within(day).findByText("Proof is ready");
-  expect(within(day).getAllByRole("region").map((r) => r.parentElement?.getAttribute("data-col"))).toEqual(["schedule", "arrived"]);
-  const brief = await within(side).findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
-  const week = await within(side).findByRole("region", { name: /This week/ });
-  const setup = await waitFor(() => {
-    const found = side.querySelector("[data-setup-card]");
-    expect(found).not.toBeNull();
-    return found!;
-  });
-  expect(after(brief, week)).toBe(true);
-  expect(after(week, setup)).toBe(true);
-  // The list, then the day's cards, then the right column: the order the keyboard and a screen reader meet them in.
-  const line = document.querySelector("[data-queue-line]")!;
-  expect(document.querySelector("[data-today-center]")).toContainElement(day);
-  expect(after(line, day)).toBe(true);
-  expect(after(day, side)).toBe(true);
-  expect(within(side).queryByRole("region", { name: "Schedule" })).toBeNull();
+test("an answer typed under one question is not carried to the next question", async () => {
+  const user = userEvent.setup();
+  const second: Line = line("decision", { key: "question:Q-3", text: "Cloth or paper cover?", question: "Q-3", project: "PRJ-1", project_name: "Spring book" });
+  show([decision, second], { "GET followups": () => [pm([decisionQuestion, { ...decisionQuestion, id: "Q-3", title: "Cloth or paper cover?" }]), robin] });
+  const buttons = await screen.findAllByRole("button", { name: /^Answer/ });
+  await user.click(buttons[0]);
+  await user.type(await screen.findByRole("textbox", { name: "Your answer" }), "Matte, please");
+  await user.click(buttons[1]);
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue(""));
+  expect(screen.getAllByRole("textbox", { name: "Your answer" })).toHaveLength(1);
 });
 
-test("a line opened where two columns fit takes the place of the right column's cards, and the list, the Schedule and Came in stay (S-2745)", async () => {
+test("with room for two columns or for one, the page's order is the list, setup, the brief, the schedule and Came in (S-3164)", async () => {
+  for (const wide of [true, false]) {
+    show([decision], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail(), "GET week-ahead": weekWithDayOff, "GET setup": setupSteps }, { wide });
+    const rail = await screen.findByRole("group", { name: RAIL });
+    const brief = await screen.findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
+    const schedule = await within(rail).findByRole("region", { name: "Schedule" });
+    const cameIn = await within(rail).findByRole("region", { name: "Came in" });
+    const setup = await waitFor(() => {
+      const found = document.querySelector("[data-today-center] [data-setup-card]");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    const parts = [document.querySelector("[data-queue-line]")!, setup, brief, schedule, cameIn];
+    for (let n = 1; n < parts.length; n += 1) expect(after(parts[n - 1], parts[n])).toBe(true);
+    cleanup();
+  }
+});
+
+test("while the brief is still to read a list of more than six lines shows five and says how many more, those due today named, and one press shows them all (S-3164)", async () => {
   const user = userEvent.setup();
-  show([review], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail() }, { beside: true });
-  const side = await screen.findByRole("group", { name: BESIDE });
-  await within(side).findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
+  const many = Array.from({ length: 9 }, (_, n) => line("decision", { key: `question:Q-${n}`, text: `Question number ${n}?`, question: `Q-${n}`, ...(n === 7 ? { due: todayIso() } : {}) }));
+  show(many, { "GET brief": () => briefing });
+  await screen.findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
+  const more = await screen.findByRole("button", { name: "Show 4 more, 1 due today" });
+  expect(document.querySelectorAll("[data-queue-line]")).toHaveLength(5);
+  await user.click(more);
+  expect(document.querySelectorAll("[data-queue-line]")).toHaveLength(9);
+  cleanup();
+  // With no brief to read, every line shows.
+  show(many);
+  await waitFor(() => expect(document.querySelectorAll("[data-queue-line]")).toHaveLength(9));
+});
+
+test("a review opens in a panel of its own, and the brief, the schedule and Came in stay where they are (S-3164)", async () => {
+  const user = userEvent.setup();
+  show([review], { "GET brief": () => briefing, "GET today/agenda": () => [meeting()], "GET today/arrived": () => mail() }, { wide: true });
+  const brief = await screen.findByRole("region", { name: /^(Morning|Afternoon) brief$/ });
+  const rail = screen.getByRole("group", { name: RAIL });
   await user.click(await screen.findByRole("button", { name: "Look over" }));
-  await waitFor(() => expect(side.querySelector("[data-queue-inspector]")).not.toBeNull());
-  expect(within(side).queryByRole("region", { name: /^(Morning|Afternoon) brief$/ })).toBeNull();
-  const day = screen.getByRole("group", { name: "Schedule and mail" });
-  expect(within(day).getByRole("region", { name: "Schedule" })).toBeInTheDocument();
-  expect(within(day).getByRole("region", { name: "Came in" })).toBeInTheDocument();
+  await waitFor(() => expect(document.querySelector("[data-review-sheet] [data-queue-inspector]")).not.toBeNull());
+  expect(brief).toBeInTheDocument();
+  expect(rail.querySelector('[data-col="schedule"]')).not.toBeNull();
+  expect(rail.querySelector('[data-col="arrived"]')).not.toBeNull();
 });
 
 test("a message in the rail from an address nobody known has shows the address beside the name", async () => {
@@ -1423,32 +1317,32 @@ test("a message in the rail from an address nobody known has shows the address b
   const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, sender_known: false, received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0, quiet: 0 });
   show([decision], { "GET today/arrived": () => sent() });
   const rail = await screen.findByRole("group", { name: RAIL });
+  await userEvent.click(await within(rail).findByRole("button", { name: /^Came in ./ }));
   const line = (await within(rail).findByText("Proof is ready")).closest("li")!;
   expect(line).toHaveTextContent(`Robin Sample (${address})`);
 });
 
-test("a message in the rail shows the sender's name only, with the address in the tooltip, and a meeting's title has the row under its time", async () => {
+test("a message in the rail shows the sender's name only, with the address in the tooltip, and a meeting is one line with its whole title as the tooltip", async () => {
   const address = "robin.sample@example.com";
   const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, sender_known: true, received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0, quiet: 0 });
   show([decision], { "GET today/arrived": () => sent(), "GET today/agenda": () => [meeting()], "GET today/week": () => busyWeek });
   const rail = await screen.findByRole("group", { name: RAIL });
+  await userEvent.click(await within(rail).findByRole("button", { name: /^Came in ./ }));
   await within(rail).findByText("Proof is ready");
-  const who = rail.querySelector<HTMLElement>('[data-col="arrived"] .tb-meta, .tb-meta[title]')!;
+  const who = within(rail).getByText(/^Robin Sample/).closest<HTMLElement>("[title]")!;
   expect(who).toHaveTextContent(/^Robin Sample/);
   expect(who).toHaveAttribute("title", address);
   expect(rail).not.toHaveTextContent(address);
   const title = await within(rail).findByText("Print sync");
-  expect(title.closest("li")).toHaveClass("stacked");
-  const row = title.closest("li")!;
-  expect(Array.from(row.children).map((c) => c.className.split(" ")[0]).slice(0, 2)).toEqual(["tb-when", "tb-what"]);
+  expect(title.closest("[title]")).toHaveAttribute("title", "Print sync");
 });
 
 test("a card with nothing in it is not drawn, except Schedule, which says so: a rail with only mail has two cards", async () => {
   show([decision], { "GET today/arrived": () => mail() });
   const rail = await screen.findByRole("group", { name: RAIL });
   await within(rail).findByRole("region", { name: "Came in" });
-  expect(within(rail).getAllByRole("region").map((r) => r.getAttribute("aria-label") ?? r.querySelector("h2,h3")?.textContent)).toEqual(["Schedule", "Came in"]);
-  expect(await within(within(rail).getByRole("region", { name: "Schedule" })).findByText(/^Nothing on your calendar/)).toBeInTheDocument();
+  expect(within(rail).getAllByRole("region").map((r) => r.parentElement?.getAttribute("data-col"))).toEqual(["schedule", "arrived"]);
+  expect(await within(within(rail).getByRole("region", { name: "Schedule" })).findByText("Your day shows here once your calendar is connected.")).toBeInTheDocument();
 });
 
 test("a quiet day's brief is not drawn as a card of its own", async () => {
@@ -1456,23 +1350,6 @@ test("a quiet day's brief is not drawn as a card of its own", async () => {
   const rail = await screen.findByRole("group", { name: RAIL });
   await within(rail).findByRole("region", { name: "Came in" });
   expect(within(rail).queryByRole("region", { name: /^(Morning|Afternoon) brief$/ })).toBeNull();
-});
-
-test("with nothing in any card and an empty queue, Today says one line: nothing else needs you", async () => {
-  show([]);
-  expect(await screen.findByText("Nothing else needs you today")).toBeInTheDocument();
-  expect(screen.getAllByText("Nothing else needs you today")).toHaveLength(1);
-  // The Schedule card is the one card always drawn, so the side column is never blank: it says there is nothing today.
-  const regions = within(screen.getByRole("group", { name: RAIL })).getAllByRole("region");
-  expect(regions).toHaveLength(1);
-  expect(within(regions[0]).getByText(/^Nothing on your calendar/)).toBeInTheDocument();
-});
-
-test("the empty line is left out while the queue has a line", async () => {
-  show([decision]);
-  await screen.findByText("Matte or soft-touch?", { selector: "li *" });
-  await waitFor(() => expect(screen.getByRole("group", { name: RAIL })).toBeInTheDocument());
-  expect(screen.queryByText("Nothing else needs you today")).toBeNull();
 });
 
 test("an add-on's Today panel stays below the cards, folded to one line, and is not one of the three", async () => {
@@ -1487,13 +1364,6 @@ test("an add-on's Today panel stays below the cards, folded to one line, and is 
   expect(rail.querySelectorAll("[data-col]:not([data-col='plugin-panels'])")).toHaveLength(2);
   await user.click(fold);
   expect(fold).toHaveAttribute("aria-expanded", "true");
-});
-
-test("the inspector shows the week when nothing needs the person", async () => {
-  show([], { "GET today/week": () => busyWeek }, { wide: true });
-  const pane = await screen.findByRole("complementary", { name: "Details" });
-  expect(await within(pane).findByText("Send the proofs")).toBeInTheDocument();
-  expect(within(pane).getByRole("heading", { name: /This week/ })).toBeInTheDocument();
 });
 
 test("with the default name the lines say \"your assistant\" instead of reading it as a name", async () => {
@@ -1570,8 +1440,9 @@ test("the Schedule card and Came in write a time on the person's own clock, not 
     expect(time(start)).not.toBe(inUtc(start));
     expect(schedule.textContent).not.toContain(inUtc(start));
     const came = await within(rail).findByRole("region", { name: "Came in" });
+    await userEvent.click(await within(came).findByRole("button", { name: /^Came in ./ }));
     await within(came).findByText("Proof is ready");
-    expect(came.querySelector("time.tb-when")?.textContent).toBe(time(arrived));
+    expect(came.querySelector("time")?.textContent).toBe(time(arrived));
     expect(time(arrived)).not.toBe(inUtc(arrived));
   } finally {
     setClockZone(undefined);

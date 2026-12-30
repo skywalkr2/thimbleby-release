@@ -4,7 +4,6 @@ import { vi } from "vitest";
 import type { S } from "../lib/api";
 import { namesAFolder, repeatsTitle } from "../lib/grey-line";
 import { RestartProvider } from "../lib/restart";
-import { forgetLine } from "../lib/today";
 import { fakeApi, renderApp, statusFixture } from "../test-utils";
 import { Today } from "./Today";
 
@@ -91,7 +90,6 @@ function titleAndGrey(row: HTMLElement): { title: string; grey: string } {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  forgetLine();
   cleanup();
 });
 
@@ -119,7 +117,7 @@ it("no grey line under a row repeats a run of three words from its title or name
     });
     renderApp(
       <RestartProvider hellos={1}>
-        <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} shortcuts={{ next: "j", previous: "k" }} />
+        <Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onOpenRecord={vi.fn()} />
       </RestartProvider>,
     );
     await waitFor(() => expect(document.querySelectorAll("[data-queue-line]").length).toBe(lines.length));
@@ -130,7 +128,6 @@ it("no grey line under a row repeats a run of three words from its title or name
       if (namesAFolder(grey)) found.push(`${row.dataset.queueLine}: "${grey}" names a folder`);
     }
     cleanup();
-    forgetLine();
   }
   expect(found).toEqual([]);
 }, 120_000);

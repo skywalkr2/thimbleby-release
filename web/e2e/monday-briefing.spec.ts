@@ -5,7 +5,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
 import { openScreen, PAGE_LOAD } from "./open-screen";
-import { checkAccessibility, collectProblems } from "./journey-helpers";
+import { checkAccessibility, collectProblems, openFullBriefing } from "./journey-helpers";
 
 interface Seeded {
   enabled: boolean;
@@ -24,11 +24,11 @@ test("a Monday: the goals saved on the briefing stay, the message goes once on t
   expect(delivered).toEqual([]);
   await page.setViewportSize({ width: 1366, height: 900 });
 
-  // The card is this week's, and Read the briefing opens the same one, at an address that says which.
+  // The card is this week's, and its menu opens the same one in full, at an address that says which.
   await openScreen(page, "today");
   const card = page.locator("[data-brief]");
   await expect(card).toHaveAttribute("data-brief", "monday", PAGE_LOAD);
-  await card.getByRole("button", { name: "Read the briefing" }).click();
+  await openFullBriefing(page);
   await expect(page.getByRole("heading", { level: 1, name: "This week's briefing" })).toBeVisible(PAGE_LOAD);
   expect(new URL(page.url()).hash).toBe("#briefing/monday");
 

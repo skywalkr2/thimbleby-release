@@ -10,6 +10,7 @@
 import { matches as asked } from "./media";
 import { PANE_QUERY } from "./widths";
 import { useEffect, useRef } from "react";
+import { rowAwaited } from "./reveal";
 import { stored as storedSide, setSideChoice } from "./sides";
 
 /** The control the person pressed, in terms that find it again when the page has been drawn anew. */
@@ -140,8 +141,10 @@ export function moved(from: string, to: string): void {
   if (fresh && !fresh.fresh) kept.set(from, { view: fresh.view, side: fresh.side, row: fresh.row, scroll: fresh.scroll, opener: fresh.opener, to });
   const place = kept.get(to);
   const arrivedFresh = !!note && Date.now() - note.at < FRESH_MS && note.fresh;
-  restoring = place && place.to === from && !arrivedFresh ? place : null;
-  if (restoring) kept.delete(to);
+  const returning = !!place && place.to === from && !arrivedFresh;
+  // Sent to one row of the screen, the person is not coming back to where they were: the row has the cursor.
+  restoring = returning && !rowAwaited() ? place : null;
+  if (returning) kept.delete(to);
   // An activation explains one change of view only.
   note = null;
   // Whatever place was kept for a view not arrived at again soon would restore much later: a place only stands for one return.

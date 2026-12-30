@@ -41,7 +41,7 @@ for (const bar of [0, 16]) {
         const box = (s: string) => document.querySelector(s)?.getBoundingClientRect();
         const area = document.querySelector<HTMLElement>("[data-columns]")!;
         const middle = box("[data-today-center]")!;
-        const rail = box("[data-today-rail]") ?? box("[data-columns] > :last-child")!;
+        const rail = box("[data-today-rail]")!;
         return { area: area.clientWidth, said: Number(area.dataset.columns), beside: rail.left >= middle.right && rail.top < middle.bottom, middle: middle.width, rail: rail.width };
       });
       const where = `${width}px (page ${now.client}px, Today ${today.area}px)`;
@@ -49,7 +49,8 @@ for (const bar of [0, 16]) {
       const phone = !now.side;
       const two = !phone && today.area >= BOTH;
       if (today.beside !== two) found.push(`${where}: the columns are ${today.beside ? "" : "not "}side by side`);
-      if (two && (today.said === 2) && (today.middle < LIST || today.rail < COLUMN)) found.push(`${where}: columns of ${today.middle} and ${today.rail}px`);
+      if (today.said !== (two ? 2 : 1)) found.push(`${where}: ${today.said} columns said`);
+      if (two && (today.middle < LIST || today.rail < COLUMN)) found.push(`${where}: columns of ${today.middle} and ${today.rail}px`);
       // One column is only for a page with no room for two beside the menu's icons: the menu never keeps its words at the cost of a column.
       if (!phone && !two && now.menu === "full") found.push(`${where}: one column beside an open menu`);
       if (!phone && now.menu === "rail" && now.client >= 232 + 48 + BOTH) found.push(`${where}: icons where the menu has room for its words`);

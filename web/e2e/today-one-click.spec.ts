@@ -8,7 +8,7 @@ import { test } from "./test";
 import { ASIDE, nothingInHand } from "./journey-helpers";
 import { openScreen, screenReady } from "./open-screen";
 
-// The This week card (S-0762) reads the Monday form of the brief on every day: a second brief read an Undo can change.
+// The week's goals on Today (S-0762) read the Monday form of the brief on every day: a second brief read an Undo can change.
 const MOST_READS = 11;
 /** Longer than the pause between two rounds of the stream's reads (`BACKGROUND_READ_WINDOW_MS`), so a late round is counted. */
 const LATE_READS_MS = 7000;
