@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -33,7 +34,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from engine import audience, entry_rules, message_copies, provenance, version_choices, versions
+from engine import audience, clock, entry_rules, message_copies, provenance, version_choices, versions
 from engine.app_log import log_place
 from engine.connectors import (
     CAPTURE,
@@ -843,7 +844,7 @@ def _refresh(ws: Any, store: Any, cfg: Any, source_id: str, now: datetime | None
     elif result.late_window:
         result.taken_in = source_intake.take_late(ws, store, cfg, source, now, router)
     _close_question(store, source.id)
-    _tell_unreadable(store, cfg, source, poll.unreadable)
+    _tell_unreadable(store, cfg, source, poll.unreadable, now)
     if baseline:
         # A mail account's first read is followed by a sample of its newest headers (no assistant work, nothing handed
         # in); the rest of the year is read later in the account's lane.
@@ -1069,7 +1070,7 @@ def _read_absence(store: Any, cfg: Any, source: Any, poll: Any, settings: Any, n
         skipped=skipped_counts(poll.unreadable),
     )
     _close_question(store, source.id)
-    _tell_unreadable(store, cfg, source, poll.unreadable)
+    _tell_unreadable(store, cfg, source, poll.unreadable, now)
     return Result(source.id, "ok")
 
 
@@ -2846,17 +2847,31 @@ _FILES_NAMED = 50
 _UNREAD_RECORDED = 500
 
 
+#: What a connector adds to its reason for its own use: the kind of the fault and the service's status.
+_FAULT_KIND = re.compile(r"\s*\((?:outage|no_access|not_found|offline|throttled|auth)(?:, status \d+)?\)")
+
+
+def _machine_made(key: str) -> bool:
+    """Whether a service's name for a thing is a code no person knows it by: one long run holding digits."""
+    return len(key) >= 12 and not re.search(r"\s", key) and sum(c.isdigit() for c in key) >= 4
+
+
 def _items_text(items: Sequence[dict[str, Any]], where: str) -> str:
-    """What the question about a service's unread items says: each with why."""
-    listed = "; ".join(
-        _said(
-            "sources.unreadable.named" if i.get("named") else "sources.unreadable.item",
-            key=_outside_words(i["key"], _KEY_CHARS),
-            named=i.get("named"),
-            reason=i["reason"],
+    """What the question about a service's unread items says: each with why, by what a person knows it by. One the
+    service names only by a code is told by when it came up, which is what the person can look for."""
+
+    def told(item: dict[str, Any]) -> str:
+        which = "named" if item.get("named") else "seen" if item.get("seen") else "item"
+        reason = _FAULT_KIND.sub("", item["reason"]).strip().rstrip(".")
+        return _said(
+            f"sources.unreadable.{which}",
+            key=_outside_words(item["key"], _KEY_CHARS),
+            named=item.get("named"),
+            seen=item.get("seen"),
+            reason=reason[:1].lower() + reason[1:],
         )
-        for i in items
-    )
+
+    listed = "; ".join(told(i) for i in items)
     return _said("sources.unreadable.text", items=listed, where=where)
 
 
@@ -2875,7 +2890,7 @@ def _files_text(items: Sequence[dict[str, Any]], where: str) -> str:
     return _said("sources.unreadable.files.text", groups="\n".join(groups), where=where)
 
 
-def _tell_unreadable(store: Any, cfg: Any, source: Any, unreadable: Sequence[Any]) -> None:
+def _tell_unreadable(store: Any, cfg: Any, source: Any, unreadable: Sequence[Any], now: datetime) -> None:
     """What a read found but couldn't read is never a silent skip: one open decision for the person per source names
     each item and why, kept until the person drops it (a later read adds what it finds to the same one). An item a
     question the person already closed named is not asked about again, so a file a folder still holds unread is told
@@ -2910,6 +2925,7 @@ def _tell_unreadable(store: Any, cfg: Any, source: Any, unreadable: Sequence[Any
             "key": u.key,
             "reason": u.reason,
             **({"named": named} if named else {}),
+            **({"seen": clock.moment_words(now, cfg)} if not named and _machine_made(u.key) else {}),
             **({"size": size} if size is not None else {}),
         }
         told = any(size is None or i.get("size") in (None, size) for i in told_of.get(u.key, ()))

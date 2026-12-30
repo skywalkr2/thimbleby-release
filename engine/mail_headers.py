@@ -89,7 +89,7 @@ def _fetch(
     kept = keep(store, source, items, now, room)
     if unreadable:
         source_intake.add_older_skipped(store, source.id, skipped_counts(unreadable))
-        watch._tell_unreadable(store, cfg, source, unreadable)
+        watch._tell_unreadable(store, cfg, source, unreadable, now)
     days = [d for d in map(source_intake._item_day, items) if d is not None]
     stop = answer.stopped if isinstance(answer, Poll) else None
     return kept, len(items) + len(unreadable), (min(days) if days else None), stop

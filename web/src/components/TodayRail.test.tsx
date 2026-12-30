@@ -360,7 +360,6 @@ test("Came in is one line that says how many messages came in today, and opens t
   await cameIn();
   const rows = within(col).getAllByRole("listitem");
   expect(rows[0]).toHaveTextContent("Robin Sample");
-  expect(rows[0]).toHaveTextContent("(mail.example.com)");
   const link = within(rows[0]).getByRole("link", { name: "Proof is ready" });
   expect(link).toHaveAttribute("target", "_blank");
   expect(link.closest("[title]")).toHaveAttribute("title", "Proof is ready (mail.example.com)");
@@ -508,7 +507,7 @@ test("the count is of everything that came in, and what the list leaves out is s
   const col = await cameIn();
   expect(await within(col).findByText("64 messages today")).toBeInTheDocument();
   const listed = () => col.querySelectorAll("[data-message]").length;
-  await user.click(within(col).getByRole("button", { name: `Show ${80 - listed()} more` }));
+  await user.click(within(col).getByRole("button", { name: "See all 80" }));
   expect(listed()).toBe(50);
   expect(within(col).getByText("30 older messages aren’t listed here: Shop mail (28) and Home mail (2)")).toBeInTheDocument();
 });
@@ -1047,15 +1046,27 @@ test("Came in draws no Check now button of its own: the one control is in the st
   expect(within(col).queryByRole("button", { name: /Check/ })).toBeNull();
 });
 
-test("one quiet line counts what was handled for the person today and opens Handled for you; with none it is left out", async () => {
-  open({ "GET handled/counts": () => ({ set_aside: 9, read: 3, today: 12 }) });
+test("opened, Came in is three messages and one line for the rest: the automatic mail and the last check come with all of them (S-3187)", async () => {
+  const user = userEvent.setup({ advanceTimers: () => {} });
+  const five = Array.from({ length: 5 }, (_, i) => message({ snapshot: `SNAP-${i}`, title: `Letter ${i}`, sender: "Northfield Storage", sender_known: false, sender_address: "billing@mail.example.com" }));
+  open({
+    "GET today/arrived": () => ({ ...inbox, items: five, total: 5, quiet: 1 }),
+    "GET today/acquisition": () => acquisitionView({ last_check: { at: "2026-10-11T08:00:00", read: 1, new: 0, changed: 0, removed: 0, older_found: 0, failed: 0, offline: 0, throttled: 0, busy: 0, problems: [] } as unknown as S["LastCheckView"] }),
+    "GET handled/counts": () => ({ set_aside: 9, read: 3, today: 12 }),
+  });
   const col = await cameIn();
-  const link = await within(col).findByRole("link", { name: "12 taken care of today" });
-  expect(link.getAttribute("href")).toMatch(/#work\/handled$/);
-  cleanup();
-  open({ "GET handled/counts": () => ({ set_aside: 9, read: 3, today: 0 }) });
-  await within(await cameIn()).findByText("1 message today");
-  expect(screen.queryByRole("link", { name: /taken care of/ })).toBeNull();
+  const all = await within(col).findByRole("button", { name: "See all 5" });
+  expect(col.querySelectorAll("[data-message]").length).toBe(3);
+  expect(within(col).getAllByText(/· Northfield Storage \(mail\.example\.com\)$/).length).toBe(3);
+  expect(within(col).queryByText(/billing@/)).toBeNull();
+  expect(col.querySelector("[data-came-in-quiet]")).toBeNull();
+  expect(col.querySelector("[data-last-check]")).toBeNull();
+  expect(within(col).queryByText(/taken care of/)).toBeNull();
+  await user.click(all);
+  expect(col.querySelectorAll("[data-message]").length).toBe(5);
+  expect(within(col).getByRole("button", { name: "1 automatic message with nothing for you" })).toBeInTheDocument();
+  expect(col.querySelector("[data-last-check]")).not.toBeNull();
+  expect(within(col).getByRole("button", { name: "Show fewer" })).toBeInTheDocument();
 });
 
 test("handled mail alone does not draw Came in: the way to it is the greeting's own line", async () => {
@@ -1169,7 +1180,7 @@ test("Came in holds three messages and a quiet button for the rest, which opens 
   const card = await cameIn();
   expect(await within(card).findByText("Mail 1")).toBeInTheDocument();
   expect(card.querySelectorAll("[data-message]")).toHaveLength(3);
-  const more = within(card).getByRole("button", { name: "Show 2 more" });
+  const more = within(card).getByRole("button", { name: "See all 5" });
   await user.click(more);
   expect(card.querySelectorAll("[data-message]")).toHaveLength(5);
   await user.click(within(card).getByRole("button", { name: "Show fewer" }));
@@ -1204,7 +1215,7 @@ test("a smaller ui.today.rail_rows holds fewer rows in each card and says how ma
   const came = await cameIn();
   expect(await within(came).findByText("Mail 1")).toBeInTheDocument();
   expect(came.querySelectorAll("[data-message]")).toHaveLength(1);
-  await user.click(within(came).getByRole("button", { name: "Show 4 more" }));
+  await user.click(within(came).getByRole("button", { name: "See all 5" }));
   expect(came.querySelectorAll("[data-message]")).toHaveLength(5);
 });
 

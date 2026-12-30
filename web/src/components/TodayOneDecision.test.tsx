@@ -248,6 +248,15 @@ test("an answer to the person's question is a line that starts with Read, opens 
   expect(openAnswer).toHaveBeenCalledWith("REQ-5");
 });
 
+test("a question that ended with no answer is a line that says to ask again and opens it (S-3185)", async () => {
+  const user = userEvent.setup();
+  show([line("answer", { key: "answer:REQ-5", request: "REQ-5", state: "none", text: "what is the knowledge panel?" })]);
+  const row = await rowOf("Ask again: what is the knowledge panel?");
+  expect(within(row).getByText("No answer")).toBeInTheDocument();
+  await user.click(within(row).getByRole("button", { name: "Open" }));
+  expect(openAnswer).toHaveBeenCalledWith("REQ-5");
+});
+
 test("Esc closes a line opened under itself and puts the cursor back on its row", async () => {
   const user = userEvent.setup();
   show([heldLine(), reviewLine()]);

@@ -82,6 +82,7 @@ HOLD_LIMIT_SECONDS = 60
 #: A question with these words is answered by the stand-in with a question back, for the browser tests of Continue
 #: in a conversation.
 ASK_BACK_MARKER = "ask me back"
+NO_ANSWER_MARKER = "leave me without an answer"
 #: A question that says so is answered with every line of what was sent that holds the word, so a browser test sees what
 #: the assistant had to go on; /__e2e/sent-to-ai says all that was sent for it.
 SAY_ALL_MARKER = "what varnish do we have"
@@ -1015,6 +1016,8 @@ def main() -> None:
                 "offer_draft": {"to": offered["person"], "about": OFFER_ABOUT, "quote": offered["quote"]},
             }
             return json.dumps({"summary": "Filed it.", "ops": [op]})
+        if task.kind == "ask" and NO_ANSWER_MARKER in question_of(task.request):
+            return json.dumps({"summary": "Looked it up.", "ops": []})
         if task.kind == "ask" and ASK_BACK_MARKER in task.request:
             # A question that says to ask back is answered with a question for the person; a reply in the same
             # conversation (its packet holds that question) is answered plainly. Both are the stand-in's guide answer.

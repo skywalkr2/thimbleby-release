@@ -624,6 +624,30 @@ function FollowListRow(props: {
   );
 }
 
+/** What a read couldn't fetch asks nothing: the person looks for it themselves, and says so with one press. */
+function UnreadDone(props: { question: string }) {
+  const { t } = useWords();
+  const act = useAct();
+  return (
+    <Actions align="end">
+      <Button
+        variant="primary"
+        data-key="primary"
+        onClick={() =>
+          void act(
+            () => api.dropQuestion(props.question, t("followups.unread.done_reason")),
+            (done) => ({ message: t("followups.unread.done_toast"), undo: () => api.undo(done.changeset) }),
+            undefined,
+            { once: `unread:${props.question}`, settle: true },
+          )
+        }
+      >
+        {t("followups.unread.done")}
+      </Button>
+    </Actions>
+  );
+}
+
 /** A question the person is asked. After a move, `check` gives it its own two answers in place of the answer form; `move` is
  * what it came after. `inLine`: the row sits under the line that already says the question, so it is not said again. */
 export function DecisionRow(props: { question: S["FollowupQuestion"]; reveal: number; check?: S["AfterMoveCheck"] | null; move?: S["AfterMove"] | null; inLine?: boolean }) {
@@ -672,6 +696,8 @@ export function DecisionRow(props: { question: S["FollowupQuestion"]; reveal: nu
       <div className="full">
         {menu.open || change.open ? null : who ? (
           <AskChooser ask={{ id: q.id, about: q.about ?? "other", options: q.options, name: null }} />
+        ) : q.about === "watch_unreadable" ? (
+          <UnreadDone question={q.id} />
         ) : q.about === "version" ? (
           <CurrentCopy question={q.id} copies={q.options} />
         ) : q.about === "document_author" ? (

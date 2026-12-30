@@ -31,8 +31,8 @@ MESSAGES = yaml.safe_load((Path(__file__).parent / "fixtures" / "ai" / "catalog-
 ]["adapter"]
 TASK = AiTask("notes", "Do it.", "Reference.", "Input.", {}, output="text")
 #: The account's wait in these tests, in seconds; the server's gaps are well under it and its whole answer well over.
-WAIT = 0.8
-GAP = 0.1
+WAIT = 1.6
+GAP = 0.2
 PARTS = 12  # PARTS * GAP is half again WAIT, and a gap an eighth of it
 
 

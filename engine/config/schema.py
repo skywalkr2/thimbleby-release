@@ -2266,6 +2266,7 @@ def _default_lints() -> dict[str, Severity]:
         "another-order": "return",
         "goes-with-it": "return",
         "number-as-written": "return",
+        "question-unanswered": "return",
         "already-known": "return",
         "near-duplicate-question": "warn",
         "question-reworded-before": "return",

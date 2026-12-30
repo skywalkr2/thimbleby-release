@@ -84,6 +84,11 @@ GROUPS: tuple[str, ...] = (*TODAY_GROUPS, "setup")
 NO_EFFECT_WORDS = 200
 
 
+def _cut(words: str) -> str:
+    """The person's own words on a line of Today, cut when they are long."""
+    return words if len(words) <= NO_EFFECT_WORDS else words[: NO_EFFECT_WORDS - 1].rstrip() + "…"
+
+
 #: The key of the one line that offers the people to add; a held add of a person a message names is answered there.
 PEOPLE_LINE = "people_offers"
 
@@ -230,10 +235,7 @@ class Line:
     being read: its copy's id in `sent_copy`, who it was for in `person`, what it covered in `questions` and
     `actions`),
     since_yesterday (what the assistant or a rule did that the person hasn't looked over, one line for all of it:
-    `count` entries, counted by act in `outcome`; Look over opens the list), away (one row for the lines that waited for
-    the person's working hours and arrived together with them: `count` is how many, `since` the moment the hours
-    began and `at` when the first of them came in, so Look over shows what came in between; it is at the top of the
-    first group any of them is in, and goes with the day), send or nudge.
+    `count` entries, counted by act in `outcome`; Look over opens the list), send or nudge.
     escalate (the one thing a person still hasn't answered after `ui.followups.escalate_after_chases` follow-ups, as a
     suggestion to ask someone else: its id in `questions` or `actions`, its words in `text`, who hasn't answered in
     `person`, the follow-ups it has had in `count` and the days since the last word in `waiting_days`), stale (the
@@ -297,6 +299,7 @@ class Line:
     kind: str
     count: int = 1
     text: str | None = None
+    said: str | None = None
     title: Title | None = None
     person: str | None = None
     project: str | None = None
@@ -1280,6 +1283,8 @@ def _lines_of_everything(
             continue  # the day's questions about words are one Review line, below
         else:
             line.kind = "decision" if d.get("kind") == "decision" else "question"
+            if about == "watch_unreadable":
+                line.state = "unread"  # nothing to answer: it tells of what a read couldn't fetch
         lines.append(line)
     lines = move_groups.group(reader, people, zone(cfg), lines, Line)
     # A name asked about in several messages is one line only where one answer settles them all (`name_asks`): the line
@@ -1376,12 +1381,24 @@ def _lines_of_everything(
 
             asked = reader.get("question", (d.get("about") or {}).get("id") or "")
             words = " ".join(source_text(ws, store, d.get("source")).split())
+            still_asked = next(
+                (
+                    x
+                    for x in lines
+                    if asked is not None and x.question == asked.id and x.kind in ("decision", "question")
+                ),
+                None,
+            )
+            if still_asked is not None:
+                # The question is open again and on the list: its own line says what the person said.
+                still_asked.said = _cut(words)
+                continue
             lines.append(
                 Line(
                     key=f"no_effect:{req.id}",
                     group="decide",
                     kind="no_effect",
-                    text=words if len(words) <= NO_EFFECT_WORDS else words[: NO_EFFECT_WORDS - 1].rstrip() + "…",
+                    text=_cut(words),
                     subject=asked.data["title"] if asked is not None else None,
                     question=asked.id if asked is not None else None,
                     request=req.id,
@@ -2663,13 +2680,17 @@ def _lines_of_everything(
             continue
         if d.get("origin") != "pm" or conversation.about(req) is not None or req.id in hidden:
             continue
-        if not reader.find("answer", {"request": req.id}):
+        # One that ended with nothing to read says so, since the person would wait for it; one that changed something
+        # has its own line above.
+        missing = conversation.unanswered(reader, req)
+        if missing == "changed" or (missing is None and not reader.find("answer", {"request": req.id})):
             continue
         lines.append(
             Line(
                 key=f"answer:{req.id}",
                 group="review",
                 kind="answer",
+                state="none" if missing else None,
                 count=1,
                 text=" ".join(str(d.get("note") or "").split()),
                 request=req.id,
@@ -3027,7 +3048,7 @@ def _lines_of_everything(
         # What the assistant or a rule added on its own waits for the person's hours; what waited arrives under one row.
         caused = release_hours.causes(lines, reader, requests, by_changeset, sources, requests.pm_sources, at_once)
         asked_for = release_hours.asked_to_show(store)
-        lines = release_hours.keep_hours(lines, caused, cfg, now, Line, held_out, reader, held_sides, asked_for)
+        lines = release_hours.keep_hours(lines, caused, cfg, now, held_out, reader, held_sides, asked_for)
     if held_only:
         return []  # only what was held was asked for: it is in `held_out`, and what is shown is not wanted
     lines = once_each(lines)
@@ -3463,7 +3484,6 @@ KINDS: dict[str, KindRow] = {
     "reply": KindRow(-2, (), among="review"),  # someone waits for it, so it stands above everything only suggested
     "sent_check": KindRow(2, ()),
     "since_yesterday": KindRow(3, ()),
-    "away": KindRow(-1.5, ()),
     "account_check": KindRow(1, ()),
     "switch_failed": KindRow(1, ()),
     "account_move": KindRow(2, ()),

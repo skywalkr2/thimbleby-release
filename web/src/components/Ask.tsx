@@ -34,6 +34,7 @@ import { Row } from "../ui/Row";
 import { Pill, type PillTone } from "../ui/Pill";
 import { RowBody } from "../ui/RowBody";
 import { Cites } from "../ui/Cites";
+import { NoAnswer, askState } from "./NoAnswer";
 import { PointedParts } from "./PointedParts";
 import { requestPasteIt, type PasteIt } from "../lib/paste-it";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
@@ -86,7 +87,7 @@ export function Ask(props: {
   useEffect(() => {
     const everyAsk = asks.data?.flatMap((item) => [item, ...(item.follow_ups ?? [])]);
     const mine = askedId.current ? everyAsk?.find((item) => item.id === askedId.current) : undefined;
-    if (mine?.answer) {
+    if (mine?.answer || mine?.unanswered) {
       askedId.current = null;
       dismissAll();
       // The answer is being read right here, so Today holds no line for it to read (it would count one more thing for the person).
@@ -338,6 +339,7 @@ const TONE: Record<string, PillTone> = {
   done: "need",
   needs_you: "warn",
   failed: "danger",
+  unanswered: "warn",
 };
 
 function AskRow(props: {
@@ -357,7 +359,7 @@ function AskRow(props: {
   const lastAsks = followUps.length > 0 ? followUps[followUps.length - 1].answer?.asks : item.answer?.asks;
   const pointed = item.pointed && (item.pointed.read.length > 0 || item.pointed.unread.length > 0) ? item.pointed : null;
   const titleId = `ask-${item.id}`;
-  const state = item.answer && (item.state === "review" || item.state === "done") ? "done" : item.state;
+  const state = askState(item);
   const answered = state === "done";
   const when = whenText(item.created_at);
   const proposals = item.proposals ?? [];
@@ -380,7 +382,7 @@ function AskRow(props: {
         </>
       }
     >
-      {(item.answer || proposals.length > 0 || reports.length > 0 || pointed) && (
+      {(item.answer || item.unanswered || proposals.length > 0 || reports.length > 0 || pointed) && (
         <RowBody>
           {pointed && (
             <PointedParts
@@ -390,6 +392,7 @@ function AskRow(props: {
             />
           )}
           {item.answer && <AnswerBody answer={item.answer} ops={item.ops} />}
+          {item.unanswered && <NoAnswer why={item.unanswered} busy={props.busy} onAgain={() => props.onPick(item, [])} />}
           {item.answer?.asks && !item.thread && (
             <Actions>
               <Button onClick={() => props.onContinue(item)}>{t("ask.continue")}</Button>
@@ -407,7 +410,13 @@ function AskRow(props: {
                     {followUps.map((turn) => (
                       <li key={turn.id}>
                         <strong>{turn.question}</strong>
-                        {turn.answer ? <AnswerBody answer={turn.answer} ops={turn.ops} /> : <span className="hint">{turn.waiting ?? t(`ask.state.${turn.state}`)}</span>}
+                        {turn.answer ? (
+                          <AnswerBody answer={turn.answer} ops={turn.ops} />
+                        ) : turn.unanswered ? (
+                          <NoAnswer why={turn.unanswered} busy={props.busy} onAgain={() => void props.onReply(item, turn.question)} />
+                        ) : (
+                          <span className="hint">{turn.waiting ?? t(`ask.state.${turn.state}`)}</span>
+                        )}
                       </li>
                     ))}
                   </ol>

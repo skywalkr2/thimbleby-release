@@ -13,3 +13,10 @@ export function tagRead<T>(data: T, header: string | null): T {
 export function readVersionOf(data: unknown): number | null {
   return data !== null && typeof data === "object" ? (versions.get(data) ?? null) : null;
 }
+
+/** Data made from a read's answer, with the version that answer was read at: without it the hello would read it again. */
+export function readWith<T extends object>(made: T, answer: unknown): T {
+  const version = readVersionOf(answer);
+  if (version !== null) versions.set(made, version);
+  return made;
+}

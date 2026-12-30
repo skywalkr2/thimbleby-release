@@ -32,6 +32,7 @@ import { FormField } from "../ui/FormField";
 import { HeldDecision, RewordRule, ruleWords } from "./HeldDecision";
 import { ConversationSources } from "./ConversationSources";
 import { ConversationWork } from "./ConversationWork";
+import { NoAnswer, askState } from "./NoAnswer";
 type Turn = S["AskView"];
 /** What became of a file or picture sent with a message. */
 type SentStatus = S["AttachedView"]["status"];
@@ -116,6 +117,17 @@ export function RecordConversation(props: { kind: string; id: string; about?: st
     }
   };
 
+  // The same words, sent once more, for a message that ended with nothing to read.
+  const again = async (words: string) => {
+    if (busy) return;
+    setBusy(true);
+    await act(
+      () => api.say(props.kind, props.id, words, {}),
+      () => ({ message: t("conversation.toast.sent") }),
+    );
+    setBusy(false);
+  };
+
   const turns = talk.data?.turns ?? [];
   // The latest answer asks the person something: what they write next is the reply, in this same thread.
   const replying = !!turns[turns.length - 1]?.answer?.asks;
@@ -127,7 +139,7 @@ export function RecordConversation(props: { kind: string; id: string; about?: st
       {turns.length > 0 && (
         <RowList>
           {turns.map((turn) => (
-            <TurnRow key={turn.id} turn={turn} />
+            <TurnRow key={turn.id} turn={turn} busy={busy} onAgain={() => void again(turn.question)} />
           ))}
         </RowList>
       )}
@@ -232,13 +244,13 @@ function HeldChange(props: { changeset: string; op: Op }) {
   );
 }
 
-function TurnRow(props: { turn: Turn }) {
+function TurnRow(props: { turn: Turn; busy: boolean; onAgain: () => void }) {
   const { t, tn } = useWords();
   const total = useTotal();
   const act = useAct();
   const { turn } = props;
-  const answered = turn.answer && (turn.state === "review" || turn.state === "done");
-  const state = answered ? "done" : turn.state;
+  const state = askState(turn);
+  const answered = state === "done" || state === "unanswered";
   const when = whenText(turn.created_at);
   const ops = turn.ops ?? [];
   const cs = turn.changeset;
@@ -295,6 +307,7 @@ function TurnRow(props: { turn: Turn }) {
             )}
           </div>
         )}
+        {turn.unanswered && ops.length === 0 && <NoAnswer why={turn.unanswered} busy={props.busy} onAgain={props.onAgain} />}
         {(turn.attachments ?? []).length > 0 && (
           <div className="ask-item" data-turn-attachments="">
             <span className="what">{t("conversation.attachments.title")}</span>

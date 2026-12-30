@@ -702,6 +702,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     problems, cs, made, changed, waiting = _validate_in_order(cs, ctx)
     ctx.made = made
     problems += _required_ops(cs, ctx)
+    problems += _question_unanswered(cs, ctx)
     problems += _too_many_ops(cs, ctx)
     problems += _learning_reach(cs, ctx)
     problems += _learning_evidence(cs, ctx)
@@ -1176,7 +1177,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 apart = order_numbers.another_order(about.data["text"], step, known)
             if (
                 apart is not None
-                and not _names_its_order(view, ctx, about)
+                and not _names_its_order(view, ctx, about, step)
                 and not _its_carriers_parcel(view, ctx, about)
             ):
                 said = sides.word(ctx.cfg, "hold.another_order")
@@ -1321,6 +1322,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 problems.append(Problem(endings.PROJECT_ENDING_CHECK, "hold", i, endings.PROJECT_ENDING_WAITS))
             else:
                 problems.append(Problem("ending-confirm", "hold", i, ENDING_WAITS))
+        since = _heard_since(view, ctx, op)
         if (
             isinstance(op, ENDING_OPS)
             and i not in said_endings
@@ -1328,10 +1330,12 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             and not _persons_own(view, ctx, op)
             and not _own_note_op(view, ctx, op)
             and not _resumes_what_it_corrects(view, ctx, op)
-            and not _words_say(view, ctx, op)
+            and (since or not _words_say(view, ctx, op))
         ):
-            # An ending or a move is asked about when only a match suggests it (design 6.33).
-            problems.append(Problem("ending-confirm", "hold", i, ENDING_WAITS))
+            # An ending or a move is asked about when only a match suggests it (design 6.33), and an ending also when
+            # the same correspondent wrote about the to-do again later.
+            why = sides.word(ctx.cfg, "hold.heard_since") if since else ENDING_WAITS
+            problems.append(Problem("ending-heard-since" if since else "ending-confirm", "hold", i, why))
         elif not ctx.confirmed_by_pm and _pasted_ends_another(view, ctx, op):
             problems.append(Problem("pasted-ending", "hold", i, PASTED_ENDING_WAITS))
         if (said_not := _note_says_not_to(view, ctx, op)) is not None:
@@ -2017,8 +2021,9 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     problems += _inference_holds(cs, ctx, view)
     problems += _made_record_holds(cs, ctx, view, problems, changed, waiting)
     # An ending held for a more particular reason says that reason alone.
-    held_else = {p.op for p in problems if p.severity == "hold" and p.check != "ending-confirm"}
-    problems = [p for p in problems if not (p.check == "ending-confirm" and p.op in held_else)]
+    asked = ("ending-confirm", "ending-heard-since")
+    held_else = {p.op for p in problems if p.severity == "hold" and p.check not in asked}
+    problems = [p for p in problems if not (p.check in asked and p.op in held_else)]
     if ctx.actor != "pm":
         problems += _made_problems(cs, ctx, lints)
         problems += _summary_voice(cs, ctx, lints)
@@ -2683,29 +2688,45 @@ def _answered_by_who_was_asked(view: Any, ctx: Context, question: Any) -> bool:
     return asked in ctx.people.match_entries([str(watched["author"])])
 
 
-def _names_its_order(view: Any, ctx: Context, todo: Any) -> bool:
+def _heard_since(view: Any, ctx: Context, op: OpModel) -> bool:
+    """Whether a step would end a to-do its sender wrote about again later (`older_news.heard_since`)."""
+    ends = isinstance(op, (ActionCloseOp, ActionDropOp))
+    return ends and older_news.heard_since(view, str(op.id), ctx.inputs.source)
+
+
+def _names_its_order(view: Any, ctx: Context, todo: Any, step: list[str | None]) -> bool:
     """Whether the input names an order, parcel or case number that stood in the very message the to-do was made from:
-    a help desk's own ticket number beside it is no other order. An order and its tracking number are one parcel when
+    a help desk's own ticket number beside it is no other order. One of the two must give it as one: a customer number
+    or a phone number at the foot of a shop's every mail ties nothing. A step that itself names an order nobody tied to
+    the to-do is about that order, whatever else the message lists. An order and its tracking number are one parcel when
     the calendar's delivery holds both. A message heard since vouches for a number only when it also gives the to-do's
     own: news that landed there by mistake doesn't."""
     from engine.intake import source_text
 
-    texts = ctx.inputs.texts()
-    given = set(order_numbers.named(*texts))
-    for entry in deliveries.named_in(view, texts):
-        given |= order_numbers.named(entry.data["delivery"].get("order"), entry.data["delivery"].get("tracking")).keys()
-    if not given:
-        return False
     ws, made_from = Workspace(ctx.store.path.parent), todo.data.get("source")
-    if given & order_numbers.named(source_text(ws, ctx.store, made_from)).keys():
-        return True
     own = order_numbers.named(todo.data["text"]).keys()
+    vouching = [source_text(ws, ctx.store, made_from)]
     heard = {n.get("source") for n in todo.data.get("news") or []}
     for source in sorted(s for s in heard if s and s not in (made_from, ctx.inputs.source)):
-        numbers = order_numbers.named(source_text(ws, ctx.store, source)).keys()
-        if numbers & own and numbers & given:
-            return True
-    return False
+        said = source_text(ws, ctx.store, source)
+        if order_numbers.named(said).keys() & own:
+            vouching.append(said)
+    tickets = language_words(ctx.cfg.language, "case_lead_words")
+    orders = [w for w in language_words(ctx.cfg.language, "code_lead_words") if w not in tickets]
+    texts = ctx.inputs.texts()
+    given, known = set(order_numbers.named(*texts)), set(order_numbers.named(*vouching))
+    real = own | order_numbers.given_as([*texts, *vouching], [*orders, *tickets])
+    for entry in deliveries.named_in(view, texts):
+        pair = order_numbers.named(entry.data["delivery"].get("order"), entry.data["delivery"].get("tracking")).keys()
+        given, real = given | pair, real | pair
+        known |= pair if pair & known & real else set()
+    if not given & known & real:
+        return False
+    said = {k: v for k, v in order_numbers.named(*step).items() if k not in own | known}
+    others = order_numbers.given_as(texts, orders) | order_numbers.made_like(
+        said, order_numbers.named(todo.data["text"], *vouching), real
+    )
+    return not said.keys() & (others - order_numbers.own_references(texts, tickets))
 
 
 def _its_carriers_parcel(view: Any, ctx: Context, todo: Any) -> bool:
@@ -5400,6 +5421,7 @@ JUDGMENT_LINTS = frozenset(
         "another-order",
         "goes-with-it",
         "number-as-written",
+        "question-unanswered",
     }
 )
 #: Wording lints on an action, which reach whoever owns it: they are told it, in a message worded from its text.
@@ -5841,6 +5863,27 @@ def _required_ops(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         return []
     names = ", ".join(required)
     return [Problem("required-ops", "refuse", None, f"the answer must include at least one of these ops: {names}")]
+
+
+def _question_unanswered(cs: ChangesetIn, ctx: Context) -> list[Problem]:
+    """A run on the person's question that gives no answer goes back once: they asked, and would be left with nothing
+    to read. What the assistant gives then stands (`JUDGMENT_LINTS`)."""
+    name = "question-unanswered"
+    level = ctx.cfg.checks.lints.get(name, "off")
+    if level == "off" or ctx.actor == "pm" or ctx.confirmed_by_pm or origin_of(ctx).get("task") != "ask":
+        return []
+    if any(isinstance(op, AnswerOp) for op in cs.ops):
+        return []
+    return [
+        Problem(
+            name,
+            level,
+            None,
+            "The person asked something and this gives them nothing to read. Keep the ops you gave and add one "
+            '"answer" op that says it in plain words, or says that what they asked is not in the material, citing the '
+            "words that come closest.",
+        )
+    ]
 
 
 def _too_many_ops(cs: ChangesetIn, ctx: Context) -> list[Problem]:

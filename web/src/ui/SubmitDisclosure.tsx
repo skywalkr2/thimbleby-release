@@ -11,6 +11,7 @@ import { useTotal } from "../lib/money";
 import { useDebounced } from "../lib/use-debounced";
 import { levelBecause } from "../lib/level-because";
 import { useWords } from "../lib/wording";
+import { readWith } from "../lib/read-version";
 import { Button } from "./Button";
 import { AddAccountButton } from "./AddAccountButton";
 import { Definition, DefinitionList } from "./DefinitionList";
@@ -75,7 +76,10 @@ export function SubmitDisclosure(props: DisclosureAbout & { onStatus?: (status: 
   const decides = [kind, task ?? "", side ?? "", record?.kind ?? "", record?.id ?? "", project ?? "", level ?? ""].join("|");
   const found = useQuery({
     queryKey: ["disclosure", kind, task ?? "", side ?? "", record?.kind ?? "", record?.id ?? "", project ?? "", level ?? "", words],
-    queryFn: async () => ({ view: await api.disclosure(kind, { task, side, record, project, level, words }), decides }),
+    queryFn: async () => {
+      const view = await api.disclosure(kind, { task, side, record, project, level, words });
+      return readWith({ view, decides }, view);
+    },
     // The line stays up while the next count is asked for, so it never blinks as the person types.
     placeholderData: (previous) => previous,
   });

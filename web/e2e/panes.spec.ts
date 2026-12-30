@@ -32,6 +32,24 @@ async function rightEdge(page: Page): Promise<number> {
 
 const noSidewaysScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 
+test("the text pointer stands over a place to type and nowhere else (S-3188)", async ({ page }) => {
+  const pointer = (at: string) => page.locator(at).first().evaluate((el) => getComputedStyle(el).cursor);
+  for (const screen of ["today", "schedule", "work/open", "records/people", "settings"]) {
+    await signIn(page, screen);
+    await expect(page.locator("main h1")).toBeVisible();
+    // The browser draws "auto" as the text pointer over words.
+    const over = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("body *")]
+        .filter((el) => el.offsetParent && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim()))
+        .filter((el) => !el.closest("a, input, textarea, [contenteditable='true']"))
+        .filter((el) => ["auto", "text"].includes(getComputedStyle(el).cursor))
+        .map((el) => `${el.tagName} ${el.textContent!.trim().slice(0, 40)}`),
+    );
+    expect(over, screen).toEqual([]);
+  }
+  expect(await pointer("[data-search-field]")).toBe("text");
+});
+
 test.describe("Hand something in", () => {
   test("is a drawer from the right, about 640px wide, with Today still showing, and the box at most 72 characters wide", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -277,6 +295,53 @@ test.describe("Ask", () => {
       await expect(pane).toHaveCount(0);
     });
   }
+
+  test("a question sent from the search box is answered under itself; one that ends with no answer says so, and Ask again sends it once more (S-3185)", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await signIn(page);
+    const pane = page.locator("[data-ask-pane]");
+    const send = async (question: string) => {
+      const field = page.getByRole("banner").getByRole("searchbox");
+      await field.fill(question);
+      await field.press("Enter");
+      return pane.getByRole("listitem", { name: question });
+    };
+    // Each try asks its own words, so a second try doesn't meet the first one's rows.
+    const mark = `${test.info().project.name} ${test.info().retry} ${test.info().repeatEachIndex}`;
+    // The stand-in answers a question that has these words, from the guide; it files any other as a note.
+    const answered = await send(`How do I set up backups? Then ask me back about ${mark}`);
+    await expect(answered.first().getByText("Based on")).toBeVisible();
+    const words = `Please leave me without an answer for ${mark}?`;
+    const left = await send(words);
+    await expect(left.first().getByText("No answer", { exact: true })).toBeVisible();
+    await expect(left.first().getByText("finished without writing an answer")).toBeVisible();
+    await expect(left.first().getByText("Ready to review")).toHaveCount(0);
+    await left.first().getByRole("button", { name: "Ask again" }).click();
+    await expect(left).toHaveCount(2);
+  });
+
+  test("the list under the search box opens what is pressed where a pressed button takes no focus, as in the Mac app (S-3186)", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await signIn(page);
+    // The Mac app's engine: a press on a button moves the cursor to nothing, unless the page refuses the press.
+    await page.evaluate(() =>
+      window.addEventListener("mousedown", (e) => {
+        if (e.defaultPrevented || !(e.target as Element).closest("button")) return;
+        e.preventDefault();
+        (document.activeElement as HTMLElement | null)?.blur();
+      }),
+    );
+    const field = page.getByRole("banner").getByRole("searchbox");
+    await field.click();
+    await page.getByRole("list", { name: "Results" }).getByRole("button", { name: /^Ask .*earlier answers$/ }).click();
+    await expect(page.locator("[data-ask-pane]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await field.fill("backup");
+    const row = page.getByRole("list", { name: "Results" }).getByRole("button").first();
+    await row.click();
+    await expect(page.getByRole("list", { name: "Results" })).toHaveCount(0);
+    await expect(page).not.toHaveURL(/#\/?today$/);
+  });
 
   test("Escape pressed the moment the pointer comes back from a side-menu link still closes the pane", async ({ page }) => {
     // An Escape sent as the pointer comes back from the side menu to the pane must reach the pane the cursor is in.

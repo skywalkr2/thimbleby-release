@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { ApiError } from "./api";
-import { tagRead } from "./read-version";
+import { readWith, tagRead } from "./read-version";
 import { BACKGROUND_READ_WINDOW_MS, BURST_HOLD_MS, CONNECT_LIMIT_MS, PROBE_RETRY_MS, REOPEN_MS, RETRY_BEFORE_OFFLINE_MS, catchUp, familiesFor, familiesOf, inFamilies, invalidateFor, kindsOf, queueEvent, readInOrder, readsFailed, servedHere, unmapped, useLive } from "./live";
 
 /** Whether a change to these kinds reads this query again. */
@@ -592,23 +592,25 @@ test("a read still under way at the first hello is judged by its answer: read at
   const client = new QueryClient();
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => (release = resolve));
-  const counts = { fresh: 0, old: 0 };
-  for (const [key, header] of [["fresh", "9"], ["old", "2"]] as const) {
+  // `made` keeps a read's answer inside data of its own, and is judged by that answer.
+  const counts = { fresh: 0, old: 0, made: 0 };
+  for (const [key, header] of [["fresh", "9"], ["old", "2"], ["made", "9"]] as const) {
     new QueryObserver(client, {
       queryKey: [key],
       queryFn: async () => {
         counts[key] += 1;
         if (counts[key] === 1) await gate;
-        return tagRead({ n: counts[key] }, header);
+        const answer = tagRead({ n: counts[key] }, header);
+        return key === "made" ? readWith({ answer }, answer) : answer;
       },
     }).subscribe(() => undefined);
   }
-  await vi.waitFor(() => expect(counts).toEqual({ fresh: 1, old: 1 }));
+  await vi.waitFor(() => expect(counts).toEqual({ fresh: 1, old: 1, made: 1 }));
   catchUp(client, "5");
   release();
   await vi.waitFor(() => expect(counts.old).toBe(2));
   await vi.waitFor(() => expect(client.isFetching()).toBe(0));
-  expect(counts).toEqual({ fresh: 1, old: 2 });
+  expect(counts).toEqual({ fresh: 1, old: 2, made: 1 });
 });
 
 // S-1202: one owed repeat per query. Rounds that ask while a read is out share the one repeat, which starts after that read.

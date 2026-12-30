@@ -1,4 +1,3 @@
-import { revealOrKeep } from "../lib/reveal";
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { vi } from "vitest";
@@ -176,10 +175,11 @@ test("the card shows 5 rows, then 'Show N more', and 'Give them all a day…' se
 type Line = S["QueueLineView"];
 const line = (over: Partial<Line> = {}): Line => ({ key: "needs_date", group: "review", kind: "needs_date", count: 3, untrusted: false, unpriced: 0, actions: ["A-1", "A-2", "A-4"], questions: [], outcome: {}, ...over });
 
-function today(lines: Line[], onView = vi.fn(), onOpenRecord = vi.fn()) {
+function today(lines: Line[], onView = vi.fn(), onOpenRecord = vi.fn(), actions: S["OpenActionView"][] = []) {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
   fakeApi({
     "GET today/queue": () => lines,
+    "GET open-items": () => ({ actions, questions: [], rows_shown: 15 }),
     "GET changes": () => [],
     "GET followups": () => [],
     "GET plugin-today": () => [],
@@ -207,21 +207,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("a single to-do with no date is named on Today's line, and its button opens that to-do", async () => {
-  const open = vi.fn();
-  today([line({ count: 1, actions: ["A-1"], subject: "Tidy the style sheet" })], vi.fn(), open);
+test("a single to-do with no date is named on Today's line, and its date box opens under it", async () => {
+  today([line({ count: 1, actions: ["A-1"], subject: "Tidy the style sheet" })], vi.fn(), vi.fn(), [undated]);
   const row = await screen.findByRole("group", { name: "Give “Tidy the style sheet” a date" });
   fireEvent.click(within(row).getByRole("button", { name: "Give it a date" }));
-  expect(open).toHaveBeenCalledWith("action", "A-1");
+  expect(await screen.findByLabelText("Date for Tidy the style sheet")).toBeInTheDocument();
 });
 
-test("Today has one line that starts with the verb and opens the to-dos", async () => {
-  const onView = today([line()]);
-  const row = await screen.findByRole("group", { name: "Give 3 new to-dos a date" });
+test("Today's line opens its to-dos under it, each with a date box that has the cursor, and leaves Today for nothing", async () => {
+  const onOpen = vi.fn();
+  const onView = today([line({ count: 2, actions: ["A-1", "A-2"] })], vi.fn(), onOpen, [dated, undated, told]);
+  const row = await screen.findByRole("group", { name: "Give 2 new to-dos a date" });
   fireEvent.click(within(row).getByRole("button", { name: "Give them dates" }));
-  expect(onView).toHaveBeenCalledWith("work/open");
-  // The list that opens next goes to the first of them; no list opens here, so the next test starts with nothing asked for.
-  revealOrKeep("line", "");
+  const first = await screen.findByLabelText("Date for Tidy the style sheet");
+  expect(screen.getByLabelText("Date for Fix the cover file")).toBeInTheDocument();
+  expect(screen.getAllByLabelText(/^Date for /)).toHaveLength(2);
+  await waitFor(() => expect(first).toHaveFocus());
+  expect(onView).not.toHaveBeenCalled();
+  expect(onOpen).not.toHaveBeenCalled();
 });
 
 test("one new to-do is said in the singular", async () => {

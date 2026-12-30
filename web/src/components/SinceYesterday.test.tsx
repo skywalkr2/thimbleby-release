@@ -98,13 +98,21 @@ function open(entries: Entry[], extra: Routes = {}) {
 afterEach(() => vi.unstubAllGlobals());
 
 const rows = () => within(screen.getByRole("group", { name: "What changed since yesterday" })).getAllByRole("listitem");
+/** Every entry's row, by its words: what was already seen is folded away while something is new. */
+const everyRow = async () => {
+  const fold = screen.queryByRole("button", { name: /you have already seen$/ });
+  if (fold) await userEvent.click(fold);
+  const all = [...document.querySelectorAll<HTMLElement>("[data-since-entry]")];
+  return (words: string) => all.find((r) => r.textContent?.includes(words)) as HTMLElement;
+};
 const body = (calls: ReturnType<typeof fakeApi>, route: string) => calls.find((c) => c.route === route)?.body;
 
 test("each row says the act and its reason in the assistant's voice, with the quote and who said it", async () => {
   open([CLOSED, MOVED, ADDED, REPLIED]);
   expect(await screen.findByRole("heading", { level: 1, name: "Since yesterday" })).toBeInTheDocument();
   await screen.findByRole("group", { name: "What changed since yesterday" });
-  const [closed, moved, added, replied] = rows();
+  const row = await everyRow();
+  const [closed, moved, added, replied] = ["Send the floor plan", "Book the venue", "Order the flowers", "Tell the shop"].map(row);
   expect(closed).toHaveTextContent("Closed “Send the floor plan”");
   expect(closed).toHaveTextContent("Ana Cole said “it went out this morning”");
   expect(moved).toHaveTextContent("Moved “Book the venue” to");
@@ -134,7 +142,8 @@ test("a date in a row's words reads as a day, never in its raw form", async () =
 test("a close the person has not seen says so in words, and what was seen or isn't a close does not", async () => {
   open([CLOSED, MOVED, ADDED]);
   await screen.findByRole("group", { name: "What changed since yesterday" });
-  const [closed, moved, added] = rows();
+  const row = await everyRow();
+  const [closed, moved, added] = ["Send the floor plan", "Book the venue", "Order the flowers"].map(row);
   expect(closed).toHaveTextContent("Closed since you last looked");
   expect(moved).not.toHaveTextContent("Closed since you last looked");
   expect(added).not.toHaveTextContent("Closed since you last looked");
@@ -167,7 +176,6 @@ test("one change and many set-aside messages are one row for the change and one 
 test("the count over the list is Today's: what was already seen is said apart from it", async () => {
   open([CLOSED, MOVED, ADDED]);
   await screen.findByRole("group", { name: "What changed since yesterday" });
-  expect(rows()).toHaveLength(3);
   expect(document.querySelector("[data-since-count]")).toHaveTextContent("2 changes");
   expect(document.querySelector("[data-since-seen]")).toHaveTextContent("1 you have already seen");
 });
@@ -206,7 +214,8 @@ test("an item changed since keeps the day the assistant gave it, says so, and ha
     ADDED,
   ]);
   await screen.findByRole("group", { name: "What changed since yesterday" });
-  const [moved, closed, added] = rows();
+  const row = await everyRow();
+  const [moved, closed, added] = ["Book the venue", "Send the floor plan", "Order the flowers"].map(row);
   expect(moved).toHaveTextContent(/October 30|Oct 30/);
   expect(moved).toHaveTextContent("You changed it since");
   expect(closed).toHaveTextContent("It has changed since");
@@ -448,7 +457,22 @@ test("the list says how many changes and how many closes are unseen, and is grou
   expect(screen.getByText("1 change")).toBeInTheDocument();
   expect(screen.getByText("1 you have already seen")).toBeInTheDocument();
   expect(screen.getByText(/1 closed since you last looked/)).toBeInTheDocument();
-  expect(document.querySelectorAll("[data-since-day]")).toHaveLength(2);
+  await userEvent.click(screen.getByRole("button", { name: "Show 1 you have already seen" }));
+  expect(document.querySelectorAll("[data-since-day]")).toHaveLength(1);
+});
+
+test("what is new stands first, together and above everything else, and what was already seen waits in a fold", async () => {
+  const seen = entry({ ref: "a", title: "Seen this morning", when: "2026-10-19T06:00:00Z", seen: true });
+  const fresh = entry({ ref: "b", act: "news", title: "The new one", when: "2026-10-17T19:00:00Z", seen: false });
+  fakeApi({ "GET since-yesterday": () => listBody([seen, { ...SORTED, seen: true }, fresh]) });
+  renderApp(<SinceYesterday onOpenRecord={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Since you last looked" });
+  expect(within(group).getByText(/The new one/)).toBeInTheDocument();
+  const aside = document.querySelector("[data-since-set-aside]") as HTMLElement;
+  expect(group.compareDocumentPosition(aside) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByText(/Seen this morning/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Show 1 you have already seen" }));
+  expect(screen.getByText(/Seen this morning/)).toBeInTheDocument();
 });
 
 test("a day shows its first rows and Show more adds the next page", async () => {

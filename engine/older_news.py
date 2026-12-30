@@ -102,15 +102,28 @@ def newer(view: Any, op: Any, source_id: str | None) -> str | None:
         found = set_by(view, "action", record_id, str(field))
     elif name in _SPEAKS_OF_IT:
         found = last_said(view, "action", record_id, _DONE_TO_IT)
-        if name == "action.hold" or not watched.get("by_you"):
+        if name == "action.hold":
+            # Newer news keeps a to-do off hold, where it is seen. It never answers an ending (`heard_since`).
             told = last_said(view, "action", record_id, ("news",))
-            # Newer news keeps a to-do off hold, where it is seen. It answers an ending only when it comes from the same
-            # correspondent: what somebody else says of the to-do doesn't settle whether it is done.
-            if told is not None and (name == "action.hold" or _one_correspondent(view, source_id, told[0])):
-                found = max([f for f in (found, told) if f is not None], key=lambda said: said[1])
+            found = max([f for f in (found, told) if f is not None], key=lambda said: said[1], default=None)
     else:
         return None
     return found[0] if found is not None and mine < found[1] else None
+
+
+def heard_since(view: Any, record_id: str, source_id: str | None) -> bool:
+    """Whether the correspondent whose message would end a to-do wrote about it again later. What they wrote may agree
+    ("your refund was issued") or not ("they came damaged"), which nothing here can tell: so the ending is asked about,
+    never done at once and never dropped."""
+    source = view.get("source", source_id) if source_id else None
+    watched = (source.data.get("watched") or None) if source is not None else None
+    mine = said_at(view, source_id)
+    if watched is None or mine is None or watched.get("by_you"):
+        return False
+    return any(
+        at is not None and mine < at and _one_correspondent(view, source_id, told)
+        for told, at in _said(view, "action", record_id, ("news",))
+    )
 
 
 def _one_correspondent(view: Any, one: str | None, other: str | None) -> bool:

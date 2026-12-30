@@ -6,8 +6,10 @@ clock are read as written. Plain functions; nothing here reads a clock."""
 from __future__ import annotations
 
 import re
-from datetime import time
+from datetime import datetime, time
 from typing import Any
+
+from engine.local_day import zone_of
 
 #: The places whose English is written on a 24-hour clock; elsewhere it is a 12-hour one.
 _ENGLISH_ON_24 = frozenset({"gb", "ie", "za"})
@@ -21,6 +23,13 @@ def is_clock_12(cfg: Any) -> bool:
         return chosen == "12h"
     language = (cfg.workspace.language or "en-US").replace("_", "-").lower().split("-")
     return language[0] == "en" and language[-1] not in _ENGLISH_ON_24
+
+
+def moment_words(moment: datetime, cfg: Any) -> str:
+    """A moment in the person's time zone as a sentence says it: "Dec 30, 8:56 AM", or "Dec 30, 08:56"."""
+    local = moment.astimezone(zone_of(cfg))
+    hour = f"{local.hour % 12 or 12}:{local:%M} {local:%p}" if is_clock_12(cfg) else f"{local:%H:%M}"
+    return f"{local:%b} {local.day}, {hour}"
 
 
 def clock_time(text: str, clock_12: bool) -> time | None:

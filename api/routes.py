@@ -1114,7 +1114,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
             if line.until:
                 # A time of the person's own clock, so the screen shows it as they would say it.
                 data["until"] = datetime.fromisoformat(line.until).astimezone(here)
-            if line.kind == "away" and line.since:
+            if line.kind == "backup" and line.state == "folder_missing" and line.since:
                 data["since"] = datetime.fromisoformat(line.since).astimezone(here)
             if line.waiting_since:
                 data["waiting_since"] = datetime.fromisoformat(line.waiting_since).astimezone(here)

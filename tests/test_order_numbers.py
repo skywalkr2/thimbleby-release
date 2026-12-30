@@ -293,6 +293,37 @@ def test_a_help_desks_ticket_beside_the_to_dos_own_order_is_no_other_order(env, 
 
 
 @pytest.mark.parametrize(
+    "foot, said",
+    [
+        ("", f"We sent a refund for the lamp of order {OTHER}."),
+        ("Customer number: 70021188", f"We sent a refund for the lamp of order {OTHER}."),
+        ("Questions? Call 1-800-555-0199", f"We sent a refund for the lamp of order {OTHER}."),
+        (
+            "Stop these: https:" + "//shop.example.org/u?bu=43210987654",
+            f"We sent a refund for the lamp of order {OTHER}.",
+        ),
+        ("Customer number: 70021188", "We sent a refund for the lamp, case 6182045999."),
+        ("Your other open order: 27-10482-55310", f"We sent a refund for the lamp of order {OTHER}."),
+        ("Your other open order: 27-10482-55310", "We sent a refund for the lamp (31-60917-20846)."),
+    ],
+)
+def test_what_stands_at_the_foot_of_a_shops_every_mail_ties_nothing_to_a_to_do(env, foot, said):
+    """Two mails of one shop share a customer number, a phone number or a link; neither that nor the to-do's own order
+    listed beside it makes news of another order, or an ending, this to-do's."""
+    ws, cfg, store = env
+    first = f"You didn't receive your lamp. Order number: 27-10482-55310. Request ID: {CASE}\n{foot}"
+    source = store.read().get("request", hand_in(ws, store, pasted=first, cfg=cfg).request).data["source"]
+    mine = todo(env, f"Get the lamp from the shop delivered or refunded, case {CASE}")
+    with store.transaction() as tx:
+        at = tx.get("action", mine).version
+        tx.update("action", mine, {"source": source}, WriteContext("engine", "trusted", "test"), read_version=at)
+    close = {"op": "action.close", "id": mine, "evidence": {"quote": said}}
+    _, done = read(env, f"{said} Your lamp refund is $106.00.\n{foot}", [news(mine, said, said), close])
+    assert [o["status"] for o in done["ops"]] == ["held", "held"]
+    assert store.read().get("action", mine).data["status"] == "open"
+
+
+@pytest.mark.parametrize(
     "order, carrier, held",
     [
         ("27-10482-55310", "Tristate Post", False),

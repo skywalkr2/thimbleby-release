@@ -174,7 +174,9 @@ export function SearchBox(props: {
       />
       {open && words && <div className={styles.scrim} aria-hidden="true" />}
       {open && (
-        <div className={styles.drop} ref={list}>
+        // Pressing a row keeps the cursor in the field: where a pressed button takes no focus (WebKit), the field would lose it to nothing, and
+        // the list would be gone before the press ended.
+        <div className={styles.drop} ref={list} onMouseDown={(e) => e.preventDefault()}>
           {words && found.isError && <p className="hint">{t("search.load_failed")}</p>}
           {words && !found.isError && !found.isFetching && rows.length === 0 && <p className={styles.none}>{t("search.none", { query: words })}</p>}
           {words && rows.length > 0 && (

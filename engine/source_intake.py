@@ -1011,7 +1011,7 @@ def _fetch_older(
         seen.update(i.key for i in new_items)
         seen.update(u.key for u in new_unreadable)
         watch._compare(ws, store, cfg, source, Poll(list(new_items), complete=False), now, True)
-        watch._tell_unreadable(store, cfg, source, new_unreadable)
+        watch._tell_unreadable(store, cfg, source, new_unreadable, now)
         for kind, n in skipped_counts(new_unreadable).items():
             skipped[kind] = skipped.get(kind, 0) + n
         if stopped is not None:

@@ -1,8 +1,9 @@
 """Work the assistant releases on its own keeps the person's hours (design 6.35).
 
 A line the assistant or a rule adds to Today by itself, whose cause came in outside working hours or inside quiet
-hours, is held back until the next moment that is inside the one and outside the other. What waited arrives together:
-the lines keep their place, and one row says how many of them waited. Reads only; nothing here changes a record.
+hours, is held back until the next moment that is inside the one and outside the other. What waited arrives together,
+each line in its own place: no row says how many waited, since the lines themselves are on the list. Reads only; nothing
+here changes a record.
 
 Never held: a reminder the person set (it fires at the time chosen, held only by quiet hours, `engine.reminder_lines`),
 anything made from the person's own note (they are present), the person's own setup in progress, lines that report a
@@ -19,7 +20,6 @@ from typing import Any
 
 from engine import reminder_lines, sides
 from engine.legacy_names import private_dir
-from engine.plugin_api import TODAY_GROUPS
 from engine.reminders import release_at
 from engine.state_file import changing, write_whole
 
@@ -41,9 +41,6 @@ HELD_KINDS = frozenset(
         "since_yesterday",
     }
 )
-
-#: The line that says how many lines waited for the person's hours.
-AWAY = "away"
 
 #: Where the moment the person last asked to see what was held is kept, on this computer alone.
 _ASKED_FILE = "held-shown.json"
@@ -204,27 +201,20 @@ def keep_hours(
     caused: dict[str, datetime],
     cfg: Any,
     now: datetime,
-    make_row: Callable[..., Any],
     held: list[datetime] | None = None,
     reader: Any | None = None,
     held_sides: list[str | None] | None = None,
     asked_for: datetime | None = None,
 ) -> list[Any]:
-    """The lines whose hours have come, and one `away` row counting those that waited and were released today (the
-    person's day, so the row goes with it). A line is held while its cause's release moment is still ahead; when `held`
-    is given, the release moment of each line still held is added to it. The row's `at` is when the first of them came
-    in, so the screen can show what came in from then until the hours began. Each line keeps the hours of its side
+    """The lines whose hours have come. A line is held while its cause's release moment is still ahead; when `held`
+    is given, the release moment of each line still held is added to it. Each line keeps the hours of its side
     (`reader` finds it; `held_sides` gets the side of each line added to `held`, in the same order): Personal's by
     default any time outside quiet hours, a work side's the working hours. A line that asks for several messages at once
     (`sides.asked_with`) shows as soon as the first of them would alone, each by its own side's hours. What came in up
-    to `asked_for`, when the person asked to see what was held, is shown and never counted as having waited."""
+    to `asked_for`, when the person asked to see what was held, is shown."""
     r = reminder_lines.rules(cfg)
     own = replace(r, working=None)
-    today = now.astimezone(r.tz).date()
     shown: list[Any] = []
-    arrived: list[datetime] = []
-    causes_in: list[datetime] = []
-    groups: list[str] = []
     for line in lines:
         waits = [_wait(caused.get(one.key), one, reader, cfg, r, own) for one in (line, *sides.asked_with(line))]
         if None in waits:
@@ -241,21 +231,4 @@ def keep_hours(
                     held_sides.append(side)
             continue
         shown.append(line)
-        if released > cause and released.astimezone(r.tz).date() == today:
-            arrived.append(released)
-            causes_in.append(cause)
-            groups.append(line.group)
-    if arrived:
-        # The row sits at the top of the first group any of them is in, below only what reports a stop.
-        first = min(groups, key=TODAY_GROUPS.index)
-        shown.append(
-            make_row(
-                key=AWAY,
-                group=first,
-                kind=AWAY,
-                count=len(arrived),
-                since=min(arrived).isoformat(),
-                at=min(causes_in).isoformat(),
-            )
-        )
     return shown

@@ -130,6 +130,8 @@ for (const [width, mode] of [[1440, "beside"], [1200, "beside"], [1100, "overlay
       await rows.nth(n).locator("[id^='t-']").first().click({ position: { x: 4, y: 4 } });
       await expect(pane.getByRole("heading", { level: 2 })).toContainText(`(${n + 1})`);
     };
+    /** Where the chosen row stands in the window: what comes in above the list later moves the page, never the row. */
+    const rowTop = () => rows.nth(18).evaluate((el) => Math.round(el.getBoundingClientRect().top));
     /** Where the panel, its title and what scrolls in it stand in the window. */
     const measure = () =>
       pane.evaluate((el) => {
@@ -172,12 +174,13 @@ for (const [width, mode] of [[1440, "beside"], [1200, "beside"], [1100, "overlay
     expect(opened.scrolled).toBe(0);
     expect(opened.sideways).toBeLessThanOrEqual(0);
     // The wheel over the panel moves what is in it to its end, and neither the title nor the page behind it.
+    const row = await rowTop();
     const box = (await pane.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.wheel(0, opened.more);
     await expect.poll(async () => (await measure()).scrolled).toBeGreaterThan(opened.more - 5);
     const ended = await measure();
-    expect(ended.page).toBe(opened.page);
+    expect(Math.abs((await rowTop()) - row), "the list behind the panel stayed where it was").toBeLessThanOrEqual(1);
     expect(ended.title).toBe(opened.title);
     // Another row starts at its top again, though the last one was read to its end.
     await choose(20);

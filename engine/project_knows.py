@@ -103,19 +103,21 @@ def _words(view: Any, project_id: str, facts: list[dict[str, Any]]) -> str:
 
 
 def _terms(view: Any, project_id: str, chain: list[str], text: str, *, kinds: tuple[str, ...]) -> list[Any]:
-    """The glossary entries that matter here: those for this project or one above it, those for some projects that
-    include it, and workspace-wide ones the project's words use. Only entries with a status in `kinds`."""
+    """The glossary entries that matter here: those for this very project, and those of a project above it or of the
+    whole workspace that the project's words use. A side keeps the terms of everything on it, so its terms are not
+    all used in each project inside. Only entries with a status in `kinds`."""
     found = []
     for entry in view.list("glossary_entry"):
         if entry.data.get("status") not in kinds:
             continue
         scope, own = _scope(entry), entry.data.get("project")
         if own is not None:
-            wanted = own in chain
+            here, reaches = own == project_id, own in chain
         elif scope.scope == "projects":
-            wanted = bool(set(scope.projects) & set(chain))
+            here, reaches = project_id in scope.projects, bool(set(scope.projects) & set(chain))
         else:
-            wanted = _in_scope_of_projects(scope, set(chain)) and _uses(entry.data["term"], text)
+            here, reaches = False, _in_scope_of_projects(scope, set(chain))
+        wanted = here or (reaches and _uses(entry.data["term"], text))
         if wanted:
             found.append(entry)
     return sorted(found, key=_key)

@@ -1,30 +1,28 @@
 // The Came in card of Today (design 7.7): one folded line that says how many messages came in today, or which mailbox couldn't be read.
-// It opens in place on the latest messages, one line each, the automatic mail with nothing for the person, what the last check
-// found and the mail handled without the person. It is drawn when a message came in today, a mailbox couldn't be read, or found
+// It opens in place on the latest three messages and See all; what is past them, the automatic mail with nothing for the person and what
+// the last check found, comes with all of them. It is drawn when a message came in today, a mailbox couldn't be read, or found
 // mail is still being read; a day with none of these has no line for it.
 import { withoutAddress } from "../lib/calendar";
 import { keepNumber } from "../lib/keep-number";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { listOf } from "../lib/packs";
 import { addDays, clockDay, clockTime, momentOf, todayOn, wallWhen, weekday } from "../lib/dates";
 import { useSetAside } from "../lib/set-aside";
 import { useSideFilter, useSides } from "../lib/sides";
-import { showAllCameIn, useCameInWindow } from "../lib/came-in-window";
 import { useRailRows } from "../lib/today";
 import { recordView, viewHref } from "../lib/views";
-import { Button } from "../ui/Button";
 import { senderShown } from "../lib/queue-words";
 import { useWords } from "../lib/wording";
 import { Skeleton } from "../ui/Skeleton";
-import { Empty, Failed, MoreButton, RailPanel, useOpenPanel } from "./RailPanel";
+import { Empty, Failed, MoreButton, RailPanel } from "./RailPanel";
 import { SourceProblems, useNow, useSourceNames, useSourceState } from "./RailSources";
 import { FailedSaveLine } from "../ui/NotSaved";
 import { inYourMail } from "./mail-link";
 import { RowMenu, type MenuAction } from "./RowMenu";
-import { SafeLink, domainOf } from "./SafeText";
+import { domainOf } from "./SafeText";
 import { failedReads } from "../lib/sources";
 import styles from "./CameInCard.module.css";
 
@@ -142,19 +140,8 @@ export function useCheckConnections(): { checking: boolean; run: () => Promise<v
   return { checking, run };
 }
 
-/** Something has narrowed Came in to what arrived while the person was away: open the card where it is folded and put the
- * cursor on its note. It draws nothing, and sits beside the card so it is inside the rail's folds. */
-function PointedTo() {
-  const narrowed = useCameInWindow();
-  const openPanel = useOpenPanel();
-  useEffect(() => {
-    if (!narrowed) return;
-    openPanel("arrived");
-    const frame = requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-came-in-window]")?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, [narrowed, openPanel]);
-  return null;
-}
+/** The site an address writes from ("example.com"). */
+const siteOf = (address: string | null | undefined): string | null => address?.split("@").pop()?.replace(/[>\s]+$/, "") || null;
 
 /** The moment a day begins on the person's clock. */
 const startOf = (day: string): string => (momentOf(`${day}T00:00`) ?? new Date(`${day}T00:00`)).toISOString();
@@ -174,13 +161,11 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
   const { t, tn } = wording;
   const { problems } = useSourceState(undefined, "", "mail");
   const watch = useQuery({ queryKey: ["watch"], queryFn: api.watchSources });
-  // The side filter and the time the person was away are asked for, so the count is of everything they hold and not of a list that was cut.
+  // The side filter is asked for, so the count is of everything they hold and not of a list that was cut.
   // Mail from a mailbox that serves no side comes under every choice.
   const filter = useSideFilter();
-  const narrowed = useCameInWindow();
   const side = filter.choice === "all" ? undefined : filter.choice;
-  const arrived = useQuery({ queryKey: ["today", "arrived", side ?? "", narrowed?.from ?? "", narrowed?.to ?? ""], queryFn: () => api.arrived(side, narrowed), placeholderData: keepPreviousData });
-  const handled = useQuery({ queryKey: ["handled", "counts"], queryFn: () => api.handledCounts() });
+  const arrived = useQuery({ queryKey: ["today", "arrived", side ?? "", "", ""], queryFn: () => api.arrived(side), placeholderData: keepPreviousData });
   const acquisition = useQuery({ queryKey: ["today", "acquisition"], queryFn: api.acquisition });
   const checking = useCheckingNow();
   // Sources the snapshot says can't be read (or haven't been for a long while): a quiet list is told apart from an unread one.
@@ -190,7 +175,6 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
   const moreComing = acquisition.data?.new_mail.more ?? [];
   // Mail the last check found that is still waiting for the assistant: found is not read.
   const stillReading = !!acquisition.data && (acquisition.data.new_mail.waiting + acquisition.data.first_window.waiting + acquisition.data.history.counts.waiting > 0);
-  const handledToday = handled.data?.today ?? 0;
   const now = useNow();
   const today = todayOn(now);
   const items = arrived.data?.items ?? [];
@@ -198,16 +182,19 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
   // Automatic mail that gave the person nothing is counted on one line, which opens exactly those messages.
   const quiet = arrived.data?.quiet ?? 0;
   const [quietOpen, setQuietOpen] = useState(false);
-  const quietMail = useQuery({ queryKey: ["today", "arrived", side ?? "", narrowed?.from ?? "", narrowed?.to ?? "", "quiet"], queryFn: () => api.arrived(side, narrowed, true), enabled: quietOpen && quiet > 0 });
+  const quietMail = useQuery({ queryKey: ["today", "arrived", side ?? "", "", "", "quiet"], queryFn: () => api.arrived(side, null, true), enabled: quietOpen && quiet > 0 });
 
-  // The card holds a few lines and one line for the rest, so the rail is never longer than the queue beside it.
+  // The card holds a few messages and one line for everything else, so the rail is never longer than the queue beside it.
   const [all, setAll] = useState(false);
   const railRows = useRailRows();
   const shown = all ? items : items.slice(0, railRows);
-  const more = total - shown.length;
+  const whole = all || items.length <= railRows;
+  // A check that couldn't read a mailbox is said at once, never behind See all.
+  const check = acquisition.data?.last_check;
+  const held = !!check && check.failed + check.offline + check.throttled > 0;
   // The line counts today's messages. A list that was cut before it reached yesterday can't tell, so the count of the whole day is asked for.
   const listedToday = items.filter((m) => clockDay(m.received) === today).length;
-  const cut = !narrowed && total > items.length && listedToday === items.length;
+  const cut = total > items.length && listedToday === items.length;
   const wholeDay = useQuery({
     queryKey: ["today", "arrived", side ?? "", today, "", "count"],
     queryFn: () => api.arrived(side, { from: startOf(today), to: startOf(addDays(today, 1)) }),
@@ -238,12 +225,13 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
   const failed = [...new Set([...failedReads(watch.data ?? [], "mail").map((s) => mailboxName(s.label, s.account)), ...unreadable.filter((p) => p.read_state !== "stale").map((p) => mailboxName(p.label))])];
   const stale = unreadable.filter((p) => p.read_state === "stale").map((p) => mailboxName(p.label));
   const wrong = wrongText(failed, stale, arrived.isError, wording);
-  const drawn = wrong !== "" || !!narrowed || cameToday > 0 || beingRead;
+  const drawn = wrong !== "" || cameToday > 0 || beingRead;
 
   const messageRow = (message: S["ArrivedView"], i: number) => {
-    // What it is called and when, and under it who it is from. The address, the side, the mailbox and the others that hold the thread are the sender's tooltip.
+    // What it is called, and under it when it came and who it is from: the name, with the site they write from when nobody known has the
+    // address. The whole address, the side, the mailbox and the others that hold the thread are that line's tooltip.
     const also = (message.also_in ?? []).map(sourceName).filter(Boolean);
-    const sender = senderShown(message.sender, message.sender_known === false ? message.sender_address : null, t);
+    const sender = senderShown(message.sender, message.sender_known === false ? siteOf(message.sender_address) : null, t);
     const on = (message.sides ?? []).map((id) => asSides.find((side) => side.id === id)?.name).filter((name): name is string => !!name);
     const from = [message.sender_address, listOf(on), sourceName(message.source), also.length > 0 ? t("today.arrived.also_in", { names: listOf(also) }) : ""].filter(Boolean).join(" · ");
     const site = !message.saved && message.link ? domainOf(message.link) : null;
@@ -253,15 +241,14 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
         <span className={styles.title} data-title="" title={site ? `${message.title} (${site})` : message.title}>
           {message.saved ? (
             <a href={viewHref(recordView("source", message.saved))}>{keepNumber(message.title)}</a>
-          ) : message.link ? (
-            <SafeLink label={keepNumber(message.title)} url={message.link} />
+          ) : site && message.link ? (
+            <a href={message.link} target="_blank" rel="noopener noreferrer">
+              {keepNumber(message.title)}
+            </a>
           ) : (
             keepNumber(message.title)
           )}
         </span>
-        <time className={styles.when} dateTime={message.received}>
-          {received(message.received)}
-        </time>
         <RowMenu
           label={message.title}
           actions={[
@@ -271,7 +258,8 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
           ]}
         />
         <span className={styles.sender} title={from || undefined}>
-          {sender}
+          <time dateTime={message.received}>{received(message.received)}</time>
+          {sender && ` · ${sender}`}
         </span>
       </li>
       <FailedSaveLine failedId={message.snapshot} asItem className="tb-failed" />
@@ -281,7 +269,6 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
 
   const card = (
     <>
-    <PointedTo />
     <RailPanel
       id="arrived"
       title={t("today.arrived.title")}
@@ -290,30 +277,13 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
       summary={
         !arrived.data || arrived.isPlaceholderData
           ? ""
-          : narrowed
-            ? tn("today.arrived.count", total)
-            : cameToday > 0
-              ? tn("today.arrived.today", cameToday)
-              : beingRead
-                ? t("today.arrived.folded.reading")
-                : t("today.arrived.folded.none")
-      }
-      footer={
-        handledToday > 0 ? (
-          <a href={viewHref("work/handled")} data-handled-today="">
-            {t("today.handled", { n: handledToday })}
-          </a>
-        ) : undefined
+          : cameToday > 0
+            ? tn("today.arrived.today", cameToday)
+            : beingRead
+              ? t("today.arrived.folded.reading")
+              : t("today.arrived.folded.none")
       }
     >
-      {narrowed && (
-        <p tabIndex={-1} className="tb-meta" data-came-in-window="">
-          {t("today.arrived.window")} ·{" "}
-          <Button variant="quiet" size="sm" onClick={showAllCameIn}>
-            {t("today.arrived.window.all")}
-          </Button>
-        </p>
-      )}
       {checking && (
         <p className="tb-meta" role="status" data-checking="">
           {t("today.arrived.checking_status")}
@@ -349,12 +319,12 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
           </ul>
           {items.length > railRows && (
             <MoreButton open={all} onPress={() => setAll(!all)}>
-              {all ? t("today.arrived.fewer") : tn("today.arrived.more", more)}
+              {all ? t("today.arrived.fewer") : t("today.arrived.all", { n: total })}
             </MoreButton>
           )}
         </>
       )}
-      {quiet > 0 && arrived.data && !arrived.isPlaceholderData && (
+      {whole && quiet > 0 && arrived.data && !arrived.isPlaceholderData && (
         <div data-came-in-quiet="">
           <MoreButton open={quietOpen} onPress={() => setQuietOpen(!quietOpen)}>
             {tn("today.arrived.quiet", quiet)}
@@ -369,7 +339,7 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
             ))}
         </div>
       )}
-      {acquisition.data?.last_check && <LastCheckLine check={acquisition.data.last_check} stillReading={stillReading} />}
+      {check && (whole || held) && <LastCheckLine check={check} stillReading={stillReading} />}
     </RailPanel>
     </>
   );

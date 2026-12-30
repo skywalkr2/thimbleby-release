@@ -943,3 +943,18 @@ test("an answer in Ask names the change that still waits under it, in a first an
     "Not done yet, waiting for your answer: Add the rule: halls are booked by phone.",
   ]);
 });
+
+test("a question that ended with nothing to read says so and why, and asks again with one press (S-3185)", async () => {
+  const user = userEvent.setup();
+  const { calls } = open(
+    [ask("ASK-1", { question: "How is my book?", state: "review", unanswered: "not_backed" }), ask("ASK-2", { question: "And the cover?", state: "review", unanswered: "nothing" })],
+    { "POST ask": () => ({ id: "ASK-3" }) },
+  );
+  const row = await item("How is my book?");
+  expect(within(row).getByText("No answer")).toBeInTheDocument();
+  expect(within(row).queryByText("Ready to review")).toBeNull();
+  expect(within(row).getByText("Helper wrote an answer, but the words it quoted aren't in anything you have saved, so it isn't shown.")).toBeInTheDocument();
+  expect(within(await item("And the cover?")).getByText("Helper finished without writing an answer.")).toBeInTheDocument();
+  await user.click(within(row).getByRole("button", { name: "Ask again" }));
+  await waitFor(() => expect(sent(calls, "POST ask")).toMatchObject({ question: "How is my book?" }));
+});

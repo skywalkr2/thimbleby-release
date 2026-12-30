@@ -262,7 +262,7 @@ test("the search icon on a phone opens the search field in a strip under the hea
   const field = screen.getByRole("searchbox");
   expect(field).toHaveAttribute("placeholder", "Search or ask Helper");
   await user.click(field);
-  await user.click(screen.getByRole("button", { name: "Ask Helper" }));
+  await user.click(screen.getByRole("button", { name: "Ask Helper, or read earlier answers" }));
   expect(onAsk).toHaveBeenCalledWith("");
 });
 

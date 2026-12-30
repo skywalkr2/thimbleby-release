@@ -256,6 +256,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             created_at=str(q.data["created_at"]),
             changeset=q.data.get("changeset"),
             answer=answer,
+            unanswered=conversation.unanswered(view, q),
             verdict=verdict,
             verdict_signal=standing.id if standing is not None else None,
             proposals=[

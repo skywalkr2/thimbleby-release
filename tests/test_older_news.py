@@ -4,7 +4,7 @@ the same whichever message is read first, and nobody is asked about old news."""
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 
@@ -19,6 +19,14 @@ from tests.test_set_aside import NOW, mail
 
 ORDERS = pytest.mark.parametrize("newest_first", [False, True], ids=["as sent", "newest first"])
 WHO = "dana@printer.example.com"
+#: Days ahead of the day the test runs, so none of them has passed whenever it does.
+SOON, LATER, LAST = ((NOW + timedelta(days=n)).date().isoformat() for n in (9, 16, 20))
+
+
+def said(day):
+    """A day as a message writes it: "January 8"."""
+    written = date.fromisoformat(day)
+    return f"{written:%B} {written.day}"
 
 
 def asks(quote, **op):
@@ -82,9 +90,12 @@ class Mailbox:
     def get(self, record_id, kind="action"):
         return self.store.read().get(kind, record_id).data
 
+    def waiting(self):
+        changes = self.store.read().list("changeset")
+        return [o["op"]["op"] for c in changes for o in c.data["ops"] if o["status"] == "held"]
+
     def nothing_asked(self):
-        waiting = [o for c in self.store.read().list("changeset") for o in c.data["ops"] if o["status"] == "held"]
-        assert waiting == []
+        assert self.waiting() == []
 
 
 @pytest.fixture
@@ -103,22 +114,22 @@ def said_earlier(ops):
 @pytest.mark.parametrize("subject", ["Cover files", "Re: Cover files"], ids=["another message", "one conversation"])
 def test_the_day_the_newest_message_gives_a_to_do_stands(box, newest_first, subject):
     todo = box.todo()
-    old, new = "Send the cover files by January 8.", "Send the cover files by January 19 instead."
+    old, new = f"Send the cover files by {said(SOON)}.", f"Send the cover files by {said(LAST)} instead."
     late = box.both(
         newest_first,
-        ("k1", 50, old, asks(old, op="action.move", id=todo, due_words="by January 8", due="2027-01-08")),
+        ("k1", 50, old, asks(old, op="action.move", id=todo, due_words=f"by {said(SOON)}", due=SOON)),
         (
             "k2",
             10,
             new,
-            asks(new, op="action.move", id=todo, due_words="by January 19", due="2027-01-19"),
+            asks(new, op="action.move", id=todo, due_words=f"by {said(LAST)}", due=LAST),
         ),
     )
-    assert box.get(todo)["due"] == "2027-01-19"
+    assert box.get(todo)["due"] == LAST
     box.nothing_asked()
     if newest_first:
         said_earlier(late)
-        assert "due 2027-01-19, set by a message of" in box.packet
+        assert f"due {LAST}, set by a message of" in box.packet
 
 
 @ORDERS
@@ -160,23 +171,35 @@ def test_the_newest_number_is_the_fact_in_use_and_the_older_one_its_history(box,
 
 
 @ORDERS
-def test_an_older_message_does_not_end_what_a_newer_one_asks_again(box, newest_first):
+@pytest.mark.parametrize(
+    "new, heard",
+    [
+        ("The cover files came damaged, please send them again.", "They came damaged: send them again."),
+        ("The cover files look great, thank you.", "They look great."),
+    ],
+    ids=["says otherwise", "agrees"],
+)
+def test_an_ending_its_sender_wrote_about_again_later_is_asked_about_in_either_order(box, newest_first, new, heard):
+    """The news may agree or not, which only the person can say: the to-do stays open and the question stays."""
     todo = box.todo()
-    old, new = "We got the cover files, all done.", "The cover files came damaged, please send them again."
+    old = "We got the cover files, all done."
     late = box.both(
         newest_first,
         ("k1", 50, old, asks(old, op="action.close", id=todo)),
-        ("k2", 10, new, asks(new, op="action.news", id=todo, text="They came damaged: send them again.")),
+        ("k2", 10, new, asks(new, op="action.news", id=todo, text=heard)),
     )
     if newest_first:
-        said_earlier(late)
-    else:
-        assert late[0]["status"] == "held"  # asked, until the newer message was read
-        held_lapse.settle(box.store)
-    still = [
-        a for a in box.store.read().list("action") if a.data["status"] == "open" and "cover files" in a.data["text"]
-    ]
-    assert len(still) == 1
+        assert "wrote about it again" in late[0]["reason"]
+    held_lapse.settle(box.store)
+    assert box.get(todo)["status"] == "open"
+    assert box.waiting() == ["action.close"]
+
+
+def test_an_ending_older_than_the_to_dos_new_day_is_still_old_news(box):
+    todo = box.todo()
+    old, new = "We got the cover files, all done.", f"Send the new cover files by {said(LATER)}."
+    box.reads("k2", 10, new, asks(new, op="action.move", id=todo, due_words=f"by {said(LATER)}", due=LATER))
+    said_earlier(box.reads("k1", 50, old, asks(old, op="action.close", id=todo)))
     box.nothing_asked()
 
 
@@ -188,22 +211,22 @@ def test_a_day_the_person_set_by_hand_is_still_asked_about(box):
     apply_as_person(
         box.store,
         box.cfg,
-        [RecordSetOp(op="record.set", kind="action", id=todo, field="due", value="2027-01-15")],
+        [RecordSetOp(op="record.set", kind="action", id=todo, field="due", value=LATER)],
         "Set",
     )
-    old = "Send the cover files by January 8."
-    (op,) = box.reads("k1", 50, old, asks(old, op="action.move", id=todo, due_words="by January 8", due="2027-01-08"))
+    old = f"Send the cover files by {said(SOON)}."
+    (op,) = box.reads("k1", 50, old, asks(old, op="action.move", id=todo, due_words=f"by {said(SOON)}", due=SOON))
     assert op["status"] == "held"
-    assert box.get(todo)["due"] == "2027-01-15"
+    assert box.get(todo)["due"] == LATER
 
 
 def test_an_older_message_still_fills_a_day_nobody_gave(box):
     todo = box.todo()
-    new, old = "The cover files matter to us.", "Send the cover files by January 8."
+    new, old = "The cover files matter to us.", f"Send the cover files by {said(SOON)}."
     box.reads("k2", 10, new, asks(new, op="action.news", id=todo, text="They matter to the printer."))
-    (op,) = box.reads("k1", 50, old, asks(old, op="action.move", id=todo, due_words="by January 8", due="2027-01-08"))
+    (op,) = box.reads("k1", 50, old, asks(old, op="action.move", id=todo, due_words=f"by {said(SOON)}", due=SOON))
     assert op["status"] == "applied"
-    assert box.get(todo)["due"] == "2027-01-08"
+    assert box.get(todo)["due"] == SOON
 
 
 def test_a_message_read_late_is_shown_the_newer_ones_of_its_conversation(box):
@@ -241,9 +264,9 @@ def test_an_older_message_that_asks_for_something_else_still_makes_its_to_do(box
 
 
 def test_an_older_message_gives_the_day_a_to_do_was_made_without(box):
-    new, old = "Please send the cover files.", "Send the cover files by January 8."
+    new, old = "Please send the cover files.", f"Send the cover files by {said(SOON)}."
     (made,) = box.reads("k2", 10, new, asks(new, op="action.add", text="Send the cover files", owners=[box.me]))
     todo = made["records"][0]["id"]
-    (op,) = box.reads("k1", 50, old, asks(old, op="action.move", id=todo, due_words="by January 8", due="2027-01-08"))
-    assert box.get(todo)["due"] == "2027-01-08", op["reason"]
+    (op,) = box.reads("k1", 50, old, asks(old, op="action.move", id=todo, due_words=f"by {said(SOON)}", due=SOON))
+    assert box.get(todo)["due"] == SOON, op["reason"]
     assert "taken off hold" not in box.packet

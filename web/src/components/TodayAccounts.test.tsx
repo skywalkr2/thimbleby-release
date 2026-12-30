@@ -177,7 +177,7 @@ test("Came in says the side a message is on and its mailbox in the sender's tool
   show([], [mail("m1", "Lease for the studio", "mail-b", { sides: [SECOND.project], sender: "Pat Sample" }), mail("m2", "Newsletter nobody placed", "mail-c", { sides: [] })]);
   const card = await came();
   const placed = (await within(card).findByText("Lease for the studio")).closest("li") as HTMLElement;
-  expect(within(placed).getByText("Pat Sample")).toHaveAttribute("title", expect.stringContaining("Lantern Row Studio"));
+  expect(within(placed).getByText(/Pat Sample$/)).toHaveAttribute("title", expect.stringContaining("Lantern Row Studio"));
   const unplaced = within(card).getByText("Newsletter nobody placed").closest("li") as HTMLElement;
   expect(card).not.toHaveTextContent("@example.com");
   expect(unplaced.querySelector("[title]:not([data-title])")).toHaveAttribute("title", expect.stringContaining("casey@example.com"));

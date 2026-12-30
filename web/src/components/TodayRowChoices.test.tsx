@@ -99,11 +99,13 @@ test("a line with one status word its group already says does not say it again",
   expect(found.textContent?.match(/Look over/g)?.length).toBe(1 + within(found).queryAllByRole("button", { name: /^Look over/ }).length);
 });
 
-test("a line whose title starts with its type's word shows no label, and what came in while away is looked over, never decided", async () => {
-  show([line("away", { key: "away", group: "decide", count: 2 })]);
-  const away = await screen.findByRole("group", { name: "Look over the 2 things that came in while you were away" });
-  expect(away.querySelector("[data-row-type]")).toBeNull();
-  expect(within(away).queryByText("Decide")).toBeNull();
+test("a line about what couldn't be read says to look for it, never to decide", async () => {
+  show([line("decision", { key: "question:Q-9", state: "unread", text: "Look for the 1 item in Your inbox that couldn't be read", question: "Q-9" })]);
+  const found = await screen.findByRole("group", { name: "Look for the 1 item in Your inbox that couldn't be read" });
+  expect(found.querySelector("[data-row-type]")).toBeNull();
+  expect(within(found).queryByText("Decide")).toBeNull();
+  expect(within(found).queryByText("Decision")).toBeNull();
+  expect(within(found).queryByRole("button", { name: /^Answer/ })).toBeNull();
 });
 
 test("the lines of many people to send are one line, with the people and items counted, that opens Follow-ups", async () => {

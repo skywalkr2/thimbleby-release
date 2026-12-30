@@ -37,7 +37,6 @@ LATER: dict[str, str] = {
     "overdue": "tomorrow",
     "capacity": "tomorrow",
     "since_yesterday": "tomorrow",
-    "away": "tomorrow",
     "meeting_prep": "tomorrow",
     "meeting_capture": "tomorrow",
 }

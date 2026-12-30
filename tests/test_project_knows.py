@@ -185,6 +185,19 @@ def test_terms_are_those_for_the_project_and_those_its_words_use_marked_by_how_s
     assert rows[used]["meaning"] == "it means something" and rows[used]["confidence"] == "assumed"
 
 
+def test_a_term_of_the_side_above_is_listed_only_where_the_words_use_it(env):
+    store, cfg = env
+    side = project(store, name="The side")
+    area = project(store, name="An area on it", parent=side)
+    used = term(store, "bleed", "assumed", project=side)
+    unrelated = term(store, "gutter", "assumed", project=side)
+    own = term(store, "spine", "assumed", project=area)
+    make(store, "fact", {"text": "The bleed is 0.125 in.", "project": area})
+    assert {t["id"] for t in seen(store, cfg, area)["terms"]} == {own, used}
+    # The side's own page still lists every term kept for it.
+    assert {t["id"] for t in seen(store, cfg, side)["terms"]} == {used, unrelated}
+
+
 def test_a_term_that_is_still_a_proposal_is_not_in_the_glossary_but_an_unknown_one_is_still_unknown(env):
     store, cfg = env
     prj = project(store, status="On track", phase="Design", target="2027-01-10", owner=ME["id"], summary="A book.")

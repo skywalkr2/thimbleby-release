@@ -518,3 +518,19 @@ def earlier(store: Any, cfg: Any, request: Any) -> str:
         gone = ", which isn't shown here" if before[-1].id in apart else ""
         parts.append(f"- The message below is their reply to your last question{gone}.")
     return "\n".join(parts)
+
+
+def unanswered(view: Any, request: Any) -> str | None:
+    """Why a question that has ended has no answer to read, or None when it has one or is still under way: the answer's
+    quotes stood nowhere in the material (`not_backed`), something was changed without a word of answer (`changed`), or
+    nothing came of it (`nothing`)."""
+    data = request.data
+    if data.get("task") != "ask" or data.get("state") not in ("review", "done"):
+        return None
+    if any(view.find(kind, {"request": request.id}) for kind in ("answer", "setting_proposal", "report")):
+        return None
+    changeset = view.get("changeset", data["changeset"]) if data.get("changeset") else None
+    ops = changeset.data["ops"] if changeset is not None else []
+    if any((o.get("op") or {}).get("op") == "answer" for o in ops):
+        return "not_backed"
+    return "changed" if any(o.get("status") in ("applied", "held", "undone") for o in ops) else "nothing"

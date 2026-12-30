@@ -43,6 +43,18 @@ def own_references(texts: Iterable[str], words: Iterable[str]) -> set[str]:
     """The numbers an input only ever gives as the reference of a request or a case ("Service Request # 40871262"), each
     by its key. From a company other than the one a to-do's number came from, such a number is that company's own name
     for the matter and says nothing about another order."""
+    led, plain = _led(texts, words)
+    return led - plain
+
+
+def given_as(texts: Iterable[str], words: Iterable[str]) -> set[str]:
+    """The numbers some texts give right after one of these words at least once ("Order number: 27-10482-55310"), each
+    by its key: never a customer number or a phone number that stands at the foot of every mail."""
+    return _led(texts, words)[0]
+
+
+def _led(texts: Iterable[str], words: Iterable[str]) -> tuple[set[str], set[str]]:
+    """The long numbers that stand right after one of these words, and those that stand elsewhere, each by its key."""
     leads = {w.casefold() for w in words}
     led: set[str] = set()
     plain: set[str] = set()
@@ -53,7 +65,7 @@ def own_references(texts: Iterable[str], words: Iterable[str]) -> set[str]:
                 continue
             before = re.findall(r"[^\W\d_]+", clean[max(0, match.start() - 30) : match.start()].casefold())[-2:]
             (led if leads.intersection(before) else plain).add(key(match[0]))
-    return led - plain
+    return led, plain
 
 
 def another_order(todo: str, step: list[str | None], references: Iterable[str] = ()) -> tuple[str, str] | None:
@@ -93,6 +105,13 @@ def on_file(view: Any) -> set[str]:
 def _make(number: str) -> str:
     """How a number is built: which of its characters are digits and which are letters."""
     return "".join("0" if c.isdigit() else "a" for c in number)
+
+
+def made_like(numbers: dict[str, str], others: dict[str, str], real: set[str]) -> set[str]:
+    """The numbers built the way one of these orders' own is, digit for digit and dash for dash: another order's of the
+    same shop, though nothing calls it one."""
+    makes = {_make(written) for k, written in others.items() if k in real}
+    return {k for k, written in numbers.items() if _make(written) in makes}
 
 
 def as_written(value: str | None, texts: list[str], known: set[str]) -> str | None:

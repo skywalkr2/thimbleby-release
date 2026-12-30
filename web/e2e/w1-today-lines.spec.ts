@@ -1,5 +1,5 @@
 // Today's lines and choices the owner found on their install (S-0568, S-0576, S-0579, S-0574), in a browser at a laptop and a
-// phone width: the line for what arrived while the person was away, What changed with set-aside mail, the side question's
+// phone width: What changed with set-aside mail, the side question's
 // ticks, and the note box. The lists are answered here (the layout server holds none of these states), so the checks are of
 // the screens. It runs with the layout project's server.
 import { expect, type Page } from "@playwright/test";
@@ -13,50 +13,6 @@ const WIDTHS = [
 ];
 
 const line = (over: Record<string, unknown>) => ({ key: "x", group: "decide", kind: "decision", count: 1, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {}, ...over });
-const mail = (snapshot: string, title: string, received: string) => ({ snapshot, source: "src", title, received, version: 1, sides: [], also_in: [], sender: "Sender", unread: true });
-
-async function check1(page: Page, size: { width: number; height: number }) {
-    await page.setViewportSize(size);
-    await page.route("**/api/today/queue", (route) =>
-      route.fulfill({ json: [line({ key: "away", kind: "away", count: 2, at: "2026-11-17T22:30:00+00:00", since: "2026-11-18T08:00:00+00:00" })] }),
-    );
-    const all = [
-      mail("S1", "Parcel to collect", "2026-11-17T23:10:00+00:00"),
-      mail("S2", "Invoice for May", "2026-11-18T06:00:00+00:00"),
-      mail("S3", "Lunch on Friday", "2026-11-18T09:30:00+00:00"),
-    ];
-    // As the server does: with a stretch of time asked for, only what came in during it.
-    await page.route("**/api/today/arrived*", (route) => {
-      const asked = new URL(route.request().url()).searchParams;
-      const [from, to] = [asked.get("from"), asked.get("to")];
-      const items = all.filter((m) => (!from || Date.parse(m.received) >= Date.parse(from)) && (!to || Date.parse(m.received) <= Date.parse(to)));
-      return route.fulfill({ json: { items, total: items.length, mailboxes: [], left_out: 0, set_aside: 0 } });
-    });
-    await openScreen(page);
-    const row = page.getByRole("group", { name: "Look over the 2 things that came in while you were away" });
-    await expect(row).toBeVisible(LOADED);
-    await expect(row).not.toContainText("While you were away");
-    // The neutral tone, never the warning one, and no alarm colour or mark on the line.
-    await expect(row.locator("[data-state-mark]").first()).toHaveAttribute("data-tone", "neutral");
-    await expect(row.locator('[data-tone="warn"], [data-tone="danger"], [data-tone="need"]')).toHaveCount(0);
-    await row.getByRole("button", { name: "Look over" }).click();
-    const note = page.locator("[data-came-in-window]");
-    await expect(note).toBeVisible(LOADED);
-    await expect(note).toContainText("Showing what came in while you were away");
-    await expect(page.getByText("Parcel to collect")).toBeVisible();
-    await expect(page.getByText("Invoice for May")).toBeVisible();
-    await expect(page.getByText("Lunch on Friday")).toHaveCount(0);
-    await note.getByRole("button", { name: "Show all" }).click();
-    await expect(page.getByText("Lunch on Friday")).toBeVisible();
-}
-
-test("the line for what arrived while away is verb first and neutral, and its action opens Came in with only those items, at 1440px", async ({ page }) => {
-  await check1(page, WIDTHS[0]);
-});
-
-test("the line for what arrived while away is verb first and neutral, and its action opens Came in with only those items, at 390px", async ({ page }) => {
-  await check1(page, WIDTHS[1]);
-});
 
 const entry = (n: number, act: string) => ({
   ref: `r${n}`,
@@ -272,4 +228,44 @@ test("a new version is one row with what changed, Update and restart, Later and 
 
 test("a new version is one row with what changed, Update and restart, Later and Everything that changed, at 390px", async ({ page }) => {
   await check5(page, WIDTHS[1]);
+});
+
+/** The person's own path: the line on Today, its button, and a day set there. */
+async function giveDates(page: Page, size: { width: number; height: number }, attempt: string) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openScreen(page, "work/open");
+  const titles = ["Ask for the hall key", "Book the van", "Count the chairs"].map((text) => `${text} (${size.width}, try ${attempt})`);
+  const field = page.getByRole("textbox", { name: "Add a to-do" });
+  for (const title of titles) {
+    await field.fill(title);
+    await field.press("Enter");
+    await expect(field).toHaveValue("", LOADED);
+  }
+  const stored = async () => ((await (await page.request.get("api/open-items")).json()) as { actions: Array<{ id: string; text: string; due: string | null }> }).actions.filter((a) => titles.includes(a.text));
+  await expect.poll(async () => (await stored()).length, LOADED).toBe(3);
+  const ids = (await stored()).map((a) => a.id);
+  await page.route("**/api/today/queue", (route) => route.fulfill({ json: [line({ key: "needs_date", group: "decide", kind: "needs_date", count: 3, actions: ids })] }));
+  await page.setViewportSize(size);
+  await openScreen(page);
+  const row = page.locator("[data-queue-line='needs_date']");
+  await row.getByRole("button", { name: "Give them dates", exact: true }).click();
+  // The boxes stand on Today itself, in the window, and the page is still Today.
+  const boxes = page.getByRole("textbox", { name: /^Date for / });
+  await expect(boxes).toHaveCount(3, LOADED);
+  await expect(boxes.first()).toBeInViewport();
+  expect(page.url()).not.toContain("work/open");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/dates-${size.width}.png` });
+  await page.getByRole("textbox", { name: `Date for ${titles[1]}` }).fill("2027-03-04");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await stored()).find((a) => a.text === titles[1])?.due, LOADED).toBe("2027-03-04");
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/dates-after-${size.width}.png` });
+}
+
+test("the to-dos with no date open with their date boxes under the line on Today, and a day set there is saved, at 1440px (S-3182)", async ({ page }, info) => {
+  await giveDates(page, WIDTHS[0], `${info.retry + 1}.${info.repeatEachIndex + 1}`);
+});
+
+test("the to-dos with no date open with their date boxes under the line on Today, and a day set there is saved, at 390px (S-3182)", async ({ page }, info) => {
+  await giveDates(page, WIDTHS[1], `${info.retry + 1}.${info.repeatEachIndex + 1}`);
 });

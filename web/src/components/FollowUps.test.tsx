@@ -2254,3 +2254,16 @@ test("the To send tab counts the to-dos and questions to send, the unit of the m
   const tab = screen.getByRole("button", { name: "To send, 3 to-dos and questions" });
   expect(tab).toHaveTextContent("3");
 });
+
+test("what a read couldn't fetch has Done in place of an answer box, and Done can be undone", async () => {
+  const user = userEvent.setup();
+  const unread = { id: "Q-9", title: "Look for the 1 item in Your inbox that couldn't be read", text: "One that came up around Dec 30, 8:56 AM.", links: [], kind: "decision", status: "open", sent: null, waiting_days: null, chase_due: false, chases: 0, about: "watch_unreadable", options: [] } as unknown as S["FollowupQuestion"];
+  const calls = fakeApi({ "POST questions/Q-9/drop": () => ({ changeset: "CS-9" }), "POST changesets/CS-9/undo": () => ({ restored: [0], skipped: [] }), "GET people": () => [] });
+  renderApp(<DecisionRow question={unread} reveal={0} />);
+  expect(await screen.findByText(/One that came up around Dec 30/)).toBeInTheDocument();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST questions/Q-9/drop")).toBe(true));
+  expect(await screen.findByText("Done. It won't be brought up again.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Undo/ })).toBeInTheDocument();
+});

@@ -15,6 +15,10 @@ html[data-toasts][data-narrow] { scroll-padding-bottom: calc(var(--toast-h, 0px)
 /* On a setup step the footer covers the foot of the window: what the cursor reaches scrolls clear of it, and of the toasts above it. */
 html:has([data-step-footer=""]) { scroll-padding-bottom: calc(var(--step-footer-h, 0px) + var(--space-3)); }
 html[data-toasts]:has([data-step-footer=""]) { scroll-padding-bottom: calc(var(--step-footer-h, 0px) + var(--toast-h, 0px) + var(--space-6)); }
+/* Over words the mouse pointer stays an arrow (which still selects them): the text pointer means a place to type, so only fields have it, by
+   the browser's own rule, and one that can't be changed has the arrow too (S-3188). */
+body { cursor: default; }
+:where(input[readonly], textarea[readonly]) { cursor: default; }
 body { font-family: var(--font-ui); font-size: var(--text-md); line-height: var(--lh-md); }
 button, input, textarea, select { font: inherit; color: inherit; }
 /* No control is smaller than the target floor (WCAG 2.5.8). */

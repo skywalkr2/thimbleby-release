@@ -110,49 +110,33 @@ def keys(env, now, kinds=None):
 # ---- an input that comes in at night waits ----------------------------------------------------------
 
 
-def test_an_input_at_23_00_adds_no_line_until_09_00_the_next_working_day_then_shows_with_the_away_group(env):
+def test_an_input_at_23_00_adds_no_line_until_09_00_the_next_working_day_then_shows(env):
     _, _, store = env
     request = asks_go(store, at(MONDAY, 23))
     for now in (at(MONDAY, 23, 30), at(MONDAY + timedelta(days=1), 3), at(MONDAY + timedelta(days=1), 8, 59)):
         assert keys(env, now) == []
     tuesday = MONDAY + timedelta(days=1)
-    found = lines(env, at(tuesday, 9, 1))
-    assert [x.key for x in found] == ["away", f"go:{request}"]
-    away = found[0]
-    assert (away.kind, away.count) == ("away", 1) and datetime.fromisoformat(away.since) == at(tuesday, 9)
-    # It says when the first of them came in, so Came in can show what arrived between.
-    assert datetime.fromisoformat(away.at) == at(MONDAY, 23)
+    assert keys(env, at(tuesday, 9, 1)) == [f"go:{request}"]
 
 
-def test_an_input_at_10_00_shows_at_once_with_no_away_row(env):
+def test_an_input_at_10_00_shows_at_once(env):
     _, _, store = env
     request = asks_go(store, at(MONDAY, 10))
     assert keys(env, at(MONDAY, 10, 1)) == [f"go:{request}"]
     assert keys(env, at(MONDAY, 14)) == [f"go:{request}"]
 
 
-def test_what_waited_arrives_together_in_its_order_under_one_row_that_counts_them(env):
+def test_what_waited_arrives_together_in_its_order_and_no_row_counts_them(env):
     _, cfg, store = env
     first = asks_go(store, at(MONDAY, 22))
     question = asks_question(store, cfg, at(MONDAY, 23, 30))
     second = asks_go(store, at(MONDAY + timedelta(days=1), 5))
     assert keys(env, at(MONDAY + timedelta(days=1), 8)) == []
     found = lines(env, at(MONDAY + timedelta(days=1), 9, 30))
-    # The row first, then the lines as Today ranks them (a decision before a run waiting for its go).
-    assert [x.key for x in found] == ["away", f"question:{question}", f"go:{first}", f"go:{second}"]
-    assert found[0].count == 3
-    # One that arrived in hours the same morning joins the lines but is not one of those that waited.
+    # As Today ranks them (a decision before a run waiting for its go), each in its own place and nothing beside them.
+    assert [x.key for x in found] == [f"question:{question}", f"go:{first}", f"go:{second}"]
     fresh = asks_go(store, at(MONDAY + timedelta(days=1), 9, 15))
-    again = lines(env, at(MONDAY + timedelta(days=1), 9, 30))
-    assert again[0].count == 3 and f"go:{fresh}" in [x.key for x in again]
-
-
-def test_the_away_row_is_for_the_day_the_hours_started(env):
-    _, _, store = env
-    asks_go(store, at(MONDAY, 23))
-    tuesday = MONDAY + timedelta(days=1)
-    assert [x.kind for x in lines(env, at(tuesday, 16))] == ["away", "go"]
-    assert [x.kind for x in lines(env, at(tuesday + timedelta(days=1), 10))] == ["go"]
+    assert f"go:{fresh}" in keys(env, at(MONDAY + timedelta(days=1), 9, 30))
 
 
 def test_friday_nights_line_waits_until_monday(env):
@@ -163,7 +147,7 @@ def test_friday_nights_line_waits_until_monday(env):
     assert keys(env, at(FRIDAY + timedelta(days=2), 11)) == []
     monday = FRIDAY + timedelta(days=3)
     assert keys(env, at(monday, 8, 59)) == []
-    assert keys(env, at(monday, 9, 1)) == ["away", f"go:{request}"]
+    assert keys(env, at(monday, 9, 1)) == [f"go:{request}"]
 
 
 def test_a_decision_raised_from_a_message_that_came_in_at_night_waits_the_same_way(env):
@@ -190,7 +174,7 @@ def test_quiet_hours_inside_the_working_day_hold_a_line_until_they_end(tmp_path)
     try:
         request = asks_go(store, at(MONDAY, 12, 30))
         assert keys((ws, cfg, store), at(MONDAY, 12, 45)) == []
-        assert keys((ws, cfg, store), at(MONDAY, 13, 1)) == ["away", f"go:{request}"]
+        assert keys((ws, cfg, store), at(MONDAY, 13, 1)) == [f"go:{request}"]
     finally:
         store.close()
 
@@ -614,7 +598,7 @@ def test_what_comes_of_a_hand_in_shows_at_once_on_a_saturday_and_what_arrived_wa
 
 
 def test_what_is_held_can_be_shown_now_and_later_mail_still_waits(env):
-    """S-2845: the person asks to see it; nothing is counted as having waited when the hours begin."""
+    """S-2845: the person asks to see it; what comes in after that waits as before."""
     ws, cfg, store = env
     _makes(store, cfg, "question", _from_hand_in(store, own=False))
     noon = at(SATURDAY, 12)
@@ -623,5 +607,4 @@ def test_what_is_held_can_be_shown_now_and_later_mail_still_waits(env):
     assert held_for_hours(ws, store, cfg, noon)[0] == 0 and len(lines(env, noon)) == 1
     asks_question(store, cfg, at(SATURDAY, 13), "Which paper?")
     assert held_for_hours(ws, store, cfg, at(SATURDAY, 13, 5))[0] == 1
-    after = lines(env, at(MONDAY + timedelta(days=7), 9, 1))
-    assert [x.count for x in after if x.kind == "away"] == [1]
+    assert len(lines(env, at(MONDAY + timedelta(days=7), 9, 1))) == 2

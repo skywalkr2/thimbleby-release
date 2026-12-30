@@ -5955,10 +5955,6 @@ class QueueLineView(BaseModel):
     message has matched the copy); `since_yesterday` is what the assistant or a rule did that the person hasn't looked
     over, one line for all of it (`count` entries, counted by act in `outcome`; Look over opens GET
     /api/since-yesterday, and opening it is POST /api/since-yesterday/seen);
-    `away` is one row for the lines that waited for the person's working hours (or
-    for quiet hours to end) and arrived together with them (`count` of them, `since` the moment the hours began
-    and `at` when the first of them came in; Look over opens Came in with what arrived between the two; it goes
-    with the day);
     `escalate` suggests asking someone else about one thing (`text` its words, in `questions` or `actions` its id,
     `person` who hasn't answered, `count` the follow-ups it has had, `waiting_days` the days since the last word; Pick
     who is POST /api/questions/{id}/reroute for a question and POST /api/records/edit on the action's owners for an
@@ -6095,7 +6091,6 @@ class QueueLineView(BaseModel):
         "unfiled",
         "moved",
         "since_yesterday",
-        "away",
         "invitation",
         "called_off",
         "called_off_todos",
@@ -6407,6 +6402,7 @@ class QueueLineView(BaseModel):
             "diverged",
             "chosen",
             "unreadable",
+            "unread",
             "elsewhere",
             "taken",
             "changed",
@@ -6414,6 +6410,7 @@ class QueueLineView(BaseModel):
             "unset",
             "folder_missing",
             "unlocked",
+            "none",
             "key_pending",
             "place_asked",
             "never",
@@ -6473,7 +6470,8 @@ class QueueLineView(BaseModel):
         | None
     ) = Field(
         None,
-        description="For a draft_offer line: offered (the person decides), drafting (the draft is being written) or "
+        description="For a decision line: unread when it tells of what a read couldn't fetch, so there is nothing to "
+        "answer. For a draft_offer line: offered (the person decides), drafting (the draft is being written) or "
         "drafted (the pending message is in `offer_act`). For a date_reminder line: the kind of day, deadline, "
         "renewal, expiry, warranty or bill. For a "
         "cost_read_failed line: why the reads failed (auth, no_key, quota, rate_limited, provider_down, timeout, "
@@ -6650,14 +6648,19 @@ class QueueLineView(BaseModel):
     )
     at: datetime | None = Field(
         None,
-        description="For a reminder line: when it was set for, on the person's own clock (their time zone). For an "
-        "away line: when the first of the lines that waited came in. For a source_older_copy line: when the older "
+        description="For a reminder line: when it was set for, on the person's own clock (their time zone). For a "
+        "source_older_copy line: when the older "
         "copy the source serves was made.",
+    )
+    said: str | None = Field(
+        None,
+        description="For a decision or question line: the words the person last answered it with, when they changed "
+        "nothing and the question is still open.",
     )
     since: datetime | None = Field(
         None,
-        description="For an away line: when the working hours began and what waited arrived, on the person's own clock "
-        "(their time zone); `at` is then when the first of them came in.",
+        description="For a backup line whose folder isn't there: when the newest copy on this computer was made, on "
+        "the person's own clock (their time zone).",
     )
     late: bool | None = Field(
         None,
@@ -9063,6 +9066,12 @@ class AskView(BaseModel):
     created_at: str
     changeset: str | None = None
     answer: AnswerView | None = None
+    unanswered: Literal["not_backed", "changed", "nothing"] | None = Field(
+        None,
+        description="Why a question that has ended has no answer to read: the words the answer quoted stood nowhere in "
+        "what is saved, something was changed with no answer written, or nothing came of it. None when it has one, or "
+        "is still being worked on.",
+    )
     verdict: Literal["helpful", "not_helpful"] | None = Field(
         None, description="What the person said about the answer, when they did (and haven't taken back)."
     )

@@ -552,6 +552,7 @@ test("Since yesterday, with every kind of act and reason, says names, dates and 
   });
   const view = renderApp(<SinceYesterday onOpenRecord={vi.fn()} />);
   await screen.findByRole("group", { name: "What changed since yesterday" });
+  await userEvent.setup().click(screen.getByText(/^Show \d+ you have already seen$/));
   expect(screen.getAllByRole("listitem").length).toBeGreaterThanOrEqual(entries.length);
   sweep(view.container);
 });

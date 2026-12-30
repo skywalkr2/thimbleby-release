@@ -18,6 +18,7 @@ import { useMediaQuery } from "../lib/media";
 import { PANE_QUERY } from "../lib/widths";
 import { ListDetail } from "../ui/ListDetail";
 import { RecordPage } from "./RecordPage";
+import { Fold } from "../ui/Fold";
 import { Icon, type IconName } from "../ui/Icon";
 import { GroupLabel } from "../ui/GroupLabel";
 import { LoadFailed } from "../ui/LoadFailed";
@@ -87,6 +88,9 @@ const ACT_ICON: Record<Entry["act"], IconName> = {
   news: "inbox",
 };
 
+/** The key the new entries' "Show more" is counted under, beside the days'. */
+const NEW = "new";
+
 type Drawn = { status: "loading" } | { status: "failed" } | { status: "ready"; asOf: string; entries: Entry[]; rowsShown: number };
 
 export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string) => void }) {
@@ -125,7 +129,11 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
   const setAside = everything.length - entries.length;
   // The list is grouped by the day each thing was done, newest first; a day shows its first rows and the rest on "Show more".
   const days: Array<{ key: string; label: string; entries: Entry[] }> = [];
-  for (const e of entries) {
+  // What the person hasn't seen comes first, together; what they have seen is folded below it, so the list opens on what is
+  // new. With nothing new, what was seen is the list.
+  const fresh = entries.filter((e) => !e.seen);
+  const before = entries.filter((e) => e.seen);
+  for (const e of before) {
     const key = clockDay(e.when);
     const last = days[days.length - 1];
     if (last?.key === key) last.entries.push(e);
@@ -134,8 +142,36 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
   const pageRows = drawn.status === "ready" ? drawn.rowsShown : 25;
   const unseen = entries.filter((e) => !e.seen && CLOSES.has(e.act)).length;
   // The count is the one Today's line gives: what the person hasn't seen. Rows they have seen are listed too, and said apart.
-  const waiting = entries.filter((e) => !e.seen).length;
-  const looked = entries.length - waiting;
+  const waiting = fresh.length;
+  const looked = before.length;
+  const leave = (e: Entry) => setGone((g) => new Set([...g, e.ref]));
+  const showMore = (key: string, total: number) => (
+    <RowItem>
+      <Button variant="quiet" onClick={() => setMore((now) => ({ ...now, [key]: (now[key] ?? 0) + pageRows }))}>
+        {t("since.show_more", { n: Math.min(pageRows, total - pageRows - (more[key] ?? 0)) })}
+      </Button>
+    </RowItem>
+  );
+  const listed = (
+    <div className="since-days" data-wide-rows="" aria-label={fresh.length > 0 ? tn("since.count_seen", before.length) : t("since.list_label")} role="group">
+      {days.map((d) => {
+        const limit = pageRows + (more[d.key] ?? 0);
+        return (
+          <section key={d.key} data-since-day={d.key} aria-label={d.label}>
+            <GroupLabel as="h2" count={d.entries.length}>
+              {d.label}
+            </GroupLabel>
+            <RowList>
+              {d.entries.slice(0, limit).map((e) => (
+                <EntryRow key={e.ref} entry={e} onOpenRecord={openRecord(e)} onGone={() => leave(e)} />
+              ))}
+              {d.entries.length > limit && showMore(d.key, d.entries.length)}
+            </RowList>
+          </section>
+        );
+      })}
+    </div>
+  );
   return (
     <section className="panel-section" aria-labelledby="since-title">
       <ListDetail
@@ -181,6 +217,21 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
         </EmptyState>
       ) : (
         <>
+          {fresh.length > 0 && (
+            <div className="since-days" data-wide-rows="" aria-label={t("since.list_label")} role="group">
+              <section data-since-new="" aria-label={t("since.new")}>
+                <GroupLabel as="h2" count={fresh.length}>
+                  {t("since.new")}
+                </GroupLabel>
+                <RowList>
+                  {fresh.slice(0, pageRows + (more[NEW] ?? 0)).map((e) => (
+                    <EntryRow key={e.ref} entry={e} onOpenRecord={openRecord(e)} onGone={() => leave(e)} />
+                  ))}
+                  {fresh.length > pageRows + (more[NEW] ?? 0) && showMore(NEW, fresh.length)}
+                </RowList>
+              </section>
+            </div>
+          )}
           {setAside > 0 && (
             <RowList>
               <Row
@@ -196,32 +247,7 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
               />
             </RowList>
           )}
-          {entries.length > 0 && (
-        <div className="since-days" data-wide-rows="" aria-label={t("since.list_label")} role="group">
-          {days.map((d) => {
-            const limit = pageRows + (more[d.key] ?? 0);
-            return (
-              <section key={d.key} data-since-day={d.key} aria-label={d.label}>
-                <GroupLabel as="h2" count={d.entries.length}>
-                  {d.label}
-                </GroupLabel>
-                <RowList>
-                  {d.entries.slice(0, limit).map((e) => (
-                    <EntryRow key={e.ref} entry={e} onOpenRecord={openRecord(e)} onGone={() => setGone((g) => new Set([...g, e.ref]))} />
-                  ))}
-                  {d.entries.length > limit && (
-                    <RowItem>
-                      <Button variant="quiet" onClick={() => setMore((now) => ({ ...now, [d.key]: (now[d.key] ?? 0) + pageRows }))}>
-                        {t("since.show_more", { n: Math.min(pageRows, d.entries.length - limit) })}
-                      </Button>
-                    </RowItem>
-                  )}
-                </RowList>
-              </section>
-            );
-          })}
-        </div>
-          )}
+          {before.length > 0 && (fresh.length > 0 ? <Fold label={tn("since.show_seen", before.length)}>{listed}</Fold> : listed)}
         </>
       )}
       </ListDetail>

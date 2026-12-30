@@ -1097,7 +1097,7 @@ def _awaits_keep(o: dict[str, Any]) -> bool:
     or to say whether a bare "closed" meant done or no longer needed (design 6.7, 6.33): it is the op a case expects,
     waiting for the person, not one the checks doubted."""
     holds = [p for p in o.get("problems") or [] if p.get("severity") == "hold"]
-    waits = ("ending-confirm", CHOICE_CHECK, "repeat-confirm", "project-news")
+    waits = ("ending-confirm", "ending-heard-since", CHOICE_CHECK, "repeat-confirm", "project-news")
     return o["status"] == "held" and bool(holds) and all(p.get("check") in waits for p in holds)
 
 

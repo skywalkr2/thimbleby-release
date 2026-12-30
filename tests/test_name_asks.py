@@ -398,7 +398,7 @@ def test_a_shared_question_waits_only_while_every_message_in_it_would(desk, work
         head, *head.parts = lines
         held, on = [], []
         caused = causes([head], view, {}, {}, sources, mine=set)
-        out = keep_hours([head], caused, desk.cfg, now, Line, held, view, on)
+        out = keep_hours([head], caused, desk.cfg, now, held, view, on)
         return [x.key for x in out if x.kind == "who_is"], held, on
 
     both = [(BUSINESS_ID, friday), (PERSONAL_ID, saturday)]

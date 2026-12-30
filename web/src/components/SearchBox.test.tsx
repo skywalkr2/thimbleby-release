@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -83,6 +83,25 @@ test("the field is named for the assistant, and with nothing typed the one row i
   expect(rows).toHaveLength(1);
   await user.click(rows[0]);
   expect(onAsk).toHaveBeenCalledWith("");
+});
+
+test("a row works where a pressed button takes no focus: the press leaves the cursor in the field, so the list stays until the click lands (S-3186)", async () => {
+  const user = userEvent.setup();
+  const { onAsk, onOpenRecord } = open();
+  const field = screen.getByRole("searchbox");
+  // What WebKit does on a mouse press on a button: unless the press is refused, the field loses the cursor to nothing.
+  const press = (row: HTMLElement) => {
+    if (fireEvent.mouseDown(row)) act(() => field.blur());
+    expect(row).toBeInTheDocument();
+    fireEvent.mouseUp(row);
+    fireEvent.click(row);
+  };
+  await user.click(field);
+  press(screen.getByRole("button", { name: "Ask Helper, or read earlier answers" }));
+  expect(onAsk).toHaveBeenCalledWith("");
+  await user.type(field, "ladder");
+  press(await screen.findByRole("button", { name: /ladder-safety\.pdf/ }));
+  expect(onOpenRecord).toHaveBeenCalledTimes(1);
 });
 
 test("results drop down from the field and close on Escape; the field does not take the cursor by itself", async () => {

@@ -169,7 +169,7 @@ for (const width of [1440, 1200]) {
   });
 }
 
-test("Came in is one line until it is opened, then three messages, each its title on one line and its sender on the next, however long they are (S-3119)", async ({ page, baseURL }) => {
+test("Came in is one line until it is opened, then three messages, each its title on one line, with when it came and its sender on the next, however long they are (S-3119)", async ({ page, baseURL }) => {
   const titles = [
     "Your statement for the storage unit is ready, with a change to what it costs from February",
     "Reminder: maintenance on the building's water supply this Thursday between nine and noon",
@@ -190,6 +190,16 @@ test("Came in is one line until it is opened, then three messages, each its titl
     const found = await rows.evaluateAll((all) => all.map((row) => ({ height: Math.round(row.getBoundingClientRect().height), title: Math.round(row.querySelector("[data-title]")!.getBoundingClientRect().width) })));
     const path = shot(`came-in-long-${width}`);
     if (path) await page.screenshot({ path, fullPage: true });
+    // One left edge: the messages start where the card's name and the schedule's heading do.
+    const edge = await page.evaluate(() => {
+      const left = (el: Element | null | undefined) => {
+        const words = document.createRange();
+        words.selectNodeContents(el!);
+        return Math.round(words.getBoundingClientRect().left);
+      };
+      return [left(document.querySelector('[data-col="arrived"] button [class*="name"]')), left(document.querySelector("[data-message] [data-title]")), left(document.querySelector('[data-col="schedule"] h2 [class*="name"]') ?? document.querySelector('[data-col="schedule"] h2'))];
+    });
+    expect(Math.max(...edge) - Math.min(...edge), `${width}px ${edge}`).toBeLessThanOrEqual(1);
     for (const row of found) expect(row.height, `${width}px ${JSON.stringify(found)}`).toBeLessThanOrEqual(56);
     for (const row of found) expect(row.title, `${width}px ${JSON.stringify(found)}`).toBeGreaterThanOrEqual(150);
     expect((await places(page)).sideways, `${width}px sideways`).toBeLessThanOrEqual(0);

@@ -1344,14 +1344,15 @@ test("a review opens in a panel of its own, and the brief, the schedule and Came
   expect(rail.querySelector('[data-col="arrived"]')).not.toBeNull();
 });
 
-test("a message in the rail from an address nobody known has shows the address beside the name", async () => {
+test("a message in the rail from an address nobody known has shows the site it was written from beside the name, with the whole address in the tooltip", async () => {
   const address = "robin.sample@example.net";
   const sent = (): S["InboxView"] => ({ items: [{ snapshot: "SNAP-1", source: "mail-1", title: "Proof is ready", sender: "Robin Sample", sender_address: address, sender_known: false, received: new Date().toISOString(), unread: true, version: 1 }], total: 1, mailboxes: [{ source: "mail-1", count: 1 }], left_out: 0, set_aside: 0, quiet: 0 });
   show([decision], { "GET today/arrived": () => sent() });
   const rail = await screen.findByRole("group", { name: RAIL });
   await userEvent.click(await within(rail).findByRole("button", { name: /^Came in ./ }));
   const line = (await within(rail).findByText("Proof is ready")).closest("li")!;
-  expect(line).toHaveTextContent(`Robin Sample (${address})`);
+  expect(line).toHaveTextContent("Robin Sample (example.net)");
+  expect(within(line).getByText(/Robin Sample/)).toHaveAttribute("title", expect.stringContaining(address));
 });
 
 test("a message in the rail shows the sender's name only, with the address in the tooltip, and a meeting is one line with its whole title as the tooltip", async () => {
@@ -1361,8 +1362,7 @@ test("a message in the rail shows the sender's name only, with the address in th
   const rail = await screen.findByRole("group", { name: RAIL });
   await userEvent.click(await within(rail).findByRole("button", { name: /^Came in ./ }));
   await within(rail).findByText("Proof is ready");
-  const who = within(rail).getByText(/^Robin Sample/).closest<HTMLElement>("[title]")!;
-  expect(who).toHaveTextContent(/^Robin Sample/);
+  const who = within(rail).getByText(/Robin Sample$/).closest<HTMLElement>("[title]")!;
   expect(who).toHaveAttribute("title", address);
   expect(rail).not.toHaveTextContent(address);
   const title = await within(rail).findByText("Print sync");

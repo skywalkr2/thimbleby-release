@@ -61,6 +61,11 @@ for (const [width, bar, takes] of [[1290, false, "none"], [1290, true, "room"], 
       await expect(page.locator("[data-header-ask] > div:last-child")).toBeVisible();
       note(`the search for "${words}"`, await panelFaults(page, "[data-header-ask] > div:last-child"));
     }
+    // The list under the field opens what is pressed, also where a pressed button takes no focus (S-3186).
+    await box.fill("");
+    await box.click();
+    await page.locator("[data-header-ask] > div:last-child button").last().click();
+    await expect(page.locator("[data-ask-pane], [role='dialog']").first()).toBeVisible();
     await info.attach("faults", { body: found.join("\n") || "none", contentType: "text/plain" });
     expect(found).toEqual([]);
   });

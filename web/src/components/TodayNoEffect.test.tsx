@@ -111,3 +111,9 @@ test("Leave it reads again Today and what shows requests, and not a screen of ot
   // Today holds the settings for a meeting's usual length: they were read for that, and not again.
   expect(reads("GET settings")).toBe(before.settings);
 });
+
+test("a question I answered with words that changed nothing says them on its own line", async () => {
+  show([line("question", { key: "question:Q-3", text: "Is the update still needed?", question: "Q-3", said: "It hasn't come yet" })]);
+  const found = await screen.findByRole("group", { name: "Is the update still needed?" });
+  expect(found).toHaveTextContent("You said: “It hasn't come yet”, and it stays open");
+});

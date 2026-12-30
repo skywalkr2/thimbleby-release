@@ -99,25 +99,6 @@ def test_the_route_takes_the_span_and_the_side_and_refuses_what_it_cant_read(mai
         assert client.get(address, params={"from": "last week"}).status_code == 422
 
 
-def test_a_weekends_away_row_on_monday_opens_all_of_what_it_speaks_of(tmp_path):
-    """The row says since when; the list asked for with the row's own times holds the message that caused it and every
-    one after it, though most are older than the hours the card usually shows."""
-    from tests import test_release_hours as hours
-
-    ws, cfg, store = hours.build(tmp_path)
-    try:
-        evening, monday = hours.at(hours.FRIDAY, 18), hours.at(hours.FRIDAY + timedelta(days=3), 9, 5)
-        hours.asks_go(store, evening)
-        came(store, "shop", evening, *(evening + timedelta(hours=9 * n) for n in range(1, 7)))
-        (away,) = hours.lines((ws, cfg, store), monday, kinds={"away"})
-        since, until = (datetime.fromisoformat(moment) for moment in (away.at, away.since))
-        inbox = arrived(store, cfg, monday, since=since, until=until)
-        assert inbox.total == 7 and inbox.items[-1].received == evening.isoformat()
-        assert arrived(store, cfg, monday).total < 7, "the usual hours hold only some of them"
-    finally:
-        store.close()
-
-
 def test_mail_i_sent_never_came_in(mailboxes):
     """S-2820: a message the person sent is no row and is not counted, and a conversation they wrote in last stands by
     the newest message from somebody else."""

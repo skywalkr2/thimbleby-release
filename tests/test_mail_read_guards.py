@@ -219,10 +219,30 @@ def test_items_a_read_set_aside_are_recorded_and_the_person_gets_one_line_naming
         assert run["unreadable"] == bad
         (line,) = asked_about_unreadable(store)
         assert line.data["to"] == cfg.workspace.user.person and line.data["status"] == "open"
-        assert line.data["title"] == "Look at the 1 item in Board that couldn't be read"
+        assert line.data["title"] == "Look for the 1 item in Board that couldn't be read"
         assert "message 8 (it couldn't be read)" in line.data["text"]
         refresh(ws, store, cfg, "s", NOW_WATCH + timedelta(hours=1))
         assert len(asked_about_unreadable(store)) == 1, "the same items don't ask again"
+    finally:
+        store.close()
+
+
+def test_a_message_only_a_code_names_is_told_by_when_it_came_up_and_never_by_the_code(tmp_path):
+    """The person can look for the time in their mailbox; the service's own number and the kind of fault are no help."""
+    from engine import clock, today_queue
+    from engine.watch import refresh
+
+    bad = [{"key": "19f3ab27c4d5e6f8", "reason": "The message could not be read (outage)."}]
+    ws, cfg, store = watched(tmp_path, source(unreadable=bad))
+    try:
+        refresh(ws, store, cfg, "s", NOW_WATCH)
+        (line,) = asked_about_unreadable(store)
+        text = line.data["text"]
+        assert "19f3ab27c4d5e6f8" not in text and "outage" not in text and ".)" not in text and ".." not in text
+        assert f"one that came up around {clock.moment_words(NOW_WATCH, cfg)} (the message could not be read)" in text
+        assert line.data["resolves"]["items"][0]["key"] == "19f3ab27c4d5e6f8", "kept, so it isn't asked again"
+        (shown,) = [x for x in today_queue.queue(ws, store, cfg, NOW_WATCH) if x.question == line.id]
+        assert shown.state == "unread", "Today has nothing to answer here"
     finally:
         store.close()
 
@@ -246,7 +266,7 @@ def test_a_later_read_adds_to_the_same_line_and_a_read_with_none_leaves_it(tmp_p
         store = Store(ws.db_path, cfg=cfg)
         refresh(ws, store, cfg, "s", NOW_WATCH + timedelta(hours=1))
         (line,) = asked_about_unreadable(store)
-        assert line.data["title"] == "Look at the 2 items in Board that couldn't be read"
+        assert line.data["title"] == "Look for the 2 items in Board that couldn't be read"
         assert "message 8" in line.data["text"] and "message 9 (it has no Message-ID)" in line.data["text"]
     finally:
         store.close()

@@ -354,3 +354,13 @@ test("with no AI account the box says so and does not send", async () => {
   expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
   expect(calls.some((c) => c.route.startsWith("POST records"))).toBe(false);
 });
+
+test("a message on a record that ended with nothing to read says so, and sends the same words again with one press (S-3185)", async () => {
+  const user = userEvent.setup();
+  const calls = show([turn("1", { state: "review", unanswered: "nothing" })], { "POST records/action/ACT-1/conversation": () => ({ id: "REQ-5" }) });
+  const row = await screen.findByRole("listitem", { name: "Question 1" });
+  expect(within(row).getByText("No answer")).toBeInTheDocument();
+  expect(within(row).getByText("Helper finished without writing an answer.")).toBeInTheDocument();
+  await user.click(within(row).getByRole("button", { name: "Ask again" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST records/action/ACT-1/conversation")?.body).toEqual({ message: "Question 1" }));
+});

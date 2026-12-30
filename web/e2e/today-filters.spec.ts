@@ -127,22 +127,3 @@ test("with a line open at 1366 and something new waiting, going from one side to
   await expect.poll(() => drawn(page)).toEqual(keys(theirs));
   await noneSettledOrNew(page);
 });
-
-test("Look over closes the line open at 1366, so what came in is on screen with the cursor on its note", async ({ page, baseURL }) => {
-  const now = await serverNow(baseURL!);
-  const at = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
-  const away: Line = { ...base, key: "away", group: "decide", kind: "away", count: 1, at: at(10), since: at(1) };
-  const mail = { snapshot: "SNP-1", source: "SRC-mail", title: "Parcel to collect", received: at(5), version: 1, sides: [], also_in: [] };
-  await page.route("**/api/today/arrived*", (route) => route.fulfill({ json: { items: [mail], total: 1, mailboxes: [{ source: "SRC-mail", count: 1 }], left_out: 0, set_aside: 0 } }));
-  await serve(page, [away, decision(1)]);
-  await page.setViewportSize({ width: 1366, height: 900 });
-  await openScreen(page, "today");
-  await openLine(page, decision(1));
-  await page.getByRole("button", { name: "Look over" }).click();
-  const note = page.locator("[data-came-in-window]");
-  await expect(note).toBeVisible();
-  await expect(note).toBeFocused();
-  await expect(page.locator("[data-inset]")).toHaveCount(0);
-  await expect(page.getByText("Parcel to collect")).toBeVisible();
-  await shot(page, "look-over-1366");
-});

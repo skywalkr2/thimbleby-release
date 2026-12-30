@@ -5,7 +5,6 @@ import type { S } from "../lib/api";
 import { person, project } from "../lib/records-fixtures";
 import { fakeApi, findSideControl, pickSide, Refuse, renderApp, type Routes, snapshotOf, typeMoment } from "../test-utils";
 import { SideControl } from "../shell/SideControl";
-import { revealOrKeep } from "../lib/reveal";
 import { todayOn } from "../lib/dates";
 import { chooseFilters } from "../lib/open-items";
 import { dateAndTime } from "./ReminderLine";
@@ -1238,14 +1237,6 @@ test("the counts agree: the tab, the line under the title, the groups with the l
   expect(grouped + 1).toBe(7);
   // How many of the seven wait on the person is said once, in the line under the title, not in a footer.
   expect(document.querySelector("[data-need-count]")).toBeNull();
-});
-
-test("coming from Today's line about to-dos with no date, the first of them takes the cursor in its date field, not the first of the list", async () => {
-  api({}, { actions: mixed });
-  revealOrKeep("undated", "G-7");
-  renderApp(<OpenItems />);
-  const field = await screen.findByLabelText("Date for Print the agenda");
-  await waitFor(() => expect(field).toHaveFocus());
 });
 
 test("those that need a date are listed at the foot of the list under one line, with a date picker beside each and no button to press", async () => {

@@ -73,6 +73,14 @@ def lines(env, kind="no_effect"):
     return [line for line in queue(ws, store, cfg, NOW) if line.kind == kind]
 
 
+def elsewhere(store, qid):
+    """The question is somebody else's now, so it is no line of the person's Today."""
+    with store.transaction() as tx:
+        cur = tx.get("question", qid)
+        other = next(p.id for p in tx.list("person") if p.id != cur.data["to"])
+        tx.update("question", qid, {"to": other}, _PERSON, read_version=cur.version)
+
+
 def adds_a_question(cfg):
     op = {"op": "question.add", "to": cfg.workspace.user.person, "title": "Which Friday did you mean?"}
     return json.dumps({"summary": "Asked.", "ops": [op]})
@@ -118,6 +126,22 @@ def test_the_line_never_quotes_a_title_a_stranger_wrote_as_if_the_person_had(env
     assert strange not in note and qid in note
 
 
+def test_an_open_question_and_what_the_person_said_to_it_are_one_line(env):
+    """Told "I can't answer yet", the assistant changed nothing and the question is open again: one line, not two."""
+    ws, cfg, store = env
+    qid = ask(store, cfg)
+    request = answer(ws, store, cfg, qid, "It hasn't come yet, so I can't answer yet")
+    run(env, request, EMPTY)
+    back = redone(store, request)
+    run(env, back.id, EMPTY)
+    assert lines(env) == []
+    (line,) = [x for x in queue(ws, store, cfg, NOW) if x.question == qid]
+    assert line.kind == "question" and line.said == "It hasn't come yet, so I can't answer yet"
+    dismiss(store, back.id, store.read().get("request", back.id).version)
+    (line,) = [x for x in queue(ws, store, cfg, NOW) if x.question == qid]
+    assert line.said is None
+
+
 def test_a_second_empty_run_makes_the_line_with_the_persons_own_words_and_leave_it_ends_it(env):
     ws, cfg, store = env
     qid = ask(store, cfg)
@@ -128,6 +152,7 @@ def test_a_second_empty_run_makes_the_line_with_the_persons_own_words_and_leave_
     assert redone(store, back.id) is None  # never more than once
     stopped = store.read().get("request", back.id).data
     assert stopped["state"] == "needs_you" and stopped["no_effect"] is True
+    elsewhere(store, qid)
     (line,) = lines(env)
     assert line.text == WORDS and line.subject == "Which day suits the handover?"
     assert line.question == qid and line.request == back.id and line.group == "decide"
@@ -145,6 +170,7 @@ def test_a_correction_to_a_question_behaves_the_same(env):
     back = redone(store, request)
     assert back is not None and back.data["returned_from"] == request
     run(env, back.id, EMPTY)
+    elsewhere(store, qid)
     (line,) = lines(env)
     assert line.text == "Ask it of someone else instead" and line.question == qid
 

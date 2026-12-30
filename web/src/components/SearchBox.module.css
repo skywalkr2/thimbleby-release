@@ -30,6 +30,7 @@
 /* Asking is not a result: a rule above it sets it apart. */
 /* The question to ask is the last of the list and sticks to the foot of the scrolling panel, with its note under it. */
 .askItem { position: sticky; bottom: calc(-1 * var(--space-2)); z-index: 1; margin-top: var(--space-1); padding-top: var(--space-1); padding-bottom: var(--space-2); border-top: 1px solid var(--border); background: var(--surface); }
+.askItem:only-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .none { margin: 0; padding: var(--space-2) var(--space-3); color: var(--text-muted); font-size: var(--text-sm); }
 .note { display: block; padding: var(--space-1) var(--space-3) 0; color: var(--text-muted); font-size: var(--text-sm); }
 /* On a phone the page behind the panel is dimmed, so the panel is the one thing to read. */

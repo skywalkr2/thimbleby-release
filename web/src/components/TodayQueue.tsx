@@ -8,7 +8,6 @@ import { useReadiness } from "../lib/ai-ready";
 import { draftsNotes } from "../lib/drop-notes";
 import { newPress, stillWithTheLine } from "../lib/asked-focus";
 import { useAim } from "../lib/aim";
-import { narrowCameIn } from "../lib/came-in-window";
 import { levelBecause } from "../lib/level-because";
 import { useQuery } from "@tanstack/react-query";
 import { useOneChange } from "../lib/change-details";
@@ -941,7 +940,6 @@ const KIND_ICONS: Record<QueueLine["kind"], IconName> = {
   capacity: "calendar",
   clash: "calendar",
   tie: "calendar",
-  away: "calendar",
   called_off: "calendar",
   called_off_todos: "calendar",
   meeting_prep: "calendar",
@@ -1152,7 +1150,7 @@ export function useLineTitle(): (line: QueueLine) => string {
       case "escalate":
         return t("queue.escalate", { text: shortTitle(line.text ?? "").replace(/[?.!\s]+$/, "") });
       case "answer":
-        return t("queue.answer", { text: line.text ?? "" });
+        return t(line.state === "none" ? "queue.answer.none" : "queue.answer", { text: line.text ?? "" });
       case "stale":
         return line.count > 1 ? tn("queue.stale.folded", line.count, { days: line.waiting_days ?? 0 }) : t("queue.stale.one_named", { text: shortTitle(line.subject ?? "") });
       case "needs_date":
@@ -1220,8 +1218,6 @@ export function useLineTitle(): (line: QueueLine) => string {
         return t("queue.called_off_todos", { title: line.text ?? "" });
       case "quiet_promise":
         return t("queue.quiet_promise", { name, text: shortTitle(line.text ?? "") });
-      case "away":
-        return tn("queue.away", line.count);
       default:
         return line.text ?? line.kind;
     }
@@ -1349,17 +1345,12 @@ function QueueRow(props: {
   // The line's words, on one line (it is cut with an ellipsis, and the inspector has the rest). What came from outside is
   // said once in the inspector, never on a line.
   const meta = (...parts: Array<string | null | undefined | false>): ReactNode => parts.filter(Boolean).join(" · ");
-  // The line closes, and Came in opens at what came while the person was away.
-  const lookOver = () => {
-    props.onSelect(null);
-    narrowCameIn({ from: line.at ?? "", to: line.since ?? "" });
-  };
   const d: Described = (() => {
     switch (line.kind) {
       case "decision":
-        return { pill: t("queue.pill.decision"), tone: "need", meta: meta(what, afterMove(line, t), line.due && t("op.meta.due", { date: day(line.due) }), neededBy(line, t), ...awaiting(line, t)), primary: { label: t("queue.act.answer") }, menu: [] };
+        return { pill: t(line.state === "unread" ? "queue.pill.unread" : "queue.pill.decision"), tone: "need", meta: meta(what, line.said && t("queue.question.said", { words: line.said }), afterMove(line, t), line.due && t("op.meta.due", { date: day(line.due) }), neededBy(line, t), ...awaiting(line, t)), primary: { label: t(line.state === "unread" ? "queue.act.open" : "queue.act.answer") }, menu: [] };
       case "question":
-        return { pill: t("queue.pill.question"), tone: "need", meta: meta(what, afterMove(line, t), neededBy(line, t), ...awaiting(line, t)), primary: { label: t("queue.act.answer") }, menu: [] };
+        return { pill: t("queue.pill.question"), tone: "need", meta: meta(what, line.said && t("queue.question.said", { words: line.said }), afterMove(line, t), neededBy(line, t), ...awaiting(line, t)), primary: { label: t("queue.act.answer") }, menu: [] };
       case "who_is":
         return { pill: t("queue.pill.waiting"), tone: "warn", meta: meta(what, line.count > 1 && tn("queue.who_is.more", line.count - 1)), primary: { label: t("queue.act.pick") }, menu: [] };
       case "owner":
@@ -1947,10 +1938,10 @@ function QueueRow(props: {
       }
       case "answer":
         return {
-          pill: t("queue.pill.answer"),
-          tone: "neutral",
+          pill: t(line.state === "none" ? "queue.pill.answer.none" : "queue.pill.answer"),
+          tone: line.state === "none" ? "warn" : "neutral",
           meta: null,
-          primary: { label: t("queue.answer.open"), run: () => void (line.request && props.handlers.onOpenAnswer?.(line.request)) },
+          primary: { label: t(line.state === "none" ? "queue.answer.none.open" : "queue.answer.open"), run: () => void (line.request && props.handlers.onOpenAnswer?.(line.request)) },
           menu: [],
         };
       case "stale": {
@@ -1981,20 +1972,12 @@ function QueueRow(props: {
         };
       }
       case "needs_date":
-        // One line for all of them: it opens the to-dos, where "Needs a date" gives each a day, at the first of them. A single one opens on its own page.
+        // One line for all of them: they open under it, each with its date box.
         return {
           pill: t("queue.pill.needs_date"),
           tone: "neutral",
           meta: tn("queue.needs_date.meta", line.count),
-          primary: {
-            label: tn("queue.needs_date.open", line.count),
-            run: () => {
-              const first = line.actions?.[0];
-              if (line.count === 1 && first && props.handlers.onOpenRecord) return props.handlers.onOpenRecord("action", first);
-              if (first) revealOrKeep("undated", first);
-              props.handlers.onOpenView?.("work/open");
-            },
-          },
+          primary: { label: tn("queue.needs_date.open", line.count) },
           menu: [],
         };
       case "promise": {
@@ -2127,15 +2110,6 @@ function QueueRow(props: {
           groups: quietRow.groups,
         };
       }
-      case "away":
-        // The lines that waited are each in their own place; this one opens Came in, narrowed to what came in meanwhile.
-        return {
-          pill: t("queue.pill.away"),
-          tone: "neutral",
-          meta: undefined,
-          primary: line.at && line.since ? { label: t("queue.away.open"), run: lookOver } : null,
-          menu: [],
-        };
       default:
         // A kind the screen has no words for yet still shows, so nothing the engine ranks is hidden.
         return { pill: "", tone: "neutral", meta: meta(line.waiting), primary: null, menu: [] };
@@ -2262,7 +2236,7 @@ function QueueRow(props: {
       title={
         <>
           {/* Asking for an AI account is setting up, whatever group the waiting work came under: no "Decide" before it. */}
-          <RowType group={noAccount && line.kind === "first_go" ? "setup" : line.group} kind={line.kind} title={title} />
+          <RowType group={noAccount && line.kind === "first_go" ? "setup" : line.group} kind={line.state === "unread" ? "unread" : line.kind} title={title} />
           <span id={`${detailId}-title`} title={line.notes ?? undefined}>
             {title}
             {area}

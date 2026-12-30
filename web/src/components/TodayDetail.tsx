@@ -25,6 +25,7 @@ import { BatchDetail } from "./BatchDetail";
 import { DraftOfferDetail } from "./DraftOfferDetail";
 import { HeldDetail } from "./HeldDetail";
 import { MadeBy } from "./MadeBy";
+import { NeedsADate } from "./NeedsADate";
 import { OutsideStep } from "./OutsideStep";
 import { ProjectEndingDetail } from "./ProjectEndingDetail";
 import { ChangeRow, OpRow } from "./WhatChanged";
@@ -33,7 +34,7 @@ import { ItemList } from "../ui/ItemList";
 import { OnlyFirstFilled } from "../ui/rowContext";
 
 /** The kinds of line that open to items; the rest are a single act on the line itself. */
-const OPENS = new Set<QueueLine["kind"]>(["capacity", "clash", "decision", "question", "who_is", "owner", "held", "whose", "same_person", "draft_offer", "moved", "terms", "project_ending", "go", "refused", "failed", "review", "intake_review", "batches", "send", "nudge", "escalate", "promise"]);
+const OPENS = new Set<QueueLine["kind"]>(["capacity", "needs_date", "clash", "decision", "question", "who_is", "owner", "held", "whose", "same_person", "draft_offer", "moved", "terms", "project_ending", "go", "refused", "failed", "review", "intake_review", "batches", "send", "nudge", "escalate", "promise"]);
 
 export function opensItems(line: QueueLine): boolean {
   // The line that asks which side items belong to opens the list of sides to pick from.
@@ -88,6 +89,8 @@ function LineItems(props: { line: QueueLine; sendBack?: boolean; asked?: number;
       return <NudgeDetail line={line} />;
     case "escalate":
       return <EscalateDetail line={line} asked={props.asked} />;
+    case "needs_date":
+      return <DatesDetail line={line} asked={props.asked} />;
     case "capacity":
       return <CapacityDetail />;
     case "clash":
@@ -141,6 +144,22 @@ function OutsideNote(props: { line: QueueLine }) {
     <p className="hint" data-outside-note="">
       {kind === "email" ? t("queue.detail.outside.email") : kind === "email_sent" ? t("queue.detail.outside.email_sent") : kind === "calendar" ? t("queue.detail.outside.calendar") : t("queue.detail.outside.other")}
     </p>
+  );
+}
+
+/** The new to-dos with no date, each with its date box: the same rows as "Needs a date" on To-dos. */
+function DatesDetail(props: { line: QueueLine; asked?: number }) {
+  const items = useQuery({ queryKey: ["open-items"], queryFn: api.openItems });
+  const box = useRef<HTMLDivElement>(null);
+  useAskedFocus(box, "input", props.asked, !items.isPending);
+  if (items.isPending) return <Skeleton />;
+  const asked = new Set(props.line.actions ?? []);
+  const rows = (items.data?.actions ?? []).filter((a) => asked.has(a.id) && a.needs_date);
+  if (rows.length === 0) return <Gone />;
+  return (
+    <div ref={box}>
+      <NeedsADate rows={rows} kept={null} headless />
+    </div>
   );
 }
 
