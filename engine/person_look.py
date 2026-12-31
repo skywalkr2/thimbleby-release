@@ -816,6 +816,33 @@ def is_new(person: dict[str, Any]) -> bool:
     )
 
 
+#: For how many days after the person first saw them the list keeps saying who added somebody, with Undo.
+_SAID_FOR = 7
+
+
+def says_added(person: dict[str, Any], today: date) -> bool:
+    """Whether the list still says, with Undo, that the assistant added them: while they are new, and for a week after
+    the person first saw them there."""
+    seen = person.get("seen_at")
+    if is_new(person):
+        return True
+    if person.get("added_after") is None or not seen or person.get("unlisted") or person.get("forgotten_on"):
+        return False
+    return (today - date.fromisoformat(str(seen))).days < _SAID_FOR
+
+
+def mark_all_seen(store: Any, people: list[str], today: date) -> int:
+    """The person looked at the list with these people in it: none of them is new any more. How many were."""
+    seen = 0
+    with store.transaction() as tx:
+        for person_id in dict.fromkeys(people):
+            found = tx.get("person", person_id)
+            if found is not None and is_new(found.data):
+                tx.update("person", person_id, {"seen_at": today}, _SEEN, read_version=found.version)
+                seen += 1
+    return seen
+
+
 def mark_seen(store: Any, person_id: str, today: date) -> bool:
     """The person opened or changed an entry the assistant added: it is no longer new. Whether anything changed."""
     with store.transaction() as tx:

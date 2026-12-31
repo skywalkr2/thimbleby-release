@@ -1,5 +1,6 @@
 // The one "Filter by side" control (design 6.32, 7.1): in the header at every width from a tablet up, and in a strip of its own at
-// the top of the page on a phone. It names the side picked by its whole name (wrapping, never cut), with its dot, and opens a list
+// the top of the page on a phone. It names the side picked on one line, with its dot, a name too long for it cut there and whole on hover
+// and in the control's own name (a phone's strip wraps it instead), and opens a list
 // headed "Choose a side": All, Personal, each side in the person's order with its views under it, and Not assigned when a connection
 // serves no side. A choice is a radio, so the pick is told by its mark and not by color alone; it applies at once to every screen
 // (the one shared pick, lib/sides), and Done, Escape or a click outside closes the list. A radio says it is checked as it is picked,
@@ -115,7 +116,7 @@ export function SideControl(props: { strip?: boolean }) {
   const current = rows.find((r) => r.value === filter.picked) ?? rows[0];
   const name = current.full;
   return (
-    <div className={className} data-side-control="">
+    <div className={className} title={props.strip ? undefined : name} data-side-control="">
       <DialogTrigger isOpen={open} onOpenChange={setOpen}>
         <AriaButton className={styles.trigger} aria-label={t("sides.control.name", { name })} data-side-select="">
           <span className={styles.label}>

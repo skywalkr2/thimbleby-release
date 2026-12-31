@@ -66,7 +66,7 @@ button.gap:hover span { text-decoration-line: underline; text-underline-offset: 
   .head .gap { flex: 0 1 auto; order: 0; margin: 0; }
   .gap span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .head .headActions { flex: none; margin-left: auto; }
-  .line { display: grid; grid-template-columns: minmax(0, var(--measure)) minmax(calc(var(--space-12) * 3 + var(--space-10)), 1fr); gap: 0 var(--space-4); align-items: start; }
+  .line { display: grid; grid-template-columns: minmax(0, var(--measure)) minmax(calc(var(--space-12) * 4 + var(--space-6)), 1fr); gap: 0 var(--space-4); align-items: start; }
   .what { margin-right: 0; }
   .meta, .meta .over { line-height: var(--lh-md); }
 }

@@ -32,7 +32,7 @@ import { FormField } from "../ui/FormField";
 import { HeldDecision, RewordRule, ruleWords } from "./HeldDecision";
 import { ConversationSources } from "./ConversationSources";
 import { ConversationWork } from "./ConversationWork";
-import { NoAnswer, askState } from "./NoAnswer";
+import { NoAnswer, askState, askedSince } from "./NoAnswer";
 type Turn = S["AskView"];
 /** What became of a file or picture sent with a message. */
 type SentStatus = S["AttachedView"]["status"];
@@ -139,7 +139,7 @@ export function RecordConversation(props: { kind: string; id: string; about?: st
       {turns.length > 0 && (
         <RowList>
           {turns.map((turn) => (
-            <TurnRow key={turn.id} turn={turn} busy={busy} onAgain={() => void again(turn.question)} />
+            <TurnRow key={turn.id} turn={turn} busy={busy} onAgain={askedSince(turns, turn) ? undefined : () => void again(turn.question)} />
           ))}
         </RowList>
       )}
@@ -244,7 +244,7 @@ function HeldChange(props: { changeset: string; op: Op }) {
   );
 }
 
-function TurnRow(props: { turn: Turn; busy: boolean; onAgain: () => void }) {
+function TurnRow(props: { turn: Turn; busy: boolean; onAgain?: () => void }) {
   const { t, tn } = useWords();
   const total = useTotal();
   const act = useAct();
@@ -305,6 +305,7 @@ function TurnRow(props: { turn: Turn; busy: boolean; onAgain: () => void }) {
                 <Cites cites={turn.answer.cites} />
               </div>
             )}
+            {turn.answer.part_unbacked && <p className="hint">{t("ask.part_unbacked")}</p>}
           </div>
         )}
         {turn.unanswered && ops.length === 0 && <NoAnswer why={turn.unanswered} busy={props.busy} onAgain={props.onAgain} />}

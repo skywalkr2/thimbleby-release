@@ -284,3 +284,10 @@ test("while Drop or Correct is open on a question it is the only form there, and
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(await screen.findByRole("textbox", { name: "Your answer" })).toBeInTheDocument();
 });
+
+test("a question's menu offers only what can be done with it (S-3195)", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET people": () => [] });
+  renderApp(<DecisionRow question={question("Q-7", { may_change: ["drop"] })} reveal={0} />);
+  expect(await menuOf(user, "Which cover?")).toEqual(["Drop", "Correct Helper"]);
+});

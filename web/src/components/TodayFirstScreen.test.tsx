@@ -87,9 +87,9 @@ test("a backup that ran and then stopped is an At risk line", async () => {
   show([line("backup", { key: "backup", state: "overdue", age_hours: 100 })]);
   const found = await screen.findByRole("group", { name: "Back up your work" });
   expect(found).toHaveTextContent("Backup overdue");
-  // The row's type says it once; its status does not say the same word again.
+  // Its title starts with its own verb, so no word stands before it; its status says it is at risk, once.
   expect(within(found).getAllByText("At risk")).toHaveLength(1);
-  expect(within(found).getByText("At risk")).toHaveAttribute("data-row-type", "risk");
+  expect(found.querySelector("[data-row-type]")).toBeNull();
 });
 
 test("with no folder chosen the line's button opens the setup step", async () => {

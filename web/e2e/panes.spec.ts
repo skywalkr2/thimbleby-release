@@ -308,16 +308,23 @@ test.describe("Ask", () => {
     };
     // Each try asks its own words, so a second try doesn't meet the first one's rows.
     const mark = `${test.info().project.name} ${test.info().retry} ${test.info().repeatEachIndex}`;
+    // Each answer is background work the server does in its own time, so its row is waited for longer than a screen is.
+    const WORKED = { timeout: 25_000 };
     // The stand-in answers a question that has these words, from the guide; it files any other as a note.
     const answered = await send(`How do I set up backups? Then ask me back about ${mark}`);
-    await expect(answered.first().getByText("Based on")).toBeVisible();
+    await expect(answered.first().getByText("Based on")).toBeVisible(WORKED);
     const words = `Please leave me without an answer for ${mark}?`;
     const left = await send(words);
-    await expect(left.first().getByText("No answer", { exact: true })).toBeVisible();
+    await expect(left.first().getByText("No answer", { exact: true })).toBeVisible(WORKED);
     await expect(left.first().getByText("finished without writing an answer")).toBeVisible();
     await expect(left.first().getByText("Ready to review")).toHaveCount(0);
     await left.first().getByRole("button", { name: "Ask again" }).click();
-    await expect(left).toHaveCount(2);
+    // The question stands once, under its latest try, with the one way to ask again and what came of the earlier try in it (S-3205).
+    await left.getByRole("button", { name: "1 earlier try" }).click();
+    await expect(left.locator("[data-earlier-tries]").getByText("finished without writing an answer")).toBeVisible();
+    await expect(left.getByText("finished without writing an answer")).toHaveCount(2, WORKED);
+    await expect(left.getByRole("button", { name: "Ask again" })).toHaveCount(1);
+    await expect(left).toHaveCount(1);
   });
 
   test("the list under the search box opens what is pressed where a pressed button takes no focus, as in the Mac app (S-3186)", async ({ page }) => {

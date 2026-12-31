@@ -2282,6 +2282,9 @@ class FollowupQuestion(BaseModel):
     )
     about: str | None
     options: list[Option]
+    may_change: list[Literal["reword", "reroute", "drop"]] | None = Field(
+        None, description="What the person may do to it besides answering it; none when nothing limits it."
+    )
     origin: Origin | None = Field(None, description="Where the question came from, for its link.")
     from_outside: bool | None = Field(
         None,
@@ -2712,7 +2715,11 @@ class PersonView(BaseModel):
         description="For someone the assistant added by itself: how many messages the person had sent them by then.",
     )
     is_new: bool | None = Field(
-        None, description="The assistant added them and the person has not opened or changed the entry yet."
+        None, description="The assistant added them and the person has not seen them in the list or opened them yet."
+    )
+    says_added: bool | None = Field(
+        None,
+        description="The list still says that the assistant added them, with Undo: until a week after they were seen.",
     )
     open_items: int = Field(0, description="Open actions and questions with them.")
     last_contact: str | None = Field(None, description="When something was last sent or told to them (a date).")
@@ -2940,6 +2947,12 @@ class ImportantDateIO(BaseModel):
     month: int = Field(ge=1, le=12, description="The month, 1 to 12.")
     day: int = Field(ge=1, le=31, description="The day of the month.")
     year: int | None = Field(None, ge=1, le=9999, description="The year, when known.")
+
+
+class PeopleSeen(BaseModel):
+    """The people a list the person is looking at shows."""
+
+    people: list[str] = Field(description="Their ids.", max_length=2000)
 
 
 class PersonPatch(BaseModel):
@@ -4425,6 +4438,9 @@ class RecordPageView(BaseModel):
         default_factory=list,
         description="For a to-do that repeats: the occurrences that ended, oldest first, with how each ended.",
     )
+    may_change: list[Literal["reword", "reroute", "drop"]] | None = Field(
+        None, description="For a question: what the person may do to it besides answering it."
+    )
     activity: list[ActivityEntry]
 
 
@@ -4988,6 +5004,9 @@ class GenericRecordView(BaseModel):
     changed_at: datetime | None = Field(
         None,
         description="When the record was last written. An edit refused because it changed meanwhile says when.",
+    )
+    may_change: list[Literal["reword", "reroute", "drop"]] = Field(
+        default_factory=list, description="For a question: what the person may do with it besides answering."
     )
 
 
@@ -8987,8 +9006,8 @@ class AskIn(BaseModel):
     )
     again: str | None = Field(
         None,
-        description="The ask this one asks again, after the person was told more than one file had the name they "
-        "wrote and picked one.",
+        description="The ask this one asks again: it ended with nothing to read, or more than one file had the name "
+        "the person wrote and they picked one.",
     )
     thread: str | None = Field(
         None,
@@ -9035,6 +9054,9 @@ class AnswerView(BaseModel):
         None,
         description="The question the assistant put to the person, when it needs their reply before it can answer; "
         "shown apart from the text. The reply is the next message of the same conversation.",
+    )
+    part_unbacked: bool | None = Field(
+        None, description="Part of the answer rests on words that were found nowhere, so the screen says so."
     )
 
 
@@ -9092,6 +9114,11 @@ class AskView(BaseModel):
     follow_ups: list[AskView] = Field(
         default_factory=list,
         description="For a thread kept in Ask: the person's later messages and what came of each, oldest first.",
+    )
+    earlier_tries: list[AskView] = Field(
+        default_factory=list,
+        description="The same question asked before this try, and what came of each, newest first. Ask lists the "
+        "question once, under its latest try.",
     )
     waiting_for_go: bool = Field(
         False, description="The work is estimated and waits for the person's go (Today has its line)."
@@ -12124,6 +12151,9 @@ class OpenQuestionView(BaseModel):
     text: str
     kind: Literal["question", "decision", "action-notice", "routing", "impact"]
     state: Literal["yours", "reading", "answer_waiting", "waiting", "not_sent", "later"]
+    may_change: list[Literal["reword", "reroute", "drop"]] | None = Field(
+        None, description="What the person may do to it besides answering it; none when nothing limits it."
+    )
     answer_why: str | None = Field(
         None, description="For answer_waiting: why the run on the answer can't go, and until when where it is known."
     )
@@ -13447,6 +13477,11 @@ class BriefView(BaseModel):
     afternoon_from_hour: int = Field(
         description="`ui.afternoon_from_hour`: the hour of the person's day from which the morning form is called the "
         "afternoon brief."
+    )
+    evening_from: str = Field(
+        "17:00",
+        description="`steward.brief.evening_from`: the time on the person's clock the evening wrap-up takes the "
+        "morning brief's place, and Today's greeting says good evening.",
     )
     on_today: int = 0
     next_meeting: BriefLineView | None = Field(

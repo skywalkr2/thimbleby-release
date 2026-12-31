@@ -1,6 +1,7 @@
 """Asking the assistant again after a try that stopped (design 6.12, 6.32). A request that stopped, with no go to give,
 is no longer in the assistant's hands: the thing it was for may be asked for again, and the new request takes the place
-of the stopped one, so one thing never has two requests waiting."""
+of the stopped one, so one thing never has two requests waiting. A question asked again in the same words stands once,
+under its latest try, with the earlier ones kept inside it."""
 
 from __future__ import annotations
 
@@ -38,3 +39,28 @@ def replace(tx: Any, requests: Iterable[Any], made: str) -> None:
         done = {"state": "done", "waiting": None, "cause": None, "stopped_answer": None, "superseded_by": made}
         tx.update("request", request.id, done, _REPLACED, read_version=request.version)
         tx.redact_ledger("request", request.id, ["stopped_answer"])
+
+
+def _words(request: Any) -> str:
+    return " ".join(str(request.data.get("note") or "").split())
+
+
+def tries(asked: Iterable[Any]) -> list[list[Any]]:
+    """The questions, each with every try at it: one that asks an earlier one again (`previous`, `asked_before`) in the
+    same words is a try at the same question, however often it was pressed. Newest try first in each. A question that
+    became a conversation keeps a place of its own, since its later messages are there."""
+    found = {q.id: q for q in asked}
+
+    def first(q: Any) -> str:
+        seen = {q.id}
+        while (earlier := found.get(q.data.get("asked_before") or q.data.get("previous") or "")) is not None:
+            if earlier.id in seen or earlier.data.get("thread") or _words(earlier) != _words(q):
+                break
+            seen.add(earlier.id)
+            q = earlier
+        return q.id
+
+    groups: dict[str, list[Any]] = {}
+    for q in found.values():
+        groups.setdefault(first(q), []).append(q)
+    return [sorted(g, key=lambda q: str(q.data.get("created_at", "")), reverse=True) for g in groups.values()]

@@ -2644,6 +2644,7 @@ def _lines_of_everything(
         if folded:
             outcome = _less_held(outcome, len(folded))
             counted -= len(folded)
+        about = request_project(reader, req, cs)
         lines.append(
             Line(
                 key=f"review:{req.id}",
@@ -2661,7 +2662,8 @@ def _lines_of_everything(
                 if len(shown) == 1 and not carried and shown[0].get("status") == "applied"
                 else None,
                 deciding=[waiting[i] for i in sorted(waiting)],
-                project=request_project(reader, req, cs),
+                project=about if _all_in(reader, about, shown) else None,
+                side=sides.side_of_project(reader, cfg, about),
                 request=req.id,
                 changeset=d["changeset"],
                 outcome=outcome,
@@ -3845,6 +3847,21 @@ def request_project(
         if (outcome.get("op") or {}).get("project")
     }
     return str(next(iter(named))) if len(named) == 1 else None
+
+
+def _all_in(reader: Any, project: str | None, outcomes: list[dict[str, Any]]) -> bool:
+    """Whether every to-do and question these changes make or are about is in the project, so the one line for them may
+    name it. A change to anything else says nothing either way."""
+    for outcome in outcomes:
+        op = outcome.get("op") or {}
+        refs = [(r.get("kind"), r.get("id")) for r in outcome.get("records") or []]
+        found = [r for kind, i in refs if kind in ("action", "question") and i and (r := reader.get(kind, i))]
+        if not found and op.get("op") in ("action.add", "question.add"):
+            if op.get("project") != project:
+                return False  # one still waiting for a yes, so there is no record of it yet
+        elif any(project not in sides.projects_of(r.data) for r in found):
+            return False
+    return True
 
 
 def shared_project(reader: Any, questions: list[str], actions: list[str]) -> str | None:

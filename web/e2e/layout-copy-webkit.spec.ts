@@ -2,6 +2,7 @@
 // and a wide window (design 7.7), a to-do's grey line under its title (7.5), and the rows of a record's page that have a button after
 // their value (7.12). Every size is measured in the page. The project `copy-webkit` runs it in WebKit and `layout-chromium` in
 // Chromium, on the same server.
+import { TEXT_ZOOM } from "../src/lib/theme";
 import { MENU_FROM, PANE_FROM } from "../src/lib/widths";
 import { expect, type Page } from "@playwright/test";
 import { openScreen } from "./open-screen";
@@ -67,6 +68,79 @@ test("the header's search field, side filter and Hand something in are one heigh
       }).toPass({ timeout: 5_000 });
     }
   }
+});
+
+/** The "Filter by side" box as the window draws it now: how the picked name stands in it, and what it leaves the parts beside it. */
+const sideBox = async (page: Page) => {
+  // The layout follows the window through a listener, so it is read once two frames have been drawn.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await expect(page.locator("[data-side-current]:visible")).toHaveCount(1);
+  return page.evaluate(() => {
+    const drawn = (s: string) => [...document.querySelectorAll<HTMLElement>(s)].find((el) => el.getBoundingClientRect().width > 0);
+    const control = drawn("[data-side-control]")!;
+    const [select, shown] = [control.querySelector<HTMLElement>("[data-side-select]")!, control.querySelector<HTMLElement>("[data-side-current]")!];
+    const [box, room] = [select, shown].map((el) => el.getBoundingClientRect());
+    const words = document.createRange();
+    words.selectNodeContents(shown);
+    const said = words.getBoundingClientRect();
+    const clips = getComputedStyle(shown).overflowX !== "visible";
+    const beside = ["[data-search-field]", "[data-status]"].map((s) => [s, drawn(`header ${s}`)?.getBoundingClientRect()] as const);
+    return {
+      box: `${Math.round(box.width)}x${Math.round(box.height)}`,
+      strip: !control.closest("header"),
+      lines: new Set([...words.getClientRects()].map((r) => Math.round(r.top))).size,
+      cut: shown.scrollWidth > shown.clientWidth,
+      crosses: room.right > box.right || room.left < box.left || said.bottom > box.bottom || said.top < box.top || (!clips && said.right > box.right),
+      overlap: beside.find(([, r]) => r && r.left < box.right - 0.5 && r.right > box.left + 0.5)?.[0],
+      hover: control.title,
+      search: Math.round(beside[0][1]?.width ?? 0),
+      status: Math.round(beside[1][1]?.width ?? 0),
+      wordCut: [...document.querySelectorAll<HTMLElement>("header [data-status-word]")].some((el) => el.scrollWidth > el.clientWidth),
+      sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+};
+
+test("the side picked stands on one line in its box at every width and text size: whole up to 24 characters from 1280px, a longer one cut with its whole name on hover (S-3201)", async ({ page }) => {
+  test.setTimeout(240_000);
+  let name = "";
+  await page.route("**/api/setup/business", async (route) => {
+    const asked = await route.fetch();
+    await route.fulfill({ response: asked, json: { ...(await asked.json()), business: true, unassigned: false, sides: [{ project: "PRJ-900", name, kind: "business" }] } });
+  });
+  const FITS = "Harbor Street Books Ltd.";
+  expect(FITS).toHaveLength(24);
+  const wrong: string[] = [];
+  for (name of ["Meridian Press LLC", FITS, "Harbor Street Books and Stationery Shops"]) {
+    await openScreen(page, "today");
+    await page.evaluate(() => window.localStorage.setItem("cockpit:side-filter", "PRJ-900"));
+    await page.goto("about:blank");
+    await openScreen(page, "today");
+    await expect(page.locator("[data-side-current]:visible")).toHaveText(name);
+    for (const width of [390, 780, 1000, 1024, 1150, 1280, 1440, 2000]) {
+      // The window draws a larger text size by zooming the page, which leaves the layout that much less width.
+      for (const zoom of [TEXT_ZOOM.normal, TEXT_ZOOM.larger, TEXT_ZOOM.largest]) {
+        const room = Math.round(width / zoom);
+        if (room < 390) continue;
+        await page.setViewportSize({ width: room, height: 900 });
+        const at = `${name.length} letters, ${width}px, text x${zoom}`;
+        const seen = await sideBox(page);
+        if (process.env.MEASURE) console.log(`M ${at}: ${JSON.stringify(seen)}`);
+        if (seen.crosses) wrong.push(`${at}: outside its box`);
+        if (seen.sideways > 0) wrong.push(`${at}: the page is ${seen.sideways}px too wide`);
+        if (seen.strip) {
+          if (seen.cut) wrong.push(`${at}: cut in the strip`);
+          continue;
+        }
+        if (seen.lines !== 1) wrong.push(`${at}: ${seen.lines} lines`);
+        if (room >= 1024 && seen.wordCut) wrong.push(`${at}: the status word is cut in ${seen.status}px`);
+        if (seen.overlap) wrong.push(`${at}: over ${seen.overlap}`);
+        if (room >= 1280 && name.length <= 24 && seen.cut) wrong.push(`${at}: cut in ${seen.box}`);
+        if (seen.hover !== name) wrong.push(`${at}: on hover "${seen.hover}"`);
+      }
+    }
+  }
+  expect(wrong).toEqual([]);
 });
 
 /** Each row of a record's page with a button after its value: how tall the row is, and how tall its words and button need it to be. */

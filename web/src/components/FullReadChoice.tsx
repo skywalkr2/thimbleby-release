@@ -3,8 +3,9 @@
 // choices, and nothing is read before they do. The read goes through the look further back, which holds the work for
 // the person's go. One compact line inside each account's row, answered for every one of its sources that still has it open.
 import { useQueries, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
+import { olderKind, olderWaits } from "../lib/connection-cards";
 import { useAct } from "../lib/act";
 import { alreadyOut } from "../lib/write";
 import { useToasts } from "../lib/toasts";
@@ -72,6 +73,12 @@ function mostOf(o: Option): number | null {
   return o.unpriced > 0 ? null : (o.estimate_max_usd ?? o.estimate_usd ?? null);
 }
 
+/** Whether the cursor is still where the way here left it: on nothing, on this line, or on a heading the screen gave it. */
+function restsOn(line: HTMLElement): boolean {
+  const at = document.activeElement;
+  return !at || at === document.body || at === line || at.matches("h1, h2, h3");
+}
+
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
 /** What a reach would cost, in words. A price that isn't known is said so (never free, zero or covered); a total with an unknown
@@ -96,14 +103,16 @@ export function ceilingCost(o: Reach, t: T, money: (usd: number) => string, dayS
     : t("walkthrough.mail.full_read.cost.ceiling", { most });
 }
 
-export function FullReadChoice(props: { sources: Source[]; account: string; later?: boolean }) {
+/** `later` is the choice as it stands in Settings: also for a source answered "not now", and for any other whose older mail waits for
+ * the answer. `cursor` grows each time the person asks for the choice from somewhere else: it comes into view and takes the cursor. */
+export function FullReadChoice(props: { sources: Source[]; account: string; later?: boolean; cursor?: number }) {
   const { t, tn } = useWords();
   const act = useAct();
   const { push } = useToasts();
   const client = useQueryClient();
   const estimate = useEstimate();
   const money = useMoney();
-  const open = props.sources.filter((s) => s.full_read_open || (props.later && s.full_read_later));
+  const open = props.sources.filter((s) => s.full_read_open || (props.later && (s.full_read_later || olderWaits(s))));
   const [picked, setPicked] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const saidId = useId();
@@ -120,6 +129,21 @@ export function FullReadChoice(props: { sources: Source[]; account: string; late
       placeholderData: (previous: S["FullReadView"] | undefined) => previous,
     })),
   });
+  const line = useRef<HTMLDivElement>(null);
+  const listShown = views.some((v) => v.data !== undefined);
+  // The cursor the person was sent here with: the line has it while the choices are counted, then the list, unless they moved on.
+  const owed = useRef(0);
+  const cursor = props.cursor ?? 0;
+  useEffect(() => {
+    const at = line.current;
+    if (!at || cursor === 0) return;
+    const fresh = owed.current !== cursor;
+    const list = at.querySelector<HTMLElement>("[data-ui=select]");
+    if (fresh) at.scrollIntoView?.({ block: "center" });
+    if (list && (fresh || restsOn(at))) list.focus({ preventScroll: true });
+    else if (fresh) at.focus({ preventScroll: true });
+    owed.current = cursor;
+  }, [cursor, listShown]);
   if (open.length === 0) return null;
   // The choices show as soon as any source has counts, and stay: a source that joins later (or whose counts are asked again) is
   // added to the sums when its answer lands, so the list the person is picking from is never swapped out under them.
@@ -164,7 +188,7 @@ export function FullReadChoice(props: { sources: Source[]; account: string; late
     setBusy(false);
     await client.invalidateQueries({ queryKey: ["watch"] });
   };
-  const label = t("walkthrough.mail.full_read.label");
+  const label = t(olderKind(open) === "sent" ? "walkthrough.mail.full_read.label_sent" : "walkthrough.mail.full_read.label");
   // What a reach would take in and cost: the words of its line in the list, and of the line under the list once it is picked.
   const foundWords = (o: Reach): string => {
     const cost = o.unknown ? ceilingCost(o, t, money, dayStop) : taking(o) === 0 ? "" : reachCost(o, estimate, t, money, dayStop);
@@ -179,7 +203,7 @@ export function FullReadChoice(props: { sources: Source[]; account: string; late
   // The closed list has room for the start of its line only, so what the person is agreeing to is said whole under it.
   const chosen = options.find((o) => o.days === picked);
   return (
-    <div className={styles.line} data-full-read="" data-account={props.account}>
+    <div ref={line} tabIndex={cursor > 0 ? -1 : undefined} className={styles.line} data-full-read="" data-account={props.account}>
       <span className={styles.label}>
         {label}
       </span>

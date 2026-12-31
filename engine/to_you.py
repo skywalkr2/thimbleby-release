@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from functools import cache
 from typing import Any
 
 from engine.language_words import language_words
@@ -26,6 +27,11 @@ _NEXT = re.compile(r"\s+([A-Za-z]+(?:n['’]t)?)(?![\w'’@-])")
 #: Where a sentence ends: not after the letter that stands for a middle name.
 _END = re.compile(r"(?<!\b[A-Z])[.!?](?=\s|$)")
 _OWN = r"['’][sS]"
+#: The name of a month or a weekday with its number: a capital that is nobody's name.
+_DAY = re.compile(
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?"
+    r"|Nov(?:ember)?|Dec(?:ember)?|(?:Mon|Tues?|Wed(?:nes)?|Thu(?:rs)?|Fri|Sat(?:ur)?|Sun)(?:days?)?)\b\.?(?: \d+)?"
+)
 
 
 #: "You" in a text, in each form, but not in "thank you".
@@ -99,6 +105,55 @@ def speaker(view: Any, cfg: Any, pm: str | None = None) -> Callable[[str], str]:
     if not options:
         return lambda text: plain_dates(text, fmt)
     meant = re.compile(rf"(?<![\w@./-])(?:{'|'.join(options)})(?![\w@/-]|\.\w)")
+    pairs = [str(w).lower().split() for w in language_words(cfg.language.to_you, "pronouns")]
+    calls = {pair[0]: pair[1] for pair in pairs if len(pair) == 2}
+    any_call = "|".join(map(re.escape, sorted(calls)))
+    called_so = re.compile(rf"(?i)(?<![\w'’@.-])(?:{any_call})(?![\w'’@-])") if calls else None
+    cut_short = re.compile(rf"(?i)(?<!\w)(?:{any_call})['’]")
+    somebody = {str(w).lower() for w in language_words(cfg.language, "name_title_words")}
+    somebody |= {str(w).lower() for w in language_words(cfg.language.to_you, "somebody_else")}
+
+    @cache
+    def things() -> list[str]:
+        """The names of the organizations and projects on file: a capital in one is nobody else's name."""
+        held = [str(r.data.get("name") or "") for kind in ("organization", "project") for r in view.list(kind)]
+        return sorted((name for name in held if name), key=len, reverse=True)
+
+    def names_somebody(text: str) -> bool:
+        """Whether a part of a sentence may hold somebody else, whom "he" or "she" could then mean."""
+        for name in things():
+            text = text.replace(name, " ")
+        text = _DAY.sub(" ", text)
+        return bool(re.search(r"(?<!\w)[A-Z]\w", text)) or bool(
+            {w.lower() for w in re.findall(r"\w+", text)} & somebody
+        )
+
+    def same_person(text: str, before: str) -> str:
+        """The rest of a sentence whose subject became "you", with the words that still call them "he" or "she" said the
+        same way; as it is when the sentence may hold somebody else, or when a verb after one of them can't be told."""
+        if called_so is None or not called_so.search(text) or cut_short.search(text) or _QUOTED.search(text):
+            return text
+        opening = before[:1].lower() + before[1:]
+        if called_so.search(before) or names_somebody(opening) or names_somebody(text):
+            return text
+        out, done = [], 0
+        for found in called_so.finditer(text):
+            start, end = found.span()
+            said = found[0].lower()
+            put, tail = calls[said], ""
+            if "/" in put:  # one word for both: whose it is when a plain word follows
+                after = _NEXT.match(text, end)
+                whom, whose = put.split("/", 1)
+                put = whom if after is None or after[1].lower() in lists["after_person"] else whose
+            elif put == you:
+                goes_on = followed(text, end, subject=True, generic=False)
+                if goes_on is None:
+                    return text
+                end, tail = goes_on
+            out += [text[done:start], put, tail]
+            done = end
+        return "".join([*out, text[done:]])
+
     of_a_name = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, sorted(lists['name_mentions'])))})(?!\w)", re.I)
 
     def followed(text: str, end: int, *, subject: bool, generic: bool) -> tuple[int, str] | None:
@@ -157,6 +212,11 @@ def speaker(view: Any, cfg: Any, pm: str | None = None) -> Callable[[str], str]:
                 end, tail = goes_on
             out += [text[done:start], put[:1].upper() + put[1:] if opens else put, tail]
             done = end
+            first_of = max(e for e in ends if e <= start)
+            stop = min(e for e in ends if e >= end)
+            if not owned and (opens or before[-1] == ",") and not meant.search(text, end, stop):
+                out.append(same_person(text[end:stop], text[first_of:start].strip()))
+                done = stop
         return "".join([*out, text[done:]])
 
     return say

@@ -211,6 +211,48 @@ test("after Not now the last week of mail stands in Connections with its count a
   await expect(page.locator("[data-full-read]")).toHaveCount(0);
 });
 
+test("the status panel's way to older sent mail that waits opens that account's details on the choice, with the cursor on the list (S-3200)", async ({ page }) => {
+  const mail = (id: string, label: string, account: string, over: object = {}) => ({
+    id, label, connector: "kind-a", connector_label: "Mail", enabled: true, every_minutes: 10, items: 9, failures: 0, problem: null, account, account_state: "signed_in", reads: ["mail"],
+    last: { outcome: "ok", started_at: new Date().toISOString(), new: 0, changed: 0, removed: 0 }, read_at: new Date().toISOString(), ...over,
+  });
+  const sources = [
+    mail("e2e-a", "Inbox", "ana@example.com"),
+    mail("e2e-b", "Inbox", "gideon@example.com"),
+    mail("e2e-b2", "Sent", "gideon@example.com", { role: "sent", older_waits: true, looked_back_to: "2026-10-05" }),
+  ];
+  const posted: string[] = [];
+  page.on("request", (request) => request.method() === "POST" && request.url().includes("full-read") && posted.push(request.url()));
+  await page.route(/\/api\/watch(\?.*)?$/, (route) => (route.request().method() === "GET" ? route.fulfill({ json: sources }) : route.fallback()));
+  await page.route("**/api/watch/e2e-b2/full-read", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    // The mail service counts slowly: the choice is in view and holds the cursor's place meanwhile.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return route.fulfill({ json: { answered: null, can_start_from_now: false, day_stop_usd: 2, options: [{ days: 7, count: 12, held: 0, estimate_usd: 0.31, unpriced: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 }] } });
+  });
+  for (const from of ["today", "settings/connections"]) {
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto("about:blank");
+      await openScreen(page, from);
+      // The chip itself says the worst thing going on, which on this server may be something else; its panel has the line either way.
+      await page.getByRole("button", { name: /^App status: / }).click();
+      const panel = page.getByRole("dialog");
+      await expect(panel).toContainText("gideon@example.com: older sent mail waits for your choice of how far back to read");
+      await panel.getByRole("link", { name: "Choose how far back" }).click();
+      await expect(page).toHaveURL(/#settings\/connections$/);
+      const list = page.getByRole("combobox", { name: "Read in full from: gideon@example.com" });
+      await expect(list, `from ${from} at ${width}`).toBeFocused();
+      await expect(list).toBeInViewport({ ratio: 1 });
+      await expect(page.getByText("Older sent mail: read how far back?")).toBeInViewport();
+      await expect(page.getByRole("button", { name: "Hide details for gideon@example.com" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Show details for ana@example.com" })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    }
+  }
+  expect(posted).toEqual([]);
+});
+
 test("words typed in Hand in go as the person's own, and a real paste goes as someone else's, also with a typed line above it (S-1461, S-1991)", async ({ context, page }, testInfo) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const sent: unknown[] = [];

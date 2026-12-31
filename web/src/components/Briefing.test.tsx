@@ -67,7 +67,7 @@ const BUSY: Brief = {
   day: "2026-10-20",
   forms: ["morning"],
   quiet: false,
-  afternoon_from_hour: 12,
+  afternoon_from_hour: 12, evening_from: "17:00",
   on_today: 0,
   revision: "r1",
   prepared_at: "2026-10-20T08:45:00-04:00",

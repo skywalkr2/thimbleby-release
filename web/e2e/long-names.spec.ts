@@ -1,7 +1,7 @@
 // A person with several sides whose names are long (design 6.32, 7.1; re-sweep X83; S-1655): the header's Filter by side and
 // the icon rail hold at a phone, a tablet and a desktop width. The server (`--many-sides`) has Personal beside four sides, three
 // with names long enough to cut; /__e2e/many-sides says what they are called. At every width nothing is wider than the window, the
-// side picked is named whole on the control (it wraps; it is never cut), the list names every side whole, and the menu holds no
+// side picked is on the one line of the control, whole on hover when it is too long for it, the list names every side whole, and the menu holds no
 // side at all: it is chosen in the header, and each side's page is reached from Projects.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
@@ -60,7 +60,7 @@ test.describe("Long names of sides", () => {
     expect(await overflow(page)).toBeLessThanOrEqual(0);
   });
 
-  test("on a desktop a long side's name is whole on the control and in its list, and the control stays inside the window", async ({ page }) => {
+  test("on a desktop a long side's name is one line on the control, whole on hover and in its list, and the control stays inside the window", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await openScreen(page);
     await go(page, "today");
@@ -73,11 +73,12 @@ test.describe("Long names of sides", () => {
     await list.getByRole("button", { name: "Done" }).click();
     const box = (await button.boundingBox())!;
     expect(box.x + box.width, "the button ends inside the window").toBeLessThanOrEqual(1280);
-    // The whole name is on the button, never cut: it wraps, and nothing hides what overflows.
+    // The button is one line of name high; what doesn't fit ends in an ellipsis, with the whole name on hover.
     const shown = button.locator("[data-side-current]");
     await expect(shown).toHaveText(long);
-    expect(await shown.evaluate((el) => el.scrollWidth - el.clientWidth), "the name is cut").toBeLessThanOrEqual(0);
-    expect(await shown.evaluate((el) => getComputedStyle(el).textOverflow)).not.toBe("ellipsis");
+    expect(await shown.evaluate((el) => getComputedStyle(el).textOverflow)).toBe("ellipsis");
+    expect(await shown.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)), "lines of name").toBeLessThan(1.5);
+    await expect(page.locator("header [data-side-control]")).toHaveAttribute("title", long);
     expect(await overflow(page)).toBeLessThanOrEqual(0);
   });
 

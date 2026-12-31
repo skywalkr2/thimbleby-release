@@ -60,7 +60,7 @@ function GoRow(props: { request: StageRequest; item: StageView | null }) {
       pill={<Pill tone="warn">{t("changes.state.needs_you")}</Pill>}
       title={
         <>
-          <RowType group="decide" />
+          <RowType verb="decide" />
           <span id={titleId}>
             <SafeText text={t("stages.go_waiting", { title, task: task(props.request.task) })} />
           </span>
@@ -96,7 +96,7 @@ function ReadyRow(props: { view: StageView }) {
       pill={<Pill tone="need">{t("stages.pill_ready")}</Pill>}
       title={
         <>
-          <RowType group="decide" />
+          <RowType verb="decide" />
           <span id={titleId}>
             <SafeText text={t("stages.ready_for", { title: titleOfView(view, t), stage: next.label })} />
           </span>

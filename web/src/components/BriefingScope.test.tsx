@@ -27,7 +27,7 @@ const brief = (over: Partial<Brief>): Brief => ({
   forms: ["morning"],
   sections: [],
   quiet: false,
-  afternoon_from_hour: 12,
+  afternoon_from_hour: 12, evening_from: "17:00",
   on_today: 0,
   prepared_at: "2026-10-20T08:45:00-04:00",
   revision: "r",

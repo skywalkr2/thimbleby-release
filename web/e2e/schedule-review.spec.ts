@@ -225,7 +225,7 @@ test.describe("the Schedule, as the review used it", () => {
     await page.goto("?token=e2e-token");
     await showEveryLine(page);
     await expect(page.locator('[data-queue-line="clash"]')).toHaveCount(1, LOAD);
-    // The line's text starts with its type word (S-0933: "At risk"), so the title is read from the line's own name.
+    // The line's text starts with a verb of ours before its title ("Check"), so the title is read from the line's own name.
     await expect.soft(page.locator('[data-queue-line="clash"]')).toHaveAttribute("aria-label", /^Clash: 4 things overlap · \w{3} /);
     await expect.soft(page.locator("[data-clashes-fold]")).toHaveCount(0);
     // Opened, the one line lists every meeting of the group, not only the first two.
@@ -1228,7 +1228,8 @@ test.describe("the Schedule, as the review used it", () => {
     for (const size of [
       { width: 1440, height: 900 },
       { width: 1024, height: 768 },
-      { width: 1440, height: 1400 },
+      // Tall enough that a week has room for a third entry in a month of six weeks, on a day that also names a holiday.
+      { width: 1440, height: 1700 },
     ]) {
       await page.setViewportSize(size);
       await openView(page, "4", busy);
@@ -1266,7 +1267,7 @@ test.describe("the Schedule, as the review used it", () => {
       // The full day lists one line an entry, at least the setting's two and more where its row has room, and counts the rest inside its cell.
       for (const lines of found.lines) expect(lines, "one line an entry on a full day").toBe(1);
       expect(found.shown).toBeGreaterThanOrEqual(2);
-      if (size.height >= 1400) expect(found.shown, "a tall window lists more than the setting's two").toBeGreaterThan(2);
+      if (size.height >= 1700) expect(found.shown, `a tall window lists more than the setting's two: ${found.heights.join(", ")}`).toBeGreaterThan(2);
       expect(found.shown + found.more).toBe(titles.length);
       expect(found.moreInside).toBe(true);
     }
@@ -1275,8 +1276,8 @@ test.describe("the Schedule, as the review used it", () => {
   test("S-1650: a clash card is as tall as its rows with a thin edge on to the clash's end, and a short one still shows its first entry's title", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const own = weeksAfter(later, 3);
-    // A long clash: the card is its rows, and the edge under it runs to noon.
-    await add(page, "Long planning session", own, "09:00", "12:00");
+    // A long clash: the card is its rows, and the edge under it runs to one o'clock.
+    await add(page, "Long planning session", own, "09:00", "13:00");
     await add(page, "Quick sync", own, "09:15", "09:45");
     // A short clash with an entry right after it, so the card has no room to grow: an hour at about 44px.
     await add(page, "Fitting appointment", own, "14:00", "14:45");
@@ -1311,7 +1312,7 @@ test.describe("the Schedule, as the review used it", () => {
     const long = cards.find((c) => c.text.includes("Long planning session") || c.text.includes("Quick sync"))!;
     // How long the heading and the titles wrap depends on the column and the font, so the card is held to its own rows.
     expect(long.card - long.rowsEnd, "the card ends with its last row").toBeLessThanOrEqual(12);
-    expect(long.card, "the card doesn't take the whole three hours").toBeLessThan(long.slot - 12);
+    expect(long.card, "the card doesn't take the whole four hours").toBeLessThan(long.slot - 12);
     expect(long.edge, "a thin edge runs on under the card").toBe(true);
     expect(long.edgeHeight, "the edge reaches the clash's end").toBeGreaterThanOrEqual(long.slot - 12);
     const short = cards.find((c) => c.text.includes("Fitting appointment") || c.text.includes("Parts pickup"))!;

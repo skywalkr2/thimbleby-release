@@ -223,6 +223,7 @@ from engine.origin import (
     written_from_outside,
 )
 from engine.plugin_api import NeedsPerson
+from engine.quoted_below import only_below, quoted_history
 from engine.quoted_words import brief_answer, in_whole_words, proves, says, shares_nothing
 from engine.records import REGISTRY, entry_problem, model_for
 from engine.replies_owed import questions_in
@@ -234,7 +235,7 @@ from engine.storage.store import ConflictError, Tx
 from engine.text_shape import error_problem, items_problem, text_problem
 from engine.titles import title_for
 from engine.today import local_day, zone
-from engine.who_is import held_on, waits_on_nothing
+from engine.who_is import held_on, may_change, waits_on_nothing
 from engine.workspace import Workspace
 
 Severity = Literal["refuse", "return", "hold", "warn"]
@@ -630,6 +631,7 @@ def restatements(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
         sorted_kind = req.data.get("mail_kind") if req is not None else None
         ops = late_cancellation.told_once(ops)
         ops = [older_news.ended_before_it_began(view, op) for op in ops]
+        ops = mail_project.without_known(ops, view, ctx.cfg, ctx.inputs.source)
         ops = sides.file_by_people(
             ops,
             view,
@@ -1068,9 +1070,13 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 "the quote shares no word with this fact: quote the words that say it, or leave the fact out",
             )
         if isinstance(op, AnswerOp):
-            for cite in op.cites:
-                if ctx.inputs.evidence_source(cite.quote) is None:
-                    refuse(i, "evidence", _quote_problem(cite.quote, ctx, "material"))
+            nowhere = [c for c in op.cites if ctx.inputs.evidence_source(c.quote) is None]
+            for cite in nowhere:
+                why = _quote_problem(cite.quote, ctx, "material")
+                if len(nowhere) == len(op.cites):
+                    refuse(i, "evidence", why)  # an answer rests on words that are there
+                else:
+                    lint(i, "answer-part-unbacked", f"{why}, or leave out what only it says")
         if isinstance(op, SettingProposeOp):
             why = setting_problem(ctx.store, op.setting, op.value)
             if why:
@@ -1305,7 +1311,8 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 problems.append(Problem("repeat-confirm", "hold", i, REPEAT_WAITS + said))
         if i in news_waits:
             problems.append(Problem(news_waits[i][0], "hold", i, news_waits[i][1]))
-        if (suggested := endings.suggestion(op, ctx)) is not None:
+        answered = isinstance(op, ActionCloseOp) and _answers_an_ask(view, ctx, op)
+        if not answered and (suggested := endings.suggestion(op, ctx)) is not None:
             # What the quoted words suggest about how it ended is put to the assistant once; it decides (design 6.33).
             lint(i, "ending-reading", suggested)
         if (
@@ -3396,11 +3403,7 @@ def _own_work(view: Any, ctx: Context) -> dict[str, Any] | None:
 def _quotes_only_below(view: Any, ctx: Context, quote: str) -> bool:
     """Whether a quote stands only in the message quoted below what the person wrote in mail they sent."""
     parts = _own_mail_parts(view, ctx)
-    return parts is not None and _only_below(quote, *parts)
-
-
-def _only_below(quote: str, own: str, below: str) -> bool:
-    return in_whole_words(quote, below) and not in_whole_words(quote, own)
+    return parts is not None and only_below(quote, *parts)
 
 
 def _own_mail_parts(view: Any, ctx: Context) -> tuple[str, str] | None:
@@ -3411,7 +3414,7 @@ def _own_mail_parts(view: Any, ctx: Context) -> tuple[str, str] | None:
     if not (sender and reply_lines.sent_by_me(view, ctx.cfg, sender)) and not _own_work(view, ctx):
         return None
     body = head[1] if head is not None else handed_in(ctx.inputs.raw_input)
-    below = _quoted_history(body)
+    below = quoted_history(body)
     return (split_message(body).new, below) if below else None
 
 
@@ -3441,12 +3444,20 @@ def _note_says_not_to(view: Any, ctx: Context, op: OpModel) -> tuple[str, bool] 
     )
 
 
+def _answers_an_ask(view: Any, ctx: Context, op: ActionCloseOp) -> bool:
+    """Whether an ending rests on the answer to what the person asked for by mail, from the one they asked."""
+    evidence, found = _evidence(op), view.get("action", op.id)
+    return (
+        evidence is not None and found is not None and correspondents.answers_what_was_asked(ctx, found, evidence.quote)
+    )
+
+
 def _words_say(view: Any, ctx: Context, op: OpModel) -> bool:
     """Whether the input's own words say this step plainly, so it is done with Undo instead of asked about (design 6.7):
     a to-do finished, partly finished, no longer needed, moved to another day, taken off hold or taken over by someone,
     a repeat, a question nobody needs answered any more (`engine.sure` reads them). Never for a
     record the person made, whatever the words say, but for what they asked a reader for by mail when that reader
-    answers on the same conversation; nor on the word of a sender nobody knows."""
+    answers (a "no" is an answer: `correspondents.answers_what_was_asked`); nor on the word of a sender nobody knows."""
     evidence = _evidence(op)
     target = _own_target(op)
     if evidence is None or target is None or _quotes_only_below(view, ctx, evidence.quote):
@@ -3454,6 +3465,8 @@ def _words_say(view: Any, ctx: Context, op: OpModel) -> bool:
     found = view.get(*target)
     if found is None or _last_set_by_person(view, *target, "status"):
         return False
+    if isinstance(op, ActionCloseOp) and _answers_an_ask(view, ctx, op) and correspondents.answers(ctx, found):
+        return True
     if made_by_person(view, found) and not correspondents.answers(ctx, found):
         return False
     if not _sender_has_a_say(view, ctx, found):
@@ -4341,13 +4354,9 @@ def question_correction_problem(ctx: Context, view: Any, op: OpModel) -> str | N
     ended = isinstance(op, QuestionDropOp) and op.reason == endings.PROJECT_ENDED
     if found.data.get("resolves") and not (
         isinstance(op, QuestionDropOp)
-        and (
-            ended
-            or waits_on_nothing(view, found)
-            or (ctx.actor == "pm" and document_author.is_about_author(found.data))
-        )
+        and (ended or ("drop" in may_change(view, found) if ctx.actor == "pm" else waits_on_nothing(view, found)))
     ):
-        return f"question {qid} holds something that waits for the answer; answer it where that item waits"
+        return "something waits for the answer to this one, so it stays until it is answered"
     if isinstance(op, QuestionMoveOp):
         resolved = ctx.people.resolve(op.to)
         if resolved.status != "ok":
@@ -5422,6 +5431,7 @@ JUDGMENT_LINTS = frozenset(
         "goes-with-it",
         "number-as-written",
         "question-unanswered",
+        "answer-part-unbacked",
     }
 )
 #: Wording lints on an action, which reach whoever owns it: they are told it, in a message worded from its text.
@@ -6076,14 +6086,6 @@ def _guess_fit_reach(cs: ChangesetIn, ctx: Context) -> list[Problem]:
 THREAD_PROMISE_MIN_WORDS = 4
 
 
-def _quoted_history(raw_input: str) -> str:
-    """The input's quoted earlier messages as comparable text: line marks (">") removed, case, quotes and spacing
-    normalized, so a quote matches however a mail program wrapped or marked it."""
-    quoted = split_message(raw_input).quoted
-    lines = (re.sub(r"^[\s>]+", "", line) for line in quoted.splitlines())
-    return normalize(" ".join(line for line in lines if line))
-
-
 def _about_action(quote: str, action: Any, view: Any, ctx: Context) -> bool:
     """Whether a quote reads as being about the action: it shares words with the action's text, the input names the
     order, parcel or case number the action's text names, or it comes from a reply whose quoted history holds the
@@ -6100,7 +6102,7 @@ def _thread_linked(view: Any, ctx: Context, among: set[str] | None = None) -> di
     history. `among` limits it to those action ids."""
     if not ctx.inputs.raw_input.strip():
         return {}
-    history = _quoted_history(ctx.inputs.raw_input)
+    history = quoted_history(ctx.inputs.raw_input)
     if not history:
         return {}
     open_ids = {
@@ -6404,7 +6406,7 @@ def _quoted_in_own_mail(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         found = _evidence(op)
         if found is None or getattr(op, "id", None):
             continue
-        if _only_below(found.quote, *parts):
+        if only_below(found.quote, *parts):
             problems.append(
                 Problem(
                     name,
@@ -8375,8 +8377,12 @@ def _apply_op(
             {"quote": c.quote, "source": given.evidence_source(c.quote)}
             | cite_places.place_of(c.quote, given.places, tx, prefixes, given.plain_words)
             for c in op.cites
+            if given.evidence_source(c.quote)
+            is not None  # words that stand nowhere are never shown as what it rests on
         ]
         data = {"request": ctx.inputs.request, "text": op.text, "cites": cites}
+        if len(cites) < len(op.cites):
+            data["part_unbacked"] = True
         if op.asks and op.asks.strip():
             data["asks"] = " ".join(op.asks.split())
         made("answer", tx.create("answer", data, w).id)

@@ -107,6 +107,15 @@ export function isAfternoon(when: Date, fromHour: number): boolean {
   return onTheClock(when).minutes >= fromHour * 60;
 }
 
+export type PartOfDay = "morning" | "afternoon" | "evening";
+
+/** The part of the person's day a moment is in, on their clock: the evening from its time on ("17:00"), before it the afternoon from its hour. */
+export function partOfDay(when: Date, afternoonFromHour: number, eveningFrom: string): PartOfDay {
+  const [hour, minute] = eveningFrom.split(":").map(Number);
+  if (onTheClock(when).minutes >= hour * 60 + minute) return "evening";
+  return isAfternoon(when, afternoonFromHour) ? "afternoon" : "morning";
+}
+
 /** A day as its weekday, month and day, "Tue, Oct 13", with its year when it isn't this year: "Tue, Mar 4, 2031". */
 export function day(iso: string | null | undefined): string {
   return iso ? writeDay(clockDay(iso)) : "";

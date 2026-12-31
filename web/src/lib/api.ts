@@ -913,6 +913,8 @@ export const api = {
   removePerson: (p: string) => call<S["Ok"]>("POST", `people/${id(p)}/remove`),
   /** The person opened an entry the assistant added: it is no longer new. */
   sawPerson: (p: string) => call<S["Ok"]>("POST", `people/${id(p)}/seen`),
+  /** The person has the list open with these people in it: none of them is new any more. */
+  sawPeople: (people: string[]) => call<S["Ok"]>("POST", "people-seen", { people }),
   /** Undo for one person the assistant added by itself; they are never added again. */
   takeBackPerson: (p: string) => call<S["PersonSaved"]>("POST", `people/${id(p)}/take-back`),
   personRemoval: (p: string) => call<S["PersonRemoval"]>("GET", `people/${id(p)}/removal`),

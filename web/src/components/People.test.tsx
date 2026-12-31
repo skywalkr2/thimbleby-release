@@ -612,11 +612,15 @@ test("the header's button is Add whether or not the people could be read (S-2124
   expect(screen.queryByRole("button", { name: "Add a person" })).toBeNull();
 });
 
-test("someone the assistant added is New, with who added them, why and Undo there, until the entry is opened (S-2803)", async () => {
+test("someone the assistant added is New, with who added them, why and Undo there, until the entry is opened or the list is left (S-2803, S-3149)", async () => {
   const user = userEvent.setup();
-  let people = [person("P-1", "Dana Ortiz", { is_new: true, added_after: 3 }), person("P-2", "Ben Person")];
+  let people = [person("P-1", "Dana Ortiz", { is_new: true, says_added: true, added_after: 3 }), person("P-2", "Ben Person")];
   const calls = api([], {
     "GET people": () => people,
+    "POST people-seen": () => {
+      people = people.map((p) => ({ ...p, is_new: undefined }));
+      return { ok: "people" };
+    },
     "POST people/P-1/take-back": () => ({ ok: "P-1", changeset: "CS-9" }),
     "POST people/P-1/seen": () => {
       people = people.map((p) => ({ ...p, is_new: undefined }));
@@ -633,8 +637,18 @@ test("someone the assistant added is New, with who added them, why and Undo ther
   await screen.findByText("Took Dana Ortiz out of People. They won't be added again.");
   await undoToast(user);
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-9/undo")).toBe(true));
-  // Opening the entry ends "New"; the entry itself keeps saying where it came from.
+  // Looking at the list ends "New" once, for the ones in it; the mark stays while this visit lasts, and Undo longer.
+  expect(calls.filter((c) => c.route === "POST people-seen").map((c) => c.body)).toEqual([{ people: ["P-1"] }]);
   await user.click(within(await row("Dana Ortiz")).getAllByRole("cell").at(1)!);
-  await waitFor(() => expect(screen.queryByText("New")).toBeNull());
   expect(screen.getByText("Where they came from")).toBeInTheDocument();
+});
+
+test("someone seen in the list before isn't New on the next visit, and who added them stays with its Undo (S-3149)", async () => {
+  const calls = api([person("P-1", "Dana Ortiz", { says_added: true, added_after: 1 }), person("P-2", "Ben Person", { added_after: 4 })]);
+  renderApp(<People />);
+  const tr = await row("Dana Ortiz");
+  expect(within(tr).queryByText("New")).toBeNull();
+  expect(within(tr).getByRole("button", { name: "Undo adding Dana Ortiz" })).toBeInTheDocument();
+  expect(await row("Ben Person")).not.toHaveTextContent("Added by");
+  expect(calls.some((c) => c.route === "POST people-seen")).toBe(false);
 });

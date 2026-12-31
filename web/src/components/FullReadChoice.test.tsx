@@ -461,3 +461,19 @@ test("in setup a choice answered Not now isn't asked again", () => {
   renderApp(<FullReadChoice sources={[source({ full_read_open: false, full_read_later: true })]} account="person@example.com" />);
   expect(screen.queryByRole("combobox")).toBeNull();
 });
+
+test("the choice stands in Settings for any source whose older mail waits, says sent mail only when nothing else waits, and never for one left at From now on (S-3200)", async () => {
+  fakeApi({ "GET watch/m/full-read": () => offered, "GET watch/s/full-read": () => offered });
+  const sent = source({ id: "s", label: "Sent", reads: ["mail"], role: "sent", full_read_open: false, older_waits: true });
+  const inbox = source({ reads: ["mail"], full_read_open: false });
+  const { unmount } = renderApp(<FullReadChoice sources={[inbox, sent]} account="person@example.com" later />);
+  await pickerOf();
+  expect(screen.getByText("Older sent mail: read how far back?")).toBeInTheDocument();
+  unmount();
+  const both = renderApp(<FullReadChoice sources={[{ ...inbox, older_waits: true }, sent]} account="person@example.com" later />);
+  await pickerOf();
+  expect(screen.getByText("Older mail: read how far back?")).toBeInTheDocument();
+  both.unmount();
+  renderApp(<FullReadChoice sources={[{ ...sent, from_now_on: "2026-10-05" }]} account="person@example.com" later />);
+  expect(screen.queryByRole("combobox")).toBeNull();
+});

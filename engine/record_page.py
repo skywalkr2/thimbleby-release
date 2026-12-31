@@ -21,6 +21,7 @@ from engine.names import render_owner
 from engine.origin import origins
 from engine.records import path_field, ref_fields, soft_ref_paths, values_at
 from engine.texts import long_text_fields
+from engine.who_is import may_change
 
 ACTIVITY_MAX = 60
 # The op the workspace's own start writes its first records with (the person, the personal project).
@@ -212,6 +213,7 @@ def page(
         "completed_actions": _completed(view, kind, record_id, name_of, place, here),
         "facts": facts_about(view, kind, record_id, pm, cfg),
         "fact_source": fact_source(view, record, here, pm) if kind == "fact" else None,
+        "may_change": may_change(view, record) if kind == "question" else None,
         "filed": sides.filed_view(view, cfg, kind, record) if cfg is not None else None,
         "agenda": _agenda(view, record, today, here),
         "tie": entry_ties.view_of(view, record, here) if kind == "action" else None,

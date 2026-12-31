@@ -46,10 +46,10 @@ def area_of(view: Any, project_id: str | None) -> str | None:
 
 def area_of_line(view: Any, line: Any) -> str | None:
     """The area a line of Today's queue is in: that of its project, else the one area every record it names is in. A
-    line about records in several areas, or in none, is in no area."""
+    line about records in several areas, or with one of them in none, is in no area: the tag says where all of it is."""
     if area := area_of(view, getattr(line, "project", None)):
         return area
-    found: set[str] = set()
+    found: set[str | None] = set()
     refs = [("question", getattr(line, "question", None))]
     refs += [("action", i) for i in getattr(line, "actions", None) or []]
     refs += [("question", i) for i in getattr(line, "questions", None) or []]
@@ -57,9 +57,8 @@ def area_of_line(view: Any, line: Any) -> str | None:
         record = view.get(kind, record_id) if record_id else None
         if record is None:
             continue
-        for project in _projects_named(record.data):
-            if area := area_of(view, project):
-                found.add(area)
+        named = {area for project in _projects_named(record.data) if (area := area_of(view, project))}
+        found.add(next(iter(named)) if len(named) == 1 else None)
     return next(iter(found)) if len(found) == 1 else None
 
 

@@ -1963,6 +1963,7 @@ A unit of work for the assistant. The engine creates it when something is handed
 | `created_at` | datetime | required | When the request was made. |
 | `changeset` | str \| None | `None` | The id of the changeset the assistant proposed for it. |
 | `previous` | str \| None | `None` | The request this one redoes after the person sent it back, or the ask it asks again with a file the person picked. |
+| `asked_before` | str \| None | `None` | For a question the person asked again as it was, after a try that ended with nothing to read: that try. The question is new work with no note on the earlier answer, and Ask shows the two as one question. |
 | `returned_from` | str \| None | `None` | The request about the person's answer or correction to a question whose run changed nothing, which this one redoes once, told so. A second run that changes nothing is not redone again. |
 | `no_effect` | bool | `False` | The person's answer or correction to a question was handled twice and changed nothing: Today asks the person to check what it changed, with their own words. |
 | `superseded_by` | str \| None | `None` | The later request that redid this one and applied, which retired this attempt: it is done, its held items and open proposals are closed, and nothing is run or shown for it again. |
@@ -2662,6 +2663,7 @@ The assistant's answer to a question the person asked, with the words it rests o
 | `cites[].record.id` | str | required |  |
 | `cites[].place` | Literal['guide', 'settings'] \| None | `None` | The user guide or the settings, when the words stand there and in no record. |
 | `asks` | str \| None | `None` | The question the answer puts to the person, when it needs their reply before it can answer; shown apart from the answer and kept word for word in the next message's packet. |
+| `part_unbacked` | bool | `False` | Words the answer gave for part of it stand nowhere in what it was given; they were left out. |
 
 ### `setting_proposal` (SETPROP-n)
 

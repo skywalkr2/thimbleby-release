@@ -1,6 +1,8 @@
 /* The "Filter by side" control: in the header's row, a button of two lines (the control's name over the side picked) 44px high, as the
-   boxes beside it are, higher when the side's name or larger text needs it, and at most 280px wide, the side's name wrapping rather than being cut. The search field gives up its width before this
-   does. On a phone it is a full-width strip of its own at the top of the page. */
+   boxes beside it are, and at most 280px wide: a side's name of 24 letters stands whole on its one line, and a longer one ends in an
+   ellipsis with the whole of it on hover, in the control's own name and in the list. The search field and the room beside the status chip
+   give up their width before this does (their flex-shrink in Header.module.css), so it gives way only once they are at their narrowest.
+   On a phone it is a full-width strip of its own at the top of the page. */
 .control { display: flex; align-items: stretch; align-self: stretch; flex: 0 1 auto; min-width: 9rem; max-width: 280px; }
 .control[data-side-pending] { min-height: var(--tap-min); width: 9rem; }
 .trigger {
@@ -13,12 +15,13 @@
 .trigger[data-pressed] { background: var(--surface-sunk); }
 .label { display: flex; align-items: center; gap: var(--space-1); color: var(--text-muted); font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); white-space: nowrap; }
 .value { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-semibold); }
-/* The whole name, wrapping onto more lines when it is long: never cut, never only on hover. */
-.current { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.current { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .caret { flex: none; color: var(--text-muted); }
 
 /* On a phone: a strip of its own at the top of the page, the button as wide as the page. */
 .strip { max-width: none; width: 100%; }
+/* There is no hover there and the strip grows, so a long name is whole on as many lines as it needs. */
+.strip .current { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 
 /* The open list: its heading, one row per choice, the line that says what a pick does, and Done. Long lists scroll inside it. */
 .panel { display: grid; gap: var(--space-2); overflow-y: auto; padding: var(--space-3); }

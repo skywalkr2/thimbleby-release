@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { holdOthersForFirstScreen, stopHoldingOthers } from "../lib/read-order";
-import { longDay, onTheClock } from "../lib/dates";
+import { longDay } from "../lib/dates";
 import { useIsNarrow, useMediaQuery, useWidth } from "../lib/media";
 import { BOTH_MIN, PANE_QUERY } from "../lib/widths";
 import { ShownLine, preferControl, useReveal } from "../lib/reveal";
@@ -22,7 +22,7 @@ import { TodayQueue, type QueueHandlers, type Selection } from "./TodayQueue";
 import { REVIEW_KINDS, ReviewSheet } from "./ReviewSheet";
 import { TodayNext } from "./TodayNext";
 import { TodayRail } from "./TodayRail";
-import { BriefCard, BriefLink, briefClosed, hasBrief, useBrief, useBriefClosings } from "./BriefCard";
+import { BriefCard, BriefLink, briefClosed, hasBrief, partOfToday, useBrief, useBriefClosings } from "./BriefCard";
 import { WhatWasDone } from "./WhatWasDone";
 import styles from "./Today.module.css";
 
@@ -82,11 +82,10 @@ export function Today(props: {
   const briefDrawn = briefHere || (briefKey !== null && briefKept === briefKey && !closedBrief);
   const briefDue = briefDrawn || brief.isPending;
   const [askedMonday, setAskedMonday] = useState(false);
-  // The heading is a greeting for the time of day, with the person's first name once it is known.
+  // The heading is a greeting for the time of day the brief goes by, with the person's first name once it is known.
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   const first = (me.data?.full_name ?? "").trim().split(/\s+/)[0] ?? "";
-  const hour = Math.floor(onTheClock(new Date()).minutes / 60);
-  const part = hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
+  const part = partOfToday(brief.data);
   const greeting = first ? t(`today.greeting.${part}`, { name: first }) : t(`today.greeting.${part}.plain`);
 
   // Another part of the screen asks for an answer or a question to be looked at: its line opens, with the cursor on it.

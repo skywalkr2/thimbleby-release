@@ -31,6 +31,7 @@ from typing import Any, Literal
 
 from engine import closes, set_aside, sides
 from engine.language_words import language_words
+from engine.quoted_below import quoted_writer, stands_only_below
 from engine.reply_lines import ANSWERED_RULE as RULE_REPLIED
 from engine.storage import WriteContext
 from engine.titles import head_of, title_for
@@ -250,7 +251,11 @@ def build(
         if cs.data.get("action") or (request is not None and request.data.get("origin") == "pm"):
             continue  # the person's own change
         who = (
-            functools.cache(lambda cs=cs, request=request: _who(ws, view, cfg, people, request, cs, sources))
+            functools.cache(
+                lambda quote=None, cs=cs, request=request: _who(
+                    ws, view, cfg, people, request, cs, sources, quote=quote
+                )
+            )
             if with_names
             else _no_one
         )
@@ -341,15 +346,24 @@ class _Who:
     by_you: bool
 
 
-def _no_one() -> _Who:
+def _no_one(quote: str | None = None) -> _Who:
     return _Who(None, None, False)
 
 
 def _who(
-    ws: Any, view: Any, cfg: Any, people: Any, request: Any, cs: Any, sources: Mapping[str, Any] | None = None
+    ws: Any,
+    view: Any,
+    cfg: Any,
+    people: Any,
+    request: Any,
+    cs: Any,
+    sources: Mapping[str, Any] | None = None,
+    *,
+    quote: str | None = None,
 ) -> _Who:
     """Who said what a change rested on: the one person the input came from, or the sender as written when that is not
-    a known person. A change the engine made from the person's own sent mail is theirs."""
+    a known person. A change the engine made from the person's own sent mail is theirs, except where the words it rested
+    on (`quote`) stand only in the message quoted below what they wrote: those are the quoted writer's."""
     if cs.data.get("by_rule") == RULE_REPLIED:
         return _Who(people.pm, people.name(people.pm) if people.pm else None, people.pm is not None)
     if request is None:
@@ -360,6 +374,10 @@ def _who(
             sources.get(request.data["source"]) if sources is not None else view.get("source", request.data["source"])
         )
     if source is not None and (source.data.get("watched") or {}).get("by_you") and people.pm:
+        text = _saved_text(ws, source) if quote else ""
+        if quote and stands_only_below(quote, text):
+            writer = quoted_writer(view, quote, text)
+            return _Who(writer, people.name(writer) if writer else None, writer is not None and writer == people.pm)
         return _Who(people.pm, people.name(people.pm), True)  # their own work in a watched source, mail they sent
     title = title_for(
         request.data,
@@ -372,6 +390,11 @@ def _who(
     )
     name = (people.name(title.person) if title.person else None) or title.sender
     return _Who(title.person, name, title.person is not None and title.person == people.pm)
+
+
+def _saved_text(ws: Any, source: Any) -> str:
+    path = ws.sources_dir / f"{source.data['content_hash']}.txt"
+    return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
 def _target_of(outcome: dict[str, Any]) -> tuple[str, str] | None:
@@ -421,7 +444,7 @@ def _entries_of(
     cs: Any,
     outcome: dict[str, Any],
     request: Any,
-    who: Callable[[], _Who],
+    who: Callable[..., _Who],
     every: dict[str, closes.Close],
     firsts: Mapping[str, dict[str, Any]] | None = None,
     named_acts: frozenset[str] | None = None,
@@ -453,7 +476,8 @@ def _entries_of(
         if first is not None and first.get("changeset") != cs.id:
             act = "merged"
     title = _text_of(view, kind, target.id) or target.id
-    quote = _clip((op.get("evidence") or {}).get("quote"))
+    cited = (op.get("evidence") or {}).get("quote")
+    quote = _clip(cited)
     close = every.get(base)
     if close is None and name in _CLOSING:
         return []  # taken back since: it is no close any more
@@ -475,7 +499,7 @@ def _entries_of(
     elif name == "question.done":
         detail = _clip(op.get("answer"))
     shown = who is not _no_one and (named_acts is None or act in named_acts)  # not only counted
-    said = who() if shown else _no_one()
+    said = who(cited) if shown else _no_one()
     entry = Entry(
         ref=base,
         act=act,

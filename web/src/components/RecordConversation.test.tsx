@@ -364,3 +364,9 @@ test("a message on a record that ended with nothing to read says so, and sends t
   await user.click(within(row).getByRole("button", { name: "Ask again" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST records/action/ACT-1/conversation")?.body).toEqual({ message: "Question 1" }));
 });
+
+test("a message asked again on a record leaves the way to ask again to the later one alone (S-3205)", async () => {
+  show([turn("1", { question: "Is it paid?", state: "review", unanswered: "nothing" }), turn("2", { question: "Is it paid?", state: "queued" })]);
+  expect(await screen.findByText("Helper finished without writing an answer.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+});

@@ -50,6 +50,8 @@ export function ConnectionCardView(props: {
   /** Whether the account's parts show from the start: the one account there is, or one that needs the person. With several
    * accounts each is one short row that opens, so the third isn't two scrolls down; left out, the parts show. */
   openAtFirst?: boolean;
+  /** Grows each time the person is sent here for the choice of how far back to read: the parts open and the choice takes the cursor. */
+  older?: number;
 }) {
   const { t, tn, has } = useWords();
   const act = useAct();
@@ -82,6 +84,12 @@ export function ConnectionCardView(props: {
   const { personal, sides } = useSides();
   const [editing, setEditing] = useState(false);
   const [shown, setShown] = useState(false);
+  const older = props.older ?? 0;
+  const [olderSeen, setOlderSeen] = useState(0);
+  if (older !== olderSeen) {
+    setOlderSeen(older);
+    setShown(true);
+  }
   const [confirming, setConfirming] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -278,7 +286,7 @@ export function ConnectionCardView(props: {
             </p>
           )}
           <OlderReadWaiting sources={card.sources} leaveRestart />
-          <FullReadChoice sources={card.sources} account={accountName} later />
+          <FullReadChoice sources={card.sources} account={accountName} later cursor={older} />
           {card.address && signedIn && <AccountActing address={card.address} />}
         </div>
       )}

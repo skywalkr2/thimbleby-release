@@ -164,6 +164,7 @@ from api.schemas import (
     PeoplePasteKept,
     PeoplePasteMatch,
     PeoplePastePreview,
+    PeopleSeen,
     PeopleSuggestionsView,
     PersonActionView,
     PersonChoice,
@@ -394,6 +395,7 @@ from engine.storage.store import CONFLICT_WORDS, id_number
 from engine.texts import text_presence
 from engine.usage import spend
 from engine.views import views_of_agenda_item, views_of_line
+from engine.who_is import may_change
 from engine.worker import QUIET_READ, Events, Worker
 from engine.workspace import Workspace
 
@@ -678,6 +680,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
             fields={k: v for k, v in record.data.items() if k not in texts and k != "ext"},
             long_text=list(texts),
             origin=origins(store.read(), kind, [id]).get(id) if kind in ("action", "question") else None,
+            may_change=may_change(store.read(), record) if kind == "question" else [],
         )
 
     @r.get("/lists")
@@ -1127,6 +1130,8 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
             if side_name is None and not line.project:
                 side_name = sides.side_name_of(view, cfg, side)
             asked = [line, *sides.asked_with(line)]
+            in_areas = {areas.area_of_line(view, one) for one in asked}
+            area = next(iter(in_areas)) if len(in_areas) == 1 else None
             return QueueLineView(
                 **data,
                 ways=line_ways.ways(line),
@@ -1145,7 +1150,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                 notes=(about.data.get("notes") or None) if about is not None else None,
                 side=side,
                 views=views_of_line(view, line) if len(asked) == 1 else _views_of_all(view, asked),
-                area=(area := next((a for one in asked if (a := areas.area_of_line(view, one))), None)),
+                area=area,
                 area_name=(view.get("project", area).data["name"] if area else None),
                 made_by=line_maker.of_line(view, line, here),
             )
@@ -3484,6 +3489,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                 unlisted=p.data.get("unlisted") or None,
                 added_after=p.data.get("added_after"),
                 is_new=person_look.is_new(p.data) or None,
+                says_added=person_look.says_added(p.data, today) or None,
                 how_to_reach=reach_lists(p.data.get("how_to_reach")),
                 not_same_as=p.data.get("not_same_as") or [],
                 relation=p.data.get("relation"),
@@ -3831,6 +3837,16 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         from engine.local_day import zone_of
 
         return person_look.mark_seen(store, pid, worker.now().astimezone(zone_of(cfg)).date())
+
+    @r.post("/people-seen")
+    def people_seen(body: PeopleSeen) -> Ok:
+        """The person has the list of people open with these in it: whom the assistant added are no longer new."""
+        from engine import person_look
+        from engine.local_day import zone_of
+
+        if person_look.mark_all_seen(store, body.people, worker.now().astimezone(zone_of(cfg)).date()):
+            wrote()
+        return Ok(ok="people")
 
     @r.post("/people/{pid}")
     def edit_person(pid: str, body: PersonPatch) -> PersonSaved:
@@ -5658,6 +5674,7 @@ def _followup_question(
         held_for_name=q.get("held_for_name"),
         ready_since=q.get("ready_since") if q["status"] == "open" else None,
         about=resolves.get("kind"),
+        may_change=may_change(view, asked) if asked is not None else None,
         options=(
             [Option(id=key, name=key) for key in resolves.get("files", [])]
             if resolves.get("kind") == "version"

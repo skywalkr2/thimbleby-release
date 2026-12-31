@@ -89,12 +89,16 @@ def a_review(store, *, project=None, op_projects=()):
     return req.id
 
 
-def test_a_review_line_takes_the_project_the_person_named_for_the_request(env):
+def test_a_review_line_takes_the_project_the_person_named_only_when_what_it_holds_is_there(env):
     _, _, store = env
     first, second, *_ = projects(store)
-    request = a_review(store, project=first, op_projects=[second])
-    (line,) = [x for x in lines(env, "review") if x.request == request]
-    assert line.project == first
+    there = a_review(store, project=first, op_projects=[first, first])
+    nothing_filed = a_review(store, project=first)
+    elsewhere = a_review(store, project=first, op_projects=[second])
+    partly = a_review(store, project=first, op_projects=[first, second])
+    found = {x.request: x.project for x in lines(env, "review")}
+    assert found[there] == first and found.get(nothing_filed, first) == first
+    assert found[elsewhere] is None and found[partly] is None
 
 
 def test_a_review_line_takes_the_one_project_every_change_names_and_none_when_they_differ(env):

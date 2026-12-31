@@ -35,7 +35,7 @@ const lines = [
 async function serve(page: Page) {
   await page.route("**/api/today/queue", (route) => route.fulfill({ json: lines }));
   // No briefing, so every line of the list shows and the page is long enough to scroll, and no calendar entries, so the column is short.
-  await page.route("**/api/brief*", (route) => route.fulfill({ json: { form: null, day: "2026-10-12", forms: [], quiet: true, afternoon_from_hour: 12, on_today: 0, sections: [], goals: null, message: null } }));
+  await page.route("**/api/brief*", (route) => route.fulfill({ json: { form: null, day: "2026-10-12", forms: [], quiet: true, afternoon_from_hour: 12, evening_from: "17:00", on_today: 0, sections: [], goals: null, message: null } }));
   await page.route("**/api/today/agenda", (route) => route.fulfill({ json: [] }));
 }
 

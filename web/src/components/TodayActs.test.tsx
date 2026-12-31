@@ -121,10 +121,10 @@ test("the lines are counted in what needs the person, and the empty Today is not
   expect(screen.queryByText(/Connect an AI service to get started/)).toBeNull();
 });
 
-test("a failed or unsure act is at risk and a stale one is a decision", async () => {
+test("a failed act and a stale one start with the verb of their own title, and none is set before it", async () => {
   show([failed(), actFixture({ id: "XACT-2", status: "stale", why: ["content"] })]);
   const failedRow = (await screen.findByText(/which didn't go out/)).closest("li") as HTMLElement;
-  expect(within(failedRow).getByText("At risk")).toHaveAttribute("data-row-type", "risk");
+  expect(failedRow).toHaveTextContent(/^Look at the /);
   const staleRow = screen.getByText(/Look again at the message to Ana Example/).closest("li") as HTMLElement;
-  expect(within(staleRow).getByText("Decide")).toHaveAttribute("data-row-type", "decide");
+  expect(staleRow).toHaveTextContent(/^Look again at the /);
 });

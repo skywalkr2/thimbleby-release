@@ -25,7 +25,9 @@ import { StatusChip } from "../ui/StatusChip";
 import { AccountRow } from "../components/AccountRow";
 import { CoverageRows } from "../components/Coverage";
 import { accountStates, accountsNeedingYou } from "../lib/connections";
-import { useCoverage } from "../lib/coverage";
+import { olderKind } from "../lib/connection-cards";
+import { olderWaiting, useCoverage } from "../lib/coverage";
+import { revealOrKeep } from "../lib/reveal";
 import { readinessOf } from "../lib/ai-ready";
 import { wallWhen } from "../lib/dates";
 import { settingsView, viewHref } from "../lib/views";
@@ -156,7 +158,9 @@ export function StatusMenu(props: {
   // Where the assistant's own line is not drawn (a narrow window), the chip says what it is doing while all is well, in place of "Live".
   const doing = props.narrow && kind === "live" ? (alive?.doing ?? null) : null;
   const backupWordNow = status.data ? backupWord(backupState(status.data.backup), t) : "";
-  const wordBase = doing ?? (kind === "opening" && props.page?.today ? t("status.chip_opening_today") : kind === "backup" ? backupWordNow : (kind === "connection_failed" || kind === "connection_signed_out") && needing.length > 0 ? tn("status.chip_accounts_need", needing.length) : t(CHIP_WORD[kind]));
+  const older = found ? olderWaiting(found) : [];
+  const chipWord = kind === "reading_choice" && olderKind(older.flatMap((a) => a.sources)) === "sent" ? "status.chip_reading_choice_sent" : CHIP_WORD[kind];
+  const wordBase = doing ?? (kind === "opening" && props.page?.today ? t("status.chip_opening_today") : kind === "backup" ? backupWordNow : (kind === "connection_failed" || kind === "connection_signed_out") && needing.length > 0 ? tn("status.chip_accounts_need", needing.length) : t(chipWord));
   const b = status.data?.backup;
   const spend = status.data ? spendText(status.data.spend, t, total) : null;
   const wait = status.data?.network_wait;
@@ -329,8 +333,23 @@ export function StatusMenu(props: {
                   </p>
                 )}
                 <CoverageRows without={["unread"]} className={`${styles.full} ${styles.coverageRows}`} />
-                {/* Where older mail waits for the person's choice, the way to it stands right under the lines that say so. */}
-                {(!found.complete || found.read.some((s) => s.older_waits && !s.from_now_on)) && (
+                {/* Where older mail waits for the person's choice, the way to that very choice stands right under the lines that say so: it
+                    opens the account's card on Connections with the cursor on the list. */}
+                {older.map((account) => (
+                  <ButtonLink
+                    key={account.key}
+                    size="sm"
+                    href={viewHref(settingsView("connections"))}
+                    data-older-choose={account.key}
+                    onClick={(event) => {
+                      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                      leave(close, () => revealOrKeep("older_mail", account.key));
+                    }}
+                  >
+                    {t(older.length > 1 ? "status.older_choose_named" : "status.older_choose", { account: account.name })}
+                  </ButtonLink>
+                ))}
+                {!found.complete && (
                   <ButtonLink size="sm" href={viewHref(settingsView("connections"))} onClick={() => close()}>
                     {t("status.connections_open")}
                   </ButtonLink>

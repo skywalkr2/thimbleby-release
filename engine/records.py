@@ -1516,6 +1516,10 @@ class Answer(Record):
         description="The question the answer puts to the person, when it needs their reply before it can answer; shown "
         "apart from the answer and kept word for word in the next message's packet.",
     )
+    part_unbacked: bool = Field(
+        False,
+        description="Words the answer gave for part of it stand nowhere in what it was given; they were left out.",
+    )
 
 
 class SettingProposal(Record):
@@ -2801,6 +2805,11 @@ class Request(Record):
         None,
         description="The request this one redoes after the person sent it back, or the ask it asks again with a file "
         "the person picked.",
+    )
+    asked_before: str | None = Field(
+        None,
+        description="For a question the person asked again as it was, after a try that ended with nothing to read: "
+        "that try. The question is new work with no note on the earlier answer, and Ask shows the two as one question.",
     )
     returned_from: str | None = Field(
         None,
@@ -4768,6 +4777,7 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("source", "source"),
         ("changeset", "changeset"),
         ("previous", "request"),
+        ("asked_before", "request"),
         ("follows", "changeset"),
         ("follows_also[]", "changeset"),
         ("folded_into", "request"),

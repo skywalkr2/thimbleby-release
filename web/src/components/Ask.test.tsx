@@ -958,3 +958,61 @@ test("a question that ended with nothing to read says so and why, and asks again
   await user.click(within(row).getByRole("button", { name: "Ask again" }));
   await waitFor(() => expect(sent(calls, "POST ask")).toMatchObject({ question: "How is my book?" }));
 });
+
+test("an answer with a quote that couldn't be matched is shown, and says part of it couldn't be (S-3194)", async () => {
+  open([
+    ask("ASK-1", { question: "How is my book?", state: "done", waiting: null, answer: { text: "It was lost on the way.", cites: [], part_unbacked: true } }),
+    ask("ASK-2", { question: "And the cover?", state: "done", waiting: null, answer: { text: "It is ready.", cites: [] } }),
+  ]);
+  const line = "Part of this couldn't be matched to anything you have here. Check it before you rely on it.";
+  const row = await item("How is my book?");
+  expect(within(row).getByText("It was lost on the way.")).toBeInTheDocument();
+  expect(within(row).getByText(line)).toBeInTheDocument();
+  expect(within(await item("And the cover?")).queryByText(line)).toBeNull();
+});
+
+test("a question asked again stands once, with one way to ask again, and what came of the earlier tries folded in it (S-3205)", async () => {
+  const user = userEvent.setup();
+  const { calls } = open(
+    [
+      ask("ASK-3", {
+        question: "How is my book?",
+        state: "review",
+        unanswered: "nothing",
+        earlier_tries: [
+          ask("ASK-2", { question: "How is my book?", state: "review", unanswered: "not_backed" }),
+          ask("ASK-1", { question: "How is my book?", state: "review", answer: { text: "It waits for the cover art.", cites: [] } }),
+        ],
+      }),
+    ],
+    { "POST ask": () => ({ id: "ASK-4" }) },
+  );
+  const row = await item("How is my book?");
+  expect(screen.getAllByText("How is my book?")).toHaveLength(1);
+  expect(within(row).queryByText("It waits for the cover art.")).toBeNull();
+  await user.click(within(row).getByRole("button", { name: "2 earlier tries" }));
+  expect(within(row).getByText("It waits for the cover art.")).toBeInTheDocument();
+  expect(within(row).getByText(/the words it quoted aren't in anything you have saved/)).toBeInTheDocument();
+  await user.click(within(row).getByRole("button", { name: "Ask again" }));
+  await waitFor(() => expect(sent(calls, "POST ask")).toMatchObject({ question: "How is my book?", again: "ASK-3" }));
+});
+
+test("a message asked again in a thread leaves the way to ask again to the later one (S-3205)", async () => {
+  const user = userEvent.setup();
+  const { calls } = open(
+    [
+      ask("ASK-1", {
+        question: "How is my book?",
+        state: "review",
+        thread: "ASK-1",
+        answer: { text: "Which one?", cites: [], asks: "Which one?" },
+        follow_ups: [ask("ASK-2", { question: "The second one", state: "review", unanswered: "nothing" }), ask("ASK-3", { question: "The second  one", state: "review", unanswered: "nothing" })],
+      }),
+    ],
+    { "POST ask": () => ({ id: "ASK-4" }) },
+  );
+  const row = await item("How is my book?");
+  expect(within(row).getAllByText("Helper finished without writing an answer.")).toHaveLength(2);
+  await user.click(within(row).getByRole("button", { name: "Ask again" }));
+  await waitFor(() => expect(sent(calls, "POST ask")).toMatchObject({ thread: "ASK-1", again: "ASK-3" }));
+});

@@ -51,7 +51,7 @@ function AccountTodayRow(props: { account: AccountState<AccountSource>; /** Ever
       data-account-line={account.key}
       title={
         <>
-          <RowType group="risk" />
+          <RowType verb="check" />
           <span>{title}</span>
           {/* Under one side's filter, an account that serves no side says so, so it is never read as that side's. */}
           {props.everySide && sides.length === 0 && (

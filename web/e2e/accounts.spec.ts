@@ -178,10 +178,10 @@ test.describe.serial("several accounts", () => {
     await page.goto(`?token=${info.token}`);
     await go(page, "today");
     const came = await openCameIn(page);
-    // The card lists the first rows of what came in (`ui.today.rail_rows`) and folds the rest behind "Show N more".
+    // The card lists the first rows of what came in (`ui.today.rail_rows`) and folds the rest behind "See all N".
     // The rows are read before the fold is looked for, so a slow read can't be mistaken for "nothing is folded".
     await expect(came.getByRole("listitem").first()).toBeVisible(LOADED);
-    const more = came.getByRole("button", { name: /^Show \d+ more$/ });
+    const more = came.getByRole("button", { name: /^See all \d+/ });
     if (await more.count()) await more.click();
     const thread = came.getByText("Joint lease renewal");
     await expect(thread.first()).toBeVisible(LOADED);
@@ -258,11 +258,11 @@ test.describe.serial("several accounts", () => {
     await expect(sideFilter(page)).toBeVisible(LOADED);
     const came = page.getByRole("region", { name: "Came in" });
     // The card is one line, and opened it lists the first rows of what came in (`ui.today.rail_rows`) and folds the rest behind
-    // "Show N more": opened before a row is looked for.
+    // "See all N": opened before a row is looked for.
     const all = async () => {
       await openCameIn(page);
       await expect(came.locator("[data-message]").first()).toBeVisible(LOADED);
-      const more = came.getByRole("button", { name: /^Show \d+ more$/ });
+      const more = came.getByRole("button", { name: /^See all \d+/ });
       if (await more.count()) await more.click();
     };
     await all();

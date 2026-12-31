@@ -68,12 +68,12 @@ afterEach(() => {
 });
 
 const rowOf = async (text: string) => (await screen.findByText(text, { selector: "li *" })).closest("li") as HTMLElement;
-const shownTexts = () => screen.queryAllByText(/Which clinic day|Which fence|Matte or soft-touch/, { selector: "li *" }).map((e) => e.textContent?.replace(/^.*: /, ""));
+const shownTexts = () => screen.queryAllByText(/Which clinic day|Which fence|Matte or soft-touch/, { selector: "li *" }).map((e) => e.textContent?.replace(/^(Health|Garden)/, ""));
 
 test("each line in an area is tagged with its area, and a line in none has no tag", async () => {
   show([clinic, fence, work]);
-  expect((await rowOf("Which clinic day suits you?")).querySelector("[data-area]")).toHaveTextContent("Health:");
-  expect((await rowOf("Which fence do you prefer?")).querySelector("[data-area]")).toHaveTextContent("Garden:");
+  expect((await rowOf("Which clinic day suits you?")).querySelector("[data-area]")).toHaveTextContent(/^Health$/);
+  expect((await rowOf("Which fence do you prefer?")).querySelector("[data-area]")).toHaveTextContent(/^Garden$/);
   expect((await rowOf("Matte or soft-touch?")).querySelector("[data-area]")).toBeNull();
 });
 

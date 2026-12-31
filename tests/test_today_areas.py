@@ -76,6 +76,29 @@ def test_a_line_about_one_action_is_in_that_actions_area_and_one_about_several_a
     assert found["same"] == (ids["health"], "Health")
 
 
+def test_a_line_for_several_things_names_an_area_only_when_every_one_of_them_is_in_it(api, monkeypatch):  # noqa: F811
+    """Six new to-dos of which one was in an area carried that area's tag over all six (S-3202)."""
+    ids = tree(api)
+    me = api.cfg.workspace.user.person
+    owners = [{"person": me}]
+    in_health = make(api.store, "action", text="Book the clinic", owners=owners, project=ids["health"])
+    under_health = make(api.store, "action", text="Send the plan", owners=owners, project=ids["dental"])
+    loose = make(api.store, "action", text="Mend the fence", owners=owners)
+    outside = make(api.store, "action", text="Book the train", owners=owners, project=ids["plain"])
+    found = tagged(
+        api,
+        monkeypatch,
+        [
+            line("some", actions=[in_health, loose]),
+            line("others", actions=[in_health, outside]),
+            line("all", actions=[in_health, under_health]),
+        ],
+    )
+    assert found["some"] == (None, None)
+    assert found["others"] == (None, None)
+    assert found["all"] == (ids["health"], "Health")
+
+
 def test_a_chain_of_projects_that_loops_or_leads_nowhere_is_in_no_area(api):  # noqa: F811
     ids = tree(api)
     assert areas.area_of_line(api.store.read(), line("x", project="PRJ-999")) is None

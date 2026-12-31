@@ -143,7 +143,8 @@ def group(view: Any, people: Any, here: ZoneInfo, lines: list[Any], make_line: A
                 due=after["to"],
                 changeset=after["changeset"],
                 questions=[m.question for m in inside],
-                project=inside[0].project,
+                # One project is the line's only when every question in it is about that one.
+                project=inside[0].project if len({m.project for m in inside}) == 1 else None,
                 after_move={
                     **{k: v for k, v in after.items() if k != "check"},
                     "rows": [{"question": m.question, "check": m.after_move["check"]} for m in inside],

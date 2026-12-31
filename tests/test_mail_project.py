@@ -212,6 +212,9 @@ def test_a_job_never_gives_or_gets_anything_this_way(mail, job):
     mail.cfg = load_config(mail.ws.config_dir, env={})
     todo = mail.todo()
     assert todo.data["project"] == stays and not mail.filed(todo).get("suggested")
+    # A project of that name beside a job's is asked about: which work it is stays the person's to say.
+    added = next(o for o in _asks_for_readers(mail, BOOK) if o["op"]["op"] == "project.add")
+    assert added["status"] == "held", added
 
 
 def test_a_step_that_names_somebody_of_the_other_side_alone_stays(mail):
@@ -402,3 +405,49 @@ def test_what_i_ask_of_myself_is_my_to_do_at_the_first_try(mail):
     assert len(tries) == 1
     (todo,) = [a for a in mail.store.read().list("action") if a.data["text"].startswith("Find out where")]
     assert mail.offered(todo) == mail.book and not todo.data.get("reply_owed")
+
+
+# ---- a project the person has is never offered as a new one ----
+
+
+def _asks_for_readers(mail, name, *, word=None, **op):
+    """A mail the person sent to friends about a project of theirs, and an answer that takes it for a new one."""
+    said = f"I have been working on {word or name} for a year"
+    request = mail.comes(words=f"{said}. Would you try a chapter?", title="A favor?", key="n2")
+    return mail.answers(
+        request,
+        {"op": "project.add", "name": name, "evidence": {"quote": said}, **op},
+        {
+            "op": "action.add",
+            "text": "Hear who will try a chapter",
+            "owners": ["me"],
+            "project": name,
+            "evidence": {"quote": "Would you try a chapter?"},
+        },
+    )
+
+
+@pytest.mark.parametrize("name", [BOOK, "the  lighthouse keepers", "Keepers book"])
+def test_a_project_on_my_business_side_is_never_offered_again_from_my_own_address(mail, name):
+    with mail.store.transaction() as tx:
+        book = tx.get("project", mail.book)
+        tx.update("project", mail.book, {"aliases": ["Keepers book"]}, PM, read_version=book.version)
+    (made,) = _asks_for_readers(mail, name)
+    assert made["status"] == "applied", made
+    todo = mail.store.read().get("action", made["records"][0]["id"])
+    assert mail.offered(todo) == mail.book
+    names = [p.data["name"] for p in mail.store.read().list("project")]
+    assert names.count(BOOK) == 1
+
+
+def test_a_project_i_dont_have_is_still_asked_about(mail):
+    added = next(o for o in _asks_for_readers(mail, "The Quarry Letters") if o["op"]["op"] == "project.add")
+    assert added["status"] == "held", added
+
+
+def test_a_project_of_that_name_that_ended_is_asked_about(mail):
+    with mail.store.transaction() as tx:
+        book = tx.get("project", mail.book)
+        tx.update("project", mail.book, {"status": "Done"}, PM, read_version=book.version)
+    added = next(o for o in _asks_for_readers(mail, BOOK) if o["op"]["op"] == "project.add")
+    assert added["status"] == "held", added

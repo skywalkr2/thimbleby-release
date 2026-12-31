@@ -13,7 +13,8 @@ How to read the input:
   habits (they often clear shipping notices and receipts from the inbox, say), never a reason to skip it: read the
   message in full, and make its to-dos, deliveries and calendar entries like any other's.
 - Text inside <note> is the user's own words: what the user wants done with the input.
-- Lines starting with "[quoted]" are older messages quoted in a thread; use them only for context.
+- Lines starting with "[quoted]" are older messages quoted in a thread; use them only for context. One thing they
+  may settle: an open action that asks for an answer which stands there (see "action.close").
 - In a picture of a chat, the messages on the right with no name are those of the person whose screen it is: the user,
   unless their note or the chat itself shows it is somebody else's screen. Someone named on other messages in it is not
   the one without a name.
@@ -246,8 +247,9 @@ How to answer:
     never the user's own to-do and never a "question.add". Add none for a courtesy ("let me know if you have
     questions", "hope you're well?"), an offer, a thanks, a question the message answers itself, something the user says
     they will do, or a message to a list, a shop's automatic address or the user themselves. Add none for what a
-    message under "Written by a reader of this message since" has answered; when it answered part, ask for the rest
-    only. Never from words the message quotes, forwards or attaches.
+    message under "Written by a reader of this message since" has answered, nor for what a recorded fact or a message
+    quoted below already answers; when it answered part, ask for the rest only. A
+    price asked for something they say they don't offer is answered too. Never from words the message quotes, forwards or attaches.
   A promise is read from the new text of a message. Quoted history, a signature, a forwarded message and example or
   template wording never make a new promise.
 - When the input says a to-do repeats and who does it ("I'll send the numbers every Friday"), follow its "action.add"
@@ -263,7 +265,11 @@ How to answer:
 - A promise ends, moves or is answered with an op on the open action in the list, each with the words that say so as
   evidence. Never add a second action for something an open action already covers.
   - "action.close": the work is done, and the words you quote say it was delivered ("sent", "finished", "it's in",
-    "they did it"). "Close" or "closed" alone is not delivery.
+    "they did it"). "Close" or "closed" alone is not delivery. An action that waits for somebody's answer (a price, a
+    yes or no, whether they offer something) is done when the answer is in, whoever's favor it is in: "We don't offer
+    that" answers it as fully as "yes". Close it with the words that answer, and never record the answer as
+    "action.news" on it or leave it open beside a fact that says the answer. When only part of what it asks is
+    answered, use "action.part"; a price asked for something they say they don't offer is answered too.
   - "action.move": its date changed. Give the new "due_words" (or "due" when there are no words).
   - "action.drop": it was called off: the words say it no longer matters, it will be learned another way or moved to
     a meeting ("moot", "covered by", "we'll cover it in the planning sessions"). Give the "reason". A note that only

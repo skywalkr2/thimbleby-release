@@ -13,7 +13,8 @@ A business is known by its name alone. Once the person said that a name is one, 
 the answer also settles every waiting question about that name, except where someone may be meant by it: someone on
 file, or whoever a title or a family word before it stands for.
 
-Someone added to the people on file answers the questions about their full name (`settled_by_adding`).
+Someone added to the people on file answers the questions about their full name, and those about a shorter one or an
+address in a message that was with an address of theirs (`settled_by_adding`).
 
 Today's line, the question's own words about what it settles and the answer itself (`engine.applier.release`) all read
 the rule here, so what the person is told is what happens."""
@@ -21,11 +22,11 @@ the rule here, so what the person is told is what happens."""
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from engine import sides
+from engine import reply_lines, sides
 from engine.language_words import language_words
 from engine.names import People, is_full_name
 from engine.people_to_add import message_title
@@ -227,26 +228,48 @@ def settled_with(view: Any, cfg: Any, people: People, question: str, *, business
     return [a for a in asks if a in group]
 
 
-def settled_by_adding(view: Any, cfg: Any, people: People, person: str, changeset: str) -> list[NameAsk]:
+def _with_them(view: Any, read: Callable[[Any], str], ask: NameAsk, addresses: set[str]) -> bool:
+    """Whether the message a question came from was written by, or went to, one of these addresses."""
+    request = view.get("request", ask.request) if ask.request else None
+    source = view.get("source", request.data["source"]) if request is not None and request.data.get("source") else None
+    if source is None or (source.data.get("watched") or {}).get("sender_verified") is False:
+        return False
+    message = reply_lines.read_message(read(source), None, source.data.get("watched"))
+    if message is None or len(message.senders) > 1:
+        return False
+    return bool(addresses & {a.email.casefold() for a in (message.sender, *message.to) if a.email})
+
+
+def settled_by_adding(
+    view: Any, cfg: Any, people: People, person: str, changeset: str, read: Callable[[Any], str]
+) -> list[NameAsk]:
     """The open questions that a person now on file answers, oldest first: those about a first and a last name that is
     theirs and nobody else's, on a side of theirs where both are known. One that already has somebody it could be is
-    still asked. In the change that added them (`changeset`) the name is the same person's on every side."""
+    still asked. In the change that added them (`changeset`) the name is the same person's on every side. A shorter
+    name, as a company's is, or an address is answered only where the message asked about was with an address of theirs;
+    `read` gives a saved message's text."""
     record = view.get("person", person)
     if record is None:
         return []
     names = {name_key(n) for n in [record.data["full_name"], *(record.data.get("aliases") or [])]}
+    ways = [w for held in (record.data.get("how_to_reach") or {}).values() for w in (held or [])]
+    addresses = {name_key(w) for w in ways if "@" in str(w)}
     on = sides.person_sides(view, cfg, record.data)
     words = NameWords(cfg)
     found = []
     for ask in waiting(view, cfg):
-        if name_key(ask.name) not in names or not words.in_full(ask.name):
+        asked = name_key(ask.name)
+        if asked not in names | addresses:
+            continue
+        theirs = asked in addresses or not words.in_full(ask.name)
+        if theirs and not _with_them(view, read, ask, addresses):
             continue
         meant = people.resolve(ask.name)
         others = set(view.get("question", ask.question).data.get("options") or []) - {person}
         if meant.status != "ok" or meant.person != person or others:
             continue
         side = side_of(view, cfg, ask.question)
-        if ask.changeset != changeset and on and side is not None and side not in on:
+        if ask.changeset != changeset and not theirs and on and side is not None and side not in on:
             continue
         found.append(ask)
     return found

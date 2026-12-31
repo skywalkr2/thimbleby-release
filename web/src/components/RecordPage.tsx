@@ -166,7 +166,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   const [tab, setTab] = useState<"overview" | "open" | "everything" | "files" | "activity">("overview");
   const waitingOnYou = kind === "question" && questionFields?.status === "open" && !!me.data?.person && questionFields?.to === me.data.person;
   const questionMenu = useQuestionMenu(
-    { id, version: record.data?.version, title: String(questionFields?.title ?? ""), text: String(questionFields?.text ?? "") },
+    { id, version: record.data?.version, title: String(questionFields?.title ?? ""), text: String(questionFields?.text ?? ""), may_change: record.data?.may_change },
     { canMarkSent: questionFields?.status === "open" },
   );
   // "Not mine to track" is offered for an open to-do or question that a watched source handed in.

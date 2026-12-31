@@ -151,13 +151,15 @@ test("each choice says how many wait under it on the screen showing, in words fo
   expect(screen.getByRole("radio", { name: "Shop" })).toBeInTheDocument();
 });
 
-test("a long side name is shown whole on the button and in the list, never cut", async () => {
+test("a long side name is whole on hover, in the button's own name and in the list", async () => {
   const user = userEvent.setup();
   setSideChoice(SHOP);
   show(business([{ project: SHOP, name: LONG }]));
   const button = await findSideControl();
   expect(button).toHaveAccessibleName(`Filter by side: ${LONG}`);
   expect(button.querySelector("[data-side-current]")).toHaveTextContent(LONG);
+  // Where the box is too narrow for it the name is cut on screen, so the whole of it is on hover.
+  expect(button.closest("[data-side-control]")).toHaveAttribute("title", LONG);
   expect(await sideChoices(user)).toContain(LONG);
 });
 

@@ -4,7 +4,7 @@
 import { useOneEditor } from "../lib/one-editor";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { api } from "../lib/api";
+import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useFormSave } from "../lib/form-save";
 import { broughtText, type Said } from "../lib/own-words";
@@ -154,7 +154,7 @@ type Mode = "reword" | "reroute" | "drop";
 /** A question's menu entries and the small form each opens. "Already sent" is offered only for a question the person
  * hasn't sent yet (`canMarkSent`). */
 export function useQuestionMenu(
-  q: { id: string; version?: number | null; title: string; text: string },
+  q: { id: string; version?: number | null; title: string; text: string; may_change?: S["FollowupQuestion"]["may_change"] },
   options: { canMarkSent: boolean; onClosed?: () => void },
 ): { entries: MenuAction[]; form: ReactNode; open: boolean } {
   const { t } = useWords();
@@ -180,11 +180,13 @@ export function useQuestionMenu(
     options.onClosed?.();
   };
   const undoing = (done: { changeset: string }) => () => api.undo(done.changeset);
-  const entries: MenuAction[] = [
+  const every: (MenuAction & { id: "reword" | "reroute" | "drop" })[] = [
     { id: "reword", label: t("question.reword"), run: () => setMode("reword") },
     { id: "reroute", label: t("question.reroute"), run: () => setMode("reroute") },
     { id: "drop", danger: true, label: t("question.drop"), note: t("question.drop_note"), run: () => setMode("drop") },
   ];
+  // Only what the server takes: a question something waits on is answered, never dropped or given to somebody else.
+  const entries: MenuAction[] = every.filter((entry) => q.may_change?.includes(entry.id) ?? true);
   if (options.canMarkSent) {
     entries.push({
       id: "sent",

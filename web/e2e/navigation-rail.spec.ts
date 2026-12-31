@@ -135,7 +135,7 @@ test.describe("The icon rail and Filter by side (S-1655)", () => {
     }
   });
 
-  test("picking Personal, then a long side, names it whole on the control, keeps it through every screen and a reload, and the list marks it by more than color", async ({ page }) => {
+  test("picking Personal, then a long side, names it on the control, keeps it through every screen and a reload, and the list marks it by more than color", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 800 });
     await openScreen(page, "today");
     await forget(page);
@@ -147,7 +147,7 @@ test.describe("The icon rail and Filter by side (S-1655)", () => {
     const button = page.getByRole("button", { name: `Filter by side: ${long}` });
     await expect(button).toBeVisible();
     await expect(button.locator("[data-side-current]")).toHaveText(long);
-    // The header grows to hold the whole name rather than cutting it, and nothing in the header overlaps.
+    // The button holds the name on its one line, inside the header.
     const header = (await page.locator("header").first().boundingBox())!;
     const box = (await button.boundingBox())!;
     expect(box.y + box.height).toBeLessThanOrEqual(header.y + header.height + 0.5);

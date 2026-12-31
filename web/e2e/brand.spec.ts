@@ -3,11 +3,12 @@
 // the accessibility checks by day and by night. It runs at the root and at a nested base path, where every asset path is proved.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
+import { PAGE_LOAD } from "./open-screen";
 import { test } from "./test";
 
 async function signIn(page: Page) {
   await page.goto("?token=e2e-token");
-  await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)/ })).toBeVisible(PAGE_LOAD);
   await expect(page.getByRole("heading", { level: 2, name: "Needs you" })).toBeVisible();
 }
 

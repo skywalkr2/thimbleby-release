@@ -1,6 +1,5 @@
 // Lines the enabled plugins add to Today (design 7.7): one row each, with the one thing to do from it as the primary
 // action. The whole section is absent when no plugin has anything to say.
-import { RowType } from "./RowType";
 import { useOneChange } from "../lib/change-details";
 import { api, type S } from "../lib/api";
 import { STAGE_WRITES, useAct } from "../lib/act";
@@ -77,12 +76,10 @@ function TodayRow(props: { line: S["TodayLineView"]; run: Run; open: Open }) {
     <Row
       aria-labelledby={titleId}
       title={
-        <>
-          <RowType group={line.group} />
-          <span id={titleId}>
-            <SafeText text={line.text} />
-          </span>
-        </>
+        // An add-on writes the whole line, verb and all: no word of ours goes before it.
+        <span id={titleId}>
+          <SafeText text={line.text} />
+        </span>
       }
       meta={wait || undefined}
       oneLine

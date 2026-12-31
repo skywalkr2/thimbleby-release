@@ -90,3 +90,49 @@ def test_reading_that_there_is_no_answer_takes_its_line_off_today(app):
     assert lines
     assert client.post(f"/api/asks/{shown['id']}/read").status_code == 200
     assert not on_today(app, shown["id"])
+
+
+def test_a_question_asked_again_stands_once_with_the_earlier_tries_in_it(app):
+    """Asked again after a try with nothing to read, and once more on the earlier one: one question, its latest try,
+    and what came of each before it. Today says nothing more of the tries it takes the place of (S-3205)."""
+    client, _, worker, _, _ = app
+    first, lines, _ = ask(app, [])
+    assert lines
+    ids = [first["id"]]
+    again = {"question": QUESTION, "again": first["id"], "picked": []}
+    for given in ([answer("words nobody wrote anywhere")], [answer(QUESTION)]):
+        set_responder(lambda _, given=given: json.dumps({"summary": "Looked it up.", "ops": given}))
+        ids.append(client.post("/api/ask", json=again).json()["id"])
+        assert not on_today(app, first["id"]), "the earlier try was read: it is what they asked again"
+        worker.run_pending()
+    other = client.post("/api/ask", json={"question": "And the cover?"}).json()["id"]
+    rows = client.get("/api/asks").json()
+    assert [r["id"] for r in rows if r["question"] in (QUESTION, "And the cover?")] == [other, ids[2]]
+    row = next(r for r in rows if r["id"] == ids[2])
+    assert row["answer"]["text"] == "It waits for the cover art."
+    assert [(x["id"], x["unanswered"]) for x in row["earlier_tries"]] == [(ids[1], "not_backed"), (ids[0], "nothing")]
+
+
+def test_asked_again_and_left_without_an_answer_again_it_says_so_again(app):
+    """The same nothing twice is no answer twice, never "gave the same answer again after your note": the person wrote
+    no note, and that state has no way on (S-3205)."""
+    client, _, worker, _, _ = app
+    first, _, _ = ask(app, [])
+    again = {"question": QUESTION, "again": first["id"], "picked": []}
+    second = client.post("/api/ask", json=again).json()["id"]
+    worker.run_pending()
+    row = next(r for r in client.get("/api/asks").json() if r["id"] == second)
+    assert (row["state"], row["unanswered"], row["waiting"]) == (first["state"], "nothing", None)
+    (line,) = on_today(app, second)
+    assert (line.kind, line.state) == ("answer", "none")
+
+
+def test_a_question_asked_in_other_words_or_grown_into_a_conversation_keeps_its_own_row(app):
+    client = app[0]
+    first, _, _ = ask(app, [answer(QUESTION)])
+    same = {"question": QUESTION, "again": first["id"], "picked": []}
+    reworded = client.post("/api/ask", json={**same, "question": "Is my book late?"}).json()["id"]
+    assert client.post(f"/api/asks/{first['id']}/continue").status_code == 200
+    again = client.post("/api/ask", json=same).json()["id"]
+    rows = {r["id"]: r["earlier_tries"] for r in client.get("/api/asks").json()}
+    assert rows[first["id"]] == rows[reworded] == rows[again] == []

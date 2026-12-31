@@ -2,7 +2,6 @@
 // ("Sign in to <account> again", or the reason), that may or may not have gone out ("Check the Sent folder for the message to
 // <person>", with It went through and Try it again), or whose yes no longer covers it ("Look again at the message to <person>: <what
 // changed>"). Each starts with the verb and opens the act in Follow-ups' To send tab. A line goes when the act does.
-import { RowType } from "./RowType";
 import { useId, useState } from "react";
 import { actPhrase, changedWords, useOutgoing, type Act, type ActLine } from "../lib/acts";
 import { revealOrKeep } from "../lib/reveal";
@@ -23,14 +22,14 @@ export function openAct(act: Act, onView?: (view: View) => void): void {
 export function ActTodayRows(props: { lines: ActLine[]; onView?: (view: View) => void }) {
   return (
     <>
-      {props.lines.map(({ act, group }) => (
-        <ActTodayRow key={act.id} act={act} group={group} onView={props.onView} />
+      {props.lines.map(({ act }) => (
+        <ActTodayRow key={act.id} act={act} onView={props.onView} />
       ))}
     </>
   );
 }
 
-function ActTodayRow(props: { act: Act; group: string; onView?: (view: View) => void }) {
+function ActTodayRow(props: { act: Act; onView?: (view: View) => void }) {
   const { t } = useWords();
   const out = useOutgoing();
   const [again, setAgain] = useState(false);
@@ -39,6 +38,7 @@ function ActTodayRow(props: { act: Act; group: string; onView?: (view: View) => 
   const what = actPhrase(act, t);
   const open = () => openAct(act, props.onView);
 
+  // Each of these starts with its own verb ("Check the Sent folder", "Look again at"), so none is set before it.
   let title: string;
   let primary: { label: string; run: () => void };
   const menu: MenuAction[] = [];
@@ -62,7 +62,6 @@ function ActTodayRow(props: { act: Act; group: string; onView?: (view: View) => 
       aria-labelledby={titleId}
       title={
         <>
-          <RowType group={props.group} />
           <span id={titleId}>
             <SafeText text={title} />
           </span>

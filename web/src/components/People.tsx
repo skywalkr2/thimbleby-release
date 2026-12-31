@@ -28,7 +28,7 @@ import { SearchField } from "../ui/SearchField";
 import { useSideSlot } from "../lib/marks";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ListState } from "../ui/ListState";
-import { AddedLine, useAddedWords, useSeen } from "./AddedBy";
+import { AddedLine, useAddedWords, useSeen, useSeenList } from "./AddedBy";
 import { Organizations } from "./Organizations";
 import { Teams } from "./Teams";
 import styles from "./People.module.css";
@@ -67,6 +67,7 @@ export function People() {
     .sort((a, b) => (a.is_pm === b.is_pm ? a.name.localeCompare(b.name) : a.is_pm ? -1 : 1));
   const rows = all.filter((p) => (org === ALL || (org === NONE ? !p.org : p.org === org)) && matchesTyped(typed, p.name, p.aliases.join(" ")));
   const selected = all.find((p) => p.id === chosen) ?? null;
+  const isNew = useSeenList(rows);
   useRestoredRow(all.map((p) => p.id), setChosen);
   const who = (p: S["PersonView"]) => whoTheyAre(p, personal, sides, t);
 
@@ -76,7 +77,7 @@ export function People() {
   const tags = (p: S["PersonView"]) => (
     <>
       {p.is_pm && <Pill tone="neutral">{t("setup.you")}</Pill>}
-      {p.is_new && <Pill tone="ok">{t("people.new")}</Pill>}
+      {isNew(p) && <Pill tone="ok">{t("people.new")}</Pill>}
       {p.status === "left" && <Pill tone="neutral">{t("setup.left")}</Pill>}
       {p.track_only && <Pill tone="neutral">{t("people.watching")}</Pill>}
     </>

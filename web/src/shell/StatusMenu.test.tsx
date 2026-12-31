@@ -629,9 +629,32 @@ test("older mail that waits for the person's choice has the way to make it right
   });
   const dialog = await open(user);
   await within(dialog).findByText("alex@example.com: older mail waits for your choice of how far back to read");
-  const way = within(dialog).getByRole("link", { name: "Open Connections" });
+  const way = within(dialog).getByRole("link", { name: "Choose how far back" });
   expect(way).toHaveAttribute("href", expect.stringContaining("settings/connections"));
   expect(dialog.querySelector("[data-coverage-rows]")!.nextElementSibling).toBe(way);
+});
+
+test("when only the sent folder waits the chip and its line say sent mail, and each waiting account has its own way to its choice (S-3200)", async () => {
+  const user = userEvent.setup();
+  const sent = { older_waits: true, reads: ["mail"], role: "sent" } as const;
+  show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {
+    "GET watch": () => [
+      account("a", "alex@example.com", { reads: ["mail"] }),
+      account("a2", "alex@example.com", { ...sent, reads: ["mail"], label: "Sent" }),
+      account("b", "blake@example.com", { ...sent, reads: ["mail"], label: "Sent" }),
+    ],
+  });
+  await waitFor(() => expect(chipNow()).toHaveTextContent("Older sent mail waits for you"));
+  const dialog = await open(user);
+  await within(dialog).findByText("alex@example.com: older sent mail waits for your choice of how far back to read");
+  expect(within(dialog).queryByText(/older mail waits/)).toBeNull();
+  const kept: string[] = [];
+  const listen = (event: Event) => (kept.push((event as CustomEvent<{ type: string; id: string }>).detail.id), event.preventDefault());
+  window.addEventListener("reveal-row", listen);
+  expect(within(dialog).getByRole("link", { name: "Choose how far back for alex@example.com" })).toBeInTheDocument();
+  await user.click(within(dialog).getByRole("link", { name: "Choose how far back for blake@example.com" }));
+  await waitFor(() => expect(kept).toEqual(["blake@example.com"]));
+  window.removeEventListener("reveal-row", listen);
 });
 
 test("one failing account is one row naming its address in the popover, and the chip counts it: 1 account needs you", async () => {

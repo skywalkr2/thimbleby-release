@@ -8,6 +8,13 @@ import { Button } from "../ui/Button";
 export const askState = (item: Pick<S["AskView"], "answer" | "state" | "unanswered">): string =>
   item.unanswered ? "unanswered" : item.answer && (item.state === "review" || item.state === "done") ? "done" : item.state;
 
+/** Whether a later message of the same conversation asks the same thing: the earlier one then keeps what came of it and gives the way to
+ * ask again to the later one, so one question never has two. */
+export function askedSince(turns: readonly { id: string; question: string }[], turn: { id: string; question: string }): boolean {
+  const words = (text: string) => text.trim().split(/\s+/).join(" ");
+  return turns.slice(turns.findIndex((x) => x.id === turn.id) + 1).some((x) => words(x.question) === words(turn.question));
+}
+
 export function NoAnswer(props: { why: NonNullable<S["AskView"]["unanswered"]>; onAgain?: () => void; busy?: boolean }) {
   const { t } = useWords();
   return (

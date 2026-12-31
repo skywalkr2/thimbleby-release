@@ -1,11 +1,11 @@
 // Pointing at a row on another part of the same screen: a Today line asks for the assistant's answer to be looked at,
-// or a hand-in's own row in What changed (by request), or a question to be answered, or a person's group in Follow-ups, or a line of Today's queue (by its key), or a new source's intake (the list narrows to what it found), and the list that holds it opens that row. The list says it handled the request; when
+// or a hand-in's own row in What changed (by request), or a question to be answered, or a person's group in Follow-ups, or a line of Today's queue (by its key), or a new source's intake (the list narrows to what it found), or an account's choice of how far back to read (by the account), and the list that holds it opens that row. The list says it handled the request; when
 // none does (its row isn't on this screen), the caller does something else. A list that holds the row but hides it behind the side
 // filter says which side holds it, and the person is offered that one side (never All); a target that can't be opened says why,
 // naming nothing from it. Both are notes the app shows (`onRevealNote`).
 import { createContext, useContext, useEffect, useRef, type RefObject } from "react";
 
-export type Revealable = "changeset" | "request" | "question" | "person" | "nudge" | "intake" | "line" | "act" | "handled_tab";
+export type Revealable = "changeset" | "request" | "question" | "person" | "nudge" | "intake" | "line" | "act" | "handled_tab" | "older_mail";
 const EVENT = "reveal-row";
 
 /** What a list answers when it has the row but cannot show it as things stand: `hidden` (the side filter hides it; `side` is the
@@ -48,7 +48,7 @@ let waiting: { type: Revealable; id: string; at: number } | null = null;
 /** How long a request kept for a screen that was still loading waits for its list to hold the row. */
 const KEPT_FOR_MS = 5000;
 /** A hand-in's own row appears only once the assistant has its result, which can take far longer than a list takes to load. */
-const KEPT_FOR_BY_TYPE: Partial<Record<Revealable, number>> = { request: 120_000 };
+const KEPT_FOR_BY_TYPE: Partial<Record<Revealable, number>> = { request: 120_000, older_mail: 20_000 };
 
 /** Like `reveal`, for a caller that can take the person to the screen that holds the item: when no list on this screen
  * does, the request is kept for the list that mounts next, which opens the row. True when one did at once. */

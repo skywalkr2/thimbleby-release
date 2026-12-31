@@ -345,6 +345,43 @@ def test_a_line_that_holds_one_thing_carries_that_things_own_words_as_its_subjec
     assert overdue["count"] == 2 and overdue["subject"] is None
 
 
+def test_a_line_for_several_things_names_a_project_only_when_they_share_it(api):
+    """A batch about one project whose to-dos were filed elsewhere, or nowhere, named that project for all (S-3202)."""
+    from engine.storage import WriteContext
+
+    client, base, worker = api
+    store = client.app_store
+    ctx = WriteContext(actor="engine", trust="trusted", op="test.queue")
+    request = hand_in(client, base, worker, "production-checkin", topic="production check-in notes")
+
+    def shown():
+        return next(line for line in listed(client, base) if line["key"] == f"review:{request}")
+
+    with store.transaction() as tx:
+        project = tx.create("project", {"name": "Spring book"}, ctx).id
+    changeset = store.read().get("changeset", shown()["changeset"])
+    made = [r for o in changeset.data["ops"] for r in o.get("records") or [] if r["kind"] in ("action", "question")]
+    assert len(made) > 1
+
+    def file(refs, where):
+        for ref in refs:
+            found = store.read().get(ref["kind"], ref["id"])
+            field = {"project": where} if ref["kind"] == "action" else {"projects": [where] if where else []}
+            with store.transaction() as tx:
+                tx.update(ref["kind"], ref["id"], field, ctx, read_version=found.version)
+
+    asked = store.read().get("request", request)
+    with store.transaction() as tx:
+        tx.update("request", request, {"project": project}, ctx, read_version=asked.version)
+        ops = [o for o in changeset.data["ops"] if o.get("status") != "held"]
+        tx.update("changeset", changeset.id, {"ops": ops}, ctx, read_version=changeset.version)
+
+    file(made, project)
+    assert shown()["project"] == project and shown()["project_name"] == "Spring book"
+    file(made[:1], None)
+    assert shown()["project"] is None and shown()["project_name"] is None
+
+
 def _keys(client, base) -> list[str]:
     return [line["key"] for line in client.get(f"{base}/today/queue").json()]
 

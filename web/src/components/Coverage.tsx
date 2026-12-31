@@ -2,7 +2,8 @@
 // never mistaken for "couldn't check". Read sources are said in the quiet style; a source that couldn't be read is said
 // in its own words and style, never as "nothing new".
 import type { ReactNode } from "react";
-import { useCoverage, whenWords, type Coverage, type Unread } from "../lib/coverage";
+import { olderWaiting, useCoverage, whenWords, type Coverage, type Unread } from "../lib/coverage";
+import { olderKind } from "../lib/connection-cards";
 import { day, todayOn } from "../lib/dates";
 import { useWords } from "../lib/wording";
 import { EmptyState } from "../ui/EmptyState";
@@ -38,9 +39,8 @@ function useParts(found: Coverage): Part[] {
   for (const [who, from] of chosen) parts.push({ kind: "looked", key: `from-now:${who}`, text: t("coverage.from_now", { account: who, date: day(from) }) });
   // Older mail that waits for the person's answer to how far back is said so, naming the account: it is not "not read yet", because
   // nothing reads it until they choose.
-  const waiting = new Set<string>();
-  for (const source of found.read) if (source.older_waits && !source.from_now_on) waiting.add(source.account || source.label);
-  for (const who of waiting) parts.push({ kind: "looked", key: `waits:${who}`, text: t("coverage.older_waits", { account: who }) });
+  for (const { key, name, sources } of olderWaiting(found))
+    parts.push({ kind: "looked", key: `waits:${key}`, text: t(olderKind(sources) === "sent" ? "coverage.older_waits_sent" : "coverage.older_waits", { account: name }) });
   // Older mail that is still to be read is said once for each account, naming it, with the latest day any of its sources has read
   // back to, so the line is true for every one of them; a source with no account is said once for each day.
   const behind = new Map<string, string>();

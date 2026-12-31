@@ -58,7 +58,19 @@ CARRIED = (
 )
 #: What the new request says for itself: its own words for the note, what it is about in one form, its place in the
 #: queue and the request it does again.
-OWN = ("id", "note", "about", "stage_start", "origin", "state", "waiting", "created_at", "previous", "returned_from")
+OWN = (
+    "id",
+    "note",
+    "about",
+    "stage_start",
+    "origin",
+    "state",
+    "waiting",
+    "created_at",
+    "previous",
+    "asked_before",
+    "returned_from",
+)
 #: What happened to the earlier request: its cost and go, its run and answer, and how it stands. None of it shapes a
 #: packet, or it is found again when the new one is built.
 LEFT = (

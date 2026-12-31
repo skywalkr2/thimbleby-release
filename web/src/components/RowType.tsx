@@ -1,17 +1,15 @@
-// A row's type ("Decide", "At risk", "Look over", "Send") as a small label before its title. Today's one list has no section
-// heading to say it, so every row in it says it itself. The word comes from the wording sheet; a setup row has none. A kind
-// whose own verb is another (an offered area is started, not looked over) has its own word, and a title that starts with the word says it for both, so a row never says two verbs.
+// The verb a line of Today starts with when its title has none of its own ("Decide", "Check", "Look over"), as a small label before
+// the title. Which lines have one is settled in one place, by kind (`lib/line-verb.ts`), so no line says two verbs or none.
+import type { LineVerb } from "../lib/line-verb";
 import { useWords } from "../lib/wording";
 import styles from "./QueueRowType.module.css";
 
-export function RowType(props: { group: string | null | undefined; kind?: string | null; title?: string }) {
-  const { t, has } = useWords();
-  if (!props.group || props.group === "setup") return null;
-  const word = props.kind && has(`queue.type.kind.${props.kind}`) ? t(`queue.type.kind.${props.kind}`) : t(`queue.type.${props.group}`);
-  if (props.title?.startsWith(`${word} `)) return null;
+export function RowType(props: { verb: LineVerb | null }) {
+  const { t } = useWords();
+  if (!props.verb) return null;
   return (
-    <span className={styles.type} data-row-type={props.group}>
-      {word}
+    <span className={styles.type} data-row-type={props.verb}>
+      {t(`queue.type.${props.verb}`)}
     </span>
   );
 }

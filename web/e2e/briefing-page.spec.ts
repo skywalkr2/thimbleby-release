@@ -42,7 +42,7 @@ const brief = (over: Json): Json => ({
   day: today(),
   forms: ["morning"],
   quiet: false,
-  afternoon_from_hour: 12,
+  afternoon_from_hour: 12, evening_from: "17:00",
   on_today: 0,
   revision: "r1",
   prepared_at: minutesAgo(3),

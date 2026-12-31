@@ -4,7 +4,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "./api";
 import { addDays, clockDay, day, dayAndTime, time, todayOn, wallTime } from "./dates";
-import { signInNeed } from "./connections";
+import { olderWaits } from "./connection-cards";
+import { accountKey, signInNeed } from "./connections";
 import { latestRead } from "./sources";
 
 type Source = S["WatchSourceView"];
@@ -40,6 +41,20 @@ export interface Coverage {
   older: Source[];
   /** Every source that is on was read at its latest try, and recently, and none is quiet or serving an older copy. */
   complete: boolean;
+}
+
+/** The accounts whose older mail waits for the person's answer to how far back to read, each once: its key (the one its card on
+ * Connections has), its name, and which of its sources wait. A source that can't be read says that instead. */
+export function olderWaiting(found: Coverage): { key: string; name: string; sources: Source[] }[] {
+  const accounts = new Map<string, { key: string; name: string; sources: Source[] }>();
+  for (const source of [...found.read, ...found.pending, ...found.stale, ...found.throttled, ...found.quiet, ...found.older]) {
+    if (!olderWaits(source)) continue;
+    const key = accountKey(source);
+    const kept = accounts.get(key) ?? { key, name: source.account || source.label, sources: [] };
+    if (!kept.sources.includes(source)) kept.sources.push(source);
+    accounts.set(key, kept);
+  }
+  return [...accounts.values()];
 }
 
 export function coverage(sources: Source[]): Coverage {

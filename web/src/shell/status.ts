@@ -4,6 +4,7 @@
 // the assistant stopped (so there is never an "all good" beside a stopped assistant), a refresh that left a read failed, reading that is held, waiting for the person's
 // choice or still going, spend near a limit, then the page opening or refreshing, and otherwise live once the status has been read.
 import type { S } from "../lib/api";
+import { olderWaits } from "../lib/connection-cards";
 import type { Coverage } from "../lib/coverage";
 import type { LiveState } from "../lib/live";
 
@@ -57,7 +58,7 @@ export function readingState(found: Coverage | null, standing: { phase: string; 
   // A service that asked to slow down holds the read until its next try, read before or not: never fine.
   if ((found?.throttled.length ?? 0) > 0) return "waiting";
   const sources = found ? [...found.read, ...found.pending, ...found.stale, ...found.throttled, ...found.quiet, ...found.older, ...found.unread.map((u) => u.source)] : [];
-  if (sources.some((source) => source.older_waits && !source.from_now_on)) return "choice";
+  if (sources.some(olderWaits)) return "choice";
   if (standing?.phase === "reading" || (found?.pending.length ?? 0) > 0) return "behind";
   // A source whose latest read served a copy older than one it served before was not compared: it is never counted as read.
   if ((found?.older.length ?? 0) > 0) return "older";

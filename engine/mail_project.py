@@ -227,6 +227,53 @@ def about(view: Any, cfg: Any, people: Any, source_id: str | None, raw_input: st
     return About(project, side, word, side in boxes[0])
 
 
+def without_known(ops: list[Any], view: Any, cfg: Any, source_id: str | None) -> list[Any]:
+    """The ops without a new project the person already has, by its name or an alias, on another side of their own life:
+    a message read for one side is never shown another side's projects, so its answer may propose one of them as new.
+    What the answer put under it is filed as if it had named no project, and then offers the one there is (`place`).
+    A project that ended, a name that is only everyday words, a job's mailbox and a job's project are left to the
+    person's answer."""
+    from engine.endings import project_ended
+
+    if not any(isinstance(op, ProjectAddOp) for op in ops):
+        return ops
+    source = view.get("source", source_id) if source_id else None
+    watched = (source.data.get("watched") if source is not None else None) or {}
+    if not watched.get("source") or not whose._message(view, source.data):
+        return ops
+    open_sides = own_life(view, cfg)
+    if not (served := sides.watch_source_sides(view, cfg, watched["source"])) or not set(served) <= open_sides:
+        return ops
+    everyday = sides._everyday(cfg)
+    known: set[str] = set()
+    for project in view.list("project"):
+        if sides.side_of_project(view, cfg, project.id) not in open_sides or project_ended(view, project.id):
+            continue
+        name = str(project.data.get("name") or "")
+        known |= {_plain_name(alias) for alias in project.data.get("aliases") or []}
+        known |= {_plain_name(name)} if _says_enough(name, everyday) else set()
+    dropped = {
+        _plain_name(op.name)
+        for op in ops
+        if isinstance(op, ProjectAddOp) and not op.children and _plain_name(op.name) in known
+    }
+    if not dropped:
+        return ops
+    out: list[Any] = []
+    for op in ops:
+        if isinstance(op, ProjectAddOp) and not op.children and _plain_name(op.name) in dropped:
+            continue
+        under = getattr(op, "project", None)
+        if isinstance(op, _FILED) and isinstance(under, str) and _plain_name(under) in dropped:
+            op = op.model_copy(update={"project": None})
+        out.append(op)
+    return out
+
+
+def _plain_name(name: Any) -> str:
+    return " ".join(str(name).split()).casefold()
+
+
 def place(ops: list[Any], found: About | None, view: Any, cfg: Any, people: Any, sender: str | None) -> list[Any]:
     """The ops with each new to-do, question and fact the message gave under the project it is about, when the item is
     on that project's side and the message's mailbox serves it, or else carrying the project as a suggestion. One the

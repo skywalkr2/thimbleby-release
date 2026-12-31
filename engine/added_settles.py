@@ -47,6 +47,7 @@ def settle(
     """Settle what each person a change just added answers. `steps` are the steps that just came in (every one when
     not given), so a question the person opened again since is not answered for them by some other step."""
     from engine.applier import _asks_who, applied_payload
+    from engine.workspace import Workspace
 
     view = store.read()
     cs = view.get("changeset", changeset_id)
@@ -55,11 +56,17 @@ def settle(
     now = now or datetime.now(UTC)
     wanted = set(steps) if steps is not None else None
     went: list[str] = []
+    folder = Workspace(store.path.parent).sources_dir
+
+    def read(source: Any) -> str:
+        path = folder / f"{source.data.get('content_hash')}.txt"
+        return path.read_text(encoding="utf-8") if path.exists() else ""
+
     came_in = [o for o in cs.data["ops"] if wanted is None or o["index"] in wanted]
     added = [(o, p) for o in came_in if (p := _added(view, changeset_id, o)) is not None]
     for place, (outcome, person) in enumerate(added):
         coming = [p for _, p in added[place + 1 :]]
-        asks = name_asks.settled_by_adding(view, cfg, People(store, cfg), person, changeset_id)
+        asks = name_asks.settled_by_adding(view, cfg, People(store, cfg), person, changeset_id, read)
         if not asks:
             continue
         with store.transaction() as tx:

@@ -1,6 +1,8 @@
 // The row every held line of Today is drawn with: the shared list row, with the icon of the line's kind in its leading slot and the
 // kind's mark as the status at the start of its meta. The lines about work that stopped and the ones about an account's models use it.
-import { isValidElement, type ReactNode } from "react";
+import { createContext, isValidElement, useContext, type ReactNode } from "react";
+import { RowType } from "../components/RowType";
+import type { LineVerb } from "../lib/line-verb";
 import { Icon, type IconName } from "../ui/Icon";
 import { Pill, type PillTone } from "../ui/Pill";
 import { Row, type RowProps } from "../ui/Row";
@@ -48,11 +50,23 @@ const HELD_ICON: Record<string, IconName> = {
   no_account: "alert",
 };
 
+/** The verb before the title of the line being drawn (`lib/line-verb.ts`), set once where the line is drawn by its kind. */
+export const HeldVerb = createContext<LineVerb | null>(null);
+
 /** A held line's row: the shared row with the icon of its kind in the leading slot. */
 export function HeldRow(props: RowProps & { "data-queue-line": string }) {
   const icon = HELD_ICON[props["data-queue-line"]] ?? "alert";
   // The kind's mark is the line's status: a dot and a word at the start of its meta, never a chip after the title.
-  const { pill, meta, ...rest } = props;
+  const verb = useContext(HeldVerb);
+  const { pill, meta, title, ...rest } = props;
   const status = isValidElement<{ tone?: PillTone; children: ReactNode }>(pill) && pill.type === Pill ? { tone: pill.props.tone, word: pill.props.children } : null;
-  return <Row lead={<Icon name={icon} />} {...rest} pill={status ? undefined : pill} meta={withStatus(status, meta)} />;
+  const said = verb ? (
+    <>
+      <RowType verb={verb} />
+      <span>{title}</span>
+    </>
+  ) : (
+    title
+  );
+  return <Row lead={<Icon name={icon} />} {...rest} title={said} pill={status ? undefined : pill} meta={withStatus(status, meta)} />;
 }

@@ -166,7 +166,7 @@ test("the queue is one ranked list in the engine's order, each line starting wit
   await screen.findByText("Matte or soft-touch?", { selector: "li *" });
   const lines = Array.from(document.querySelectorAll("[data-queue-line]")).map((el) => el.getAttribute("data-queue-line"));
   expect(lines).toEqual(["decision", "review", "send"]);
-  // One list, each row saying its type, in the engine's order: a title that starts with the word says it, so no label does.
+  // One list in the engine's order: a title that starts with its own verb has none before it.
   expect(screen.queryAllByRole("heading", { level: 3 })).toHaveLength(0);
   expect(Array.from(document.querySelectorAll("[data-row-type]")).map((el) => el.textContent)).toEqual(["Decide"]);
   expect(row("review")).toHaveAccessibleName(/^Look over /);
@@ -402,7 +402,7 @@ test("a review card is titled by what it holds", async () => {
   expect(await screen.findByText("Look over 3 to-dos Helper added")).toBeInTheDocument();
   expect(screen.getByText("Look over 4 things Helper did")).toBeInTheDocument();
   // One that asks something is titled by how much it asks, and what was made is under it (S-2760).
-  const asks = screen.getByText("1 to answer").closest<HTMLElement>("[data-queue-line]")!;
+  const asks = screen.getByText("Decide on 1 thing").closest<HTMLElement>("[data-queue-line]")!;
   expect(within(asks).getByText("2 to-dos")).toBeInTheDocument();
 });
 
@@ -479,7 +479,7 @@ const intakeReview: Line = line("intake_review", {
 test("what a new source's intake found is one review line that counts it in plain words", async () => {
   show([intakeReview]);
   // The title counts what is asked, and the words under it what was made.
-  expect(await screen.findByText("4 to answer from Inbox")).toBeInTheDocument();
+  expect(await screen.findByText("Decide on 4 things from Inbox")).toBeInTheDocument();
   expect(within(row("intake_review")).getByText("3 to-dos, 2 questions")).toBeInTheDocument();
 });
 
@@ -487,7 +487,7 @@ test("an intake with 2 to-dos and 3 held suggestions says 3 to answer, the numbe
   const user = userEvent.setup();
   const held = (i: number): Line => line("held", { key: `held:CS-1:${i}`, request: "REQ-1", changeset: "CS-1", op: i, text: `Held ${i}`, waiting: "Add it, or say where this belongs?" });
   show([{ ...intakeReview, count: 2, outcome: { actions_added: 2, held: 3 }, changesets: ["CS-1"], items: [todo(0, "One"), todo(1, "Two"), held(2), held(3), held(4)] }]);
-  expect(await screen.findByText("3 to answer from Inbox")).toBeInTheDocument();
+  expect(await screen.findByText("Decide on 3 things from Inbox")).toBeInTheDocument();
   expect(within(row("intake_review")).getByText("2 to-dos")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Look over" }));
   expect(await within(opened("intake_review")).findByText("One")).toBeInTheDocument();
@@ -504,7 +504,7 @@ test("an intake whose panel also lists what could not be recorded says as many i
 
 test("the look-over line says its verb once, in the button, and says what waits and leaves what couldn't be recorded to the panel (S-1262)", async () => {
   show([{ ...intakeReview, count: 3, outcome: { actions_added: 2, held: 16, refused: 1 }, items: [] }]);
-  await screen.findByText("16 to answer from Inbox");
+  await screen.findByText("Decide on 16 things from Inbox");
   const line = row("intake_review");
   expect(line).toHaveTextContent("2 to-dos");
   expect(line).not.toHaveTextContent(/waiting for you|couldn't be/);
@@ -590,7 +590,7 @@ test("batches left unopened are one line, and each opens with its own Dismiss, o
   const older: Line = { ...review, key: "review:REQ-0", request: "REQ-0", changeset: "CS-0", changesets: ["CS-0"], items: [todo(0, "Return the proofs", { key: "item:CS-0:0", changeset: "CS-0", request: "REQ-0" })] };
   const folded = line("batches", { key: "batches", group: "review", count: 2, at: "2026-10-15T09:00:00Z", parts: [older, review], changesets: ["CS-0", "CS-1"] });
   show([folded]);
-  expect(await screen.findByText("2 batches to look over")).toBeInTheDocument();
+  expect(await screen.findByText("Look over 2 batches")).toBeInTheDocument();
   expect(within(row("batches")).getByText(/The oldest came in/)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Look over" }));
   const open = opened("batches");
@@ -1249,7 +1249,7 @@ const briefing: S["BriefView"] = {
   day: "2026-10-20",
   forms: ["morning"],
   quiet: false,
-  afternoon_from_hour: 12,
+  afternoon_from_hour: 12, evening_from: "17:00",
   on_today: 0,
   revision: "r1",
   sections: [{ key: "changed", more: 0, lines: [{ key: "since:1", kind: "moved", text: "Send the draft", change: "said", day: "2026-10-22", ready: false, you: false, on_today_line: false, closed: false, statement: "confirmed" }] }],
@@ -1508,18 +1508,29 @@ test("the heading greets the person by their first name for the time of day, and
   expect(heading.closest("[data-page-header]")?.querySelector("strong")).toHaveTextContent("1 thing needs you");
 });
 
+test("at five, with the evening wrap-up due, the greeting is Good evening (S-3204)", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 20, 17, 5) });
+  try {
+    show([decision], { "GET me": () => ({ person: "PER-1", full_name: "Robin Sample" }), "GET brief": () => ({ ...briefing, form: "evening", forms: ["evening"], sections: [{ ...briefing.sections[0], key: "moved" }] }) });
+    expect(await screen.findByRole("heading", { level: 2, name: "Evening wrap-up" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Good evening, Robin" })).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("with no name known the greeting is the time of day alone", async () => {
   show([decision], { "GET me": () => ({ person: null, full_name: "" }) });
   expect(await screen.findByRole("heading", { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeInTheDocument();
 });
 
-test("the queue has no title of its own on the page: one list whose rows carry their types, and the pane is still named for a screen reader", async () => {
+test("the queue has no title of its own on the page: one list whose rows each start with a verb, and the pane is still named for a screen reader", async () => {
   show([decision, clashLine]);
   await screen.findByText("Matte or soft-touch?");
   const region = screen.getByRole("region", { name: "Needs you" });
   expect(within(region).getByRole("heading", { level: 2, name: "Needs you" })).toHaveClass("sr");
   expect(within(region).queryAllByRole("heading", { level: 3 })).toHaveLength(0);
-  expect(Array.from(region.querySelectorAll("[data-row-type]")).map((el) => el.textContent)).toEqual(["Decide", "At risk"]);
+  expect(Array.from(region.querySelectorAll("[data-row-type]")).map((el) => el.textContent)).toEqual(["Decide", "Check"]);
 });
 
 test("the first decision has the screen's one filled button, a tint and an edge; a line at risk has its own tint, edge and an icon in its lead slot", async () => {

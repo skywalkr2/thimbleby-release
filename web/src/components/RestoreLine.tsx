@@ -18,6 +18,8 @@ import { Row } from "../ui/Row";
 import { restoreFocus } from "./ModalPanel";
 import { RestoreDialog } from "./RestoreDialog";
 import { useWrite } from "../lib/write";
+import { lineVerb } from "../lib/line-verb";
+import { RowType } from "./RowType";
 
 type Line = S["QueueLineView"];
 
@@ -131,7 +133,12 @@ function NotRestoredLine(props: { line: Line }) {
       aria-label={t("queue.restore.label")}
       data-queue-line="restore"
       pill={<Pill tone="danger">{t("queue.restore.label")}</Pill>}
-      title={t("queue.restore.not_restored")}
+      title={
+        <>
+          <RowType verb={lineVerb(props.line)} />
+          <span>{t("queue.restore.not_restored")}</span>
+        </>
+      }
       meta={t("queue.restore.not_restored.sub", { reason: props.line.text ?? "" })}
       primary={
         <Button size="sm" variant="primary" data-key="primary" onClick={() => void act(() => api.dismissRestore())}>

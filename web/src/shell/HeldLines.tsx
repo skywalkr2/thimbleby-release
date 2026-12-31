@@ -37,7 +37,8 @@ import { Pill } from "../ui/Pill";
 import { StateMark } from "../ui/StateMark";
 import { Icon } from "../ui/Icon";
 import { TroubleLink } from "../ui/TroubleLink";
-import { HeldRow } from "./HeldRow";
+import { HeldRow, HeldVerb } from "./HeldRow";
+import { lineVerb } from "../lib/line-verb";
 import { AccountMoveLine, ModelMovedLine, ModelWatchLine } from "./ModelLines";
 import styles from "./HeldLines.module.css";
 import { undone } from "../lib/undo-outcome";
@@ -51,8 +52,7 @@ export function isHeld(line: Line): boolean {
   return HELD_KINDS.includes(line.kind);
 }
 
-/** One held line of the Today queue, drawn by its kind. */
-export function HeldLine(props: {
+interface HeldLineProps {
   line: Line;
   onOpenAiAccounts: () => void;
   onOpenHandover: () => void;
@@ -60,7 +60,19 @@ export function HeldLine(props: {
   onOpenKnowledge?: () => void;
   onAddAccount?: () => void;
   onOpenSources?: () => void;
-}) {
+}
+
+/** One held line of the Today queue, with the verb it starts with. */
+export function HeldLine(props: HeldLineProps) {
+  return (
+    <HeldVerb.Provider value={lineVerb(props.line)}>
+      <HeldLineOfKind {...props} />
+    </HeldVerb.Provider>
+  );
+}
+
+/** The line drawn by its kind. */
+function HeldLineOfKind(props: HeldLineProps) {
   const { line } = props;
   switch (line.kind) {
     case "restart":

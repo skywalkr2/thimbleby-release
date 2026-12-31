@@ -201,6 +201,9 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
     enabled: cut,
   });
   const cameToday = cut ? (wholeDay.data?.total ?? listedToday) : listedToday;
+  // The list goes back past midnight, so the button says how many of what it opens are not among today's, which the line above counts.
+  const earlier = total - cameToday;
+  const seeAll = earlier <= 0 || (cut && !wholeDay.data) ? t("today.arrived.all", { n: total }) : t(cameToday === 0 ? "today.arrived.all_before" : "today.arrived.all_earlier", { n: total, today: cameToday, earlier });
   // The messages past the most the list holds are counted by mailbox, so a quiet one the busy one crowded out is still named.
   const unlisted = (arrived.data?.mailboxes ?? []).map((m) => ({ source: m.source, count: m.count - items.filter((i) => i.source === m.source).length })).filter((m) => m.count > 0);
   const { setAside: moveToFolder, isPersonal, isSideCorrection } = useSetAside();
@@ -319,7 +322,7 @@ export function useCameInCard(): { settled: boolean; drawn: boolean; card: React
           </ul>
           {items.length > railRows && (
             <MoreButton open={all} onPress={() => setAll(!all)}>
-              {all ? t("today.arrived.fewer") : t("today.arrived.all", { n: total })}
+              {all ? t("today.arrived.fewer") : seeAll}
             </MoreButton>
           )}
         </>

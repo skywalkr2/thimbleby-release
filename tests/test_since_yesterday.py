@@ -837,3 +837,47 @@ def test_the_closes_of_a_window_are_the_closes_of_all_time_made_in_it(env):
     with store.read_scope():
         scoped = [c.ref for c in closes.collect(store.read(), START, NOW)]
     assert scoped == [c.ref for c in narrow]
+
+
+#: Mail the person sent, with the message it answers quoted below.
+REPLY = """Subject: Re: The cover
+
+{mine}
+
+On Mon, Dec 28, 2026 at 9:14 AM {writer} wrote:
+> We don't offer a full transfer of the rights.
+> Kind regards
+"""
+
+
+@pytest.mark.parametrize(
+    ("mine", "writer", "said"),
+    [
+        ("Thanks for telling me.", "The cover shop <hello@covers.example.com>", (False, None)),
+        ("Thanks for telling me.", "{who} <{address}>", (False, "them")),
+        ("So we don't offer a full transfer of the rights.", "The cover shop <hello@covers.example.com>", (True, "me")),
+    ],
+)
+def test_words_quoted_below_my_reply_are_never_said_to_be_mine(env, mine, writer, said):
+    ws, cfg, store = env
+    with store.transaction() as tx:
+        them = tx.create(
+            "person", {"full_name": "Maud Orrin", "how_to_reach": {"email": ["maud@example.com"]}}, _TEST
+        ).id
+    text = REPLY.format(mine=mine, writer=writer.format(who="Maud Orrin", address="maud@example.com"))
+    source = a_source(store, author="me@example.com", by_you=True)
+    (ws.sources_dir / f"{'0' * 64}.txt").write_text(text, encoding="utf-8", newline="")
+    quote = (
+        "We don't offer a full transfer of the rights."
+        if not said[0]
+        else "we don't offer a full transfer of the rights"
+    )
+    apply_at(
+        env,
+        [{"op": "action.news", "id": THEIRS["id"], "text": "They don't offer it", "evidence": {"quote": quote}}],
+        NOW,
+        quote_in=text,
+        source=source,
+    )
+    entry = next(e for e in entries(env).entries if e.quote and "transfer" in e.quote)
+    assert (entry.by_you, entry.said_by) == (said[0], {"them": them, "me": ME["id"], None: None}[said[1]])

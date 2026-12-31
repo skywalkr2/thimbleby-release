@@ -20,7 +20,8 @@ import { serverFromAddress } from "../lib/mail-server";
 import { formValues, labelOf, nest, prefill, valueAt, type Draft, type Item } from "../lib/settings";
 import { useSettingWordsFromCache } from "../lib/setting-words";
 import { freshSettings, inOrder, useAfterSave, useFreshFingerprint } from "../lib/settings-save";
-import { signInNeed, signInOf } from "../lib/connections";
+import { accountKey, signInNeed, signInOf } from "../lib/connections";
+import { useReveal } from "../lib/reveal";
 import { useSides } from "../lib/sides";
 import { useToasts } from "../lib/toasts";
 import { settingsView, viewHref } from "../lib/views";
@@ -257,6 +258,13 @@ export function Sources(props: {
   const cards = connectionCards(sources.data ?? [], signIns.data ?? [], (name, n) => t("sources.name.numbered", { name, n }));
   // A restart is one act for every account, so Connections says it once above the cards, and each card leaves it out.
   const restartWaits = (sources.data ?? []).some((s) => s.reading?.phase === "held" && s.reading.why === "restart");
+  // The status panel sends the person to one account's choice of how far back to read: that card opens on it.
+  const [older, setOlder] = useState<{ key: string; n: number } | null>(null);
+  useReveal("older_mail", (key) => {
+    const holds = cards.some((card) => card.kind === "account" && card.sources.some((s) => accountKey(s) === key));
+    if (holds) setOlder((was) => ({ key, n: (was?.n ?? 0) + 1 }));
+    return holds;
+  });
   const [form, setForm] = useState<Form | null>(() => (props.add && !props.add.services ? { type: "add", plugin: props.add.plugin } : null));
   const [addDirty, setAddDirty] = useState(false);
   const [seen, setSeen] = useState(props.add?.n ?? 0);
@@ -405,6 +413,7 @@ export function Sources(props: {
               <ConnectionCardView
                 card={card}
                 privacy={privacyOnce(card)}
+                older={older && card.sources.some((s) => accountKey(s) === older.key) ? older.n : 0}
                 openAtFirst={cards.filter((c) => c.kind === "account").length <= 1 ? true : false}
                 onChooseSource={(plugin, _kind, account) => {
                   setAddDirty(false);

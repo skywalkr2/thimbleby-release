@@ -13,7 +13,7 @@ import { useAct } from "../lib/act";
 import { useAttention } from "../lib/attention";
 import { copyMessage } from "../lib/copy";
 import { fitsLead, inOrder, leadLines, opening, recordOf, todoOf, withoutRepeats, type Lead, type Shown, type ShownGroup } from "../lib/brief-card";
-import { clockDay, day, dayAndTime, isAfternoon, soonDay, todayOn, wallTime } from "../lib/dates";
+import { clockDay, day, dayAndTime, partOfDay, soonDay, todayOn, wallTime, type PartOfDay } from "../lib/dates";
 import { durationWords } from "../lib/duration";
 import { chooseFilters } from "../lib/open-items";
 import { onSide, setSideChoice, sideOfChoice, useSideFilter } from "../lib/sides";
@@ -149,22 +149,32 @@ const longWeekday = (iso: string) => {
   return longWeekdayFormat.format(new Date(Date.UTC(y, m - 1, d)));
 };
 
+/** The part of the day Today speaks of: the brief that is due says it, so the greeting, the brief's name and its headings never
+ * disagree; with none due today, the clock does, by the same settings (the shipped ones until they are read). */
+export function partOfToday(due: Brief | undefined, now = new Date()): PartOfDay {
+  const part = partOfDay(now, due?.afternoon_from_hour ?? 12, due?.evening_from ?? "17:00");
+  if (!due?.form || due.day !== todayOn(now)) return part;
+  if (due.form === "evening") return "evening";
+  return part === "evening" ? "afternoon" : part;
+}
+
 /** What a brief is called: its form, and past noon the morning one is the afternoon's. */
 function briefTitle(form: Form, data: Brief, t: T): string {
-  if (form === "morning") return t(isAfternoon(new Date(), data.afternoon_from_hour) ? "brief.title.afternoon" : "brief.title.morning");
+  if (form === "morning") return t(partOfToday(data) === "morning" ? "brief.title.morning" : "brief.title.afternoon");
   return t(form === "evening" ? "brief.title.evening" : "brief.title.monday");
 }
 
 const clock = (at: string | null | undefined) => (at ? wallTime(`T${at}`) : "");
 
-function heading(key: string, t: T): string {
+function heading(key: string, data: Brief, t: T): string {
   switch (key) {
     case "today":
       return t("brief.section.today");
     case "week":
       return t("brief.section.week");
     case "changed":
-      return t("brief.section.changed");
+      // It is about the night only while it is morning.
+      return t(partOfToday(data) === "morning" ? "brief.section.changed" : "brief.section.changed_later");
     case "prepare":
       return t("brief.section.prepare");
     case "risk":
@@ -1244,13 +1254,13 @@ export function BriefCard(props: {
                   </Group>
                 )}
                 {monday && groups.length === 0 && (weekNote || week.status) && (
-                  <Group id="week" name={heading("week", t)}>
+                  <Group id="week" name={heading("week", data, t)}>
                     {week.status && <p className="hint" data-week-ahead-status="">{week.status}</p>}
                     {weekNote && <p className="hint" data-week-ahead={week.failed ? "failed" : "empty"}>{weekNote}</p>}
                   </Group>
                 )}
                 {groups.map((group) => (
-                  <Group key={group.key} id={group.key} name={heading(group.key, t)}>
+                  <Group key={group.key} id={group.key} name={heading(group.key, data, t)}>
                     {group.key === "week" && week.status && <p className="hint" data-week-ahead-status="">{week.status}</p>}
                     {group.lines.length > 0 && (
                       <ul className={styles.lines}>

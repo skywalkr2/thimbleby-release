@@ -430,7 +430,13 @@ to_you:
     owes owe, owns own, pays pay, plans plan, prefers prefer, likes like, uses use, lives live, works work, follows follow, collects collect,
     keeps keep, runs run, says say, asks ask, expects expect, waits wait, gets get, takes take, makes make, sends send, buys buy]
   # Words that say how often or how surely, between the person and the verb.
-  how_often: [always, sometimes, often, usually, never, also, still, already, just, now, only, probably, rarely, regularly, perhaps]
+  how_often: [always, sometimes, often, usually, never, also, still, already, just, now, only, probably, rarely, regularly, perhaps,
+    fully, entirely, partly, mostly, mainly, currently, really, recently]
+  # What the rest of a sentence that starts with the person calls them, and what stands there beside "you".
+  pronouns: [he you, she you, him you, his your, her you/your, himself yourself, herself yourself]
+  # Words for people: a sentence that holds one may mean them by "he" or "she", so its words stay.
+  somebody_else: [friend, man, woman, guy, boy, girl, someone, somebody, anyone, person, colleague, partner, client, customer, seller,
+    buyer, author, writer, owner, lawyer, accountant, agent, editor, child, baby, parent]
   # Words a part of a sentence starts with, right before who does what.
   clause_words: [that, because, when, if, while, since, until, after, before, once, where, whether, as, so, but, and, though, although, which, what,
     how, sure, confirm, check]

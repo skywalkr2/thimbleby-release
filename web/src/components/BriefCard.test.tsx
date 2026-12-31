@@ -10,7 +10,7 @@ import { takeFilters } from "../lib/open-items";
 import { setSideChoice } from "../lib/sides";
 import { fakeApi, Refuse, renderApp, type Routes, snapshotOf, statusFixture } from "../test-utils";
 
-import { BriefCard, BriefLink, hasBrief } from "./BriefCard";
+import { BriefCard, BriefLink, hasBrief, partOfToday } from "./BriefCard";
 
 // The brief (design 6.32): the form that is due, as a card at the top of Today. Each section in order with its heading, a
 // line worded from its kind, a line that waits for the person's yes titled as Today's own line is and opening it, an empty
@@ -38,7 +38,7 @@ const MORNING: Brief = {
   day: "2026-10-20",
   forms: ["morning"],
   quiet: false,
-  afternoon_from_hour: 12,
+  afternoon_from_hour: 12, evening_from: "17:00",
   on_today: 0,
   revision: "r1",
   sections: [
@@ -56,13 +56,13 @@ const MORNING: Brief = {
   ],
 };
 const NUDGE = queued({ key: "nudge:PER-2", group: "send", kind: "nudge", person: "PER-2", person_name: "Dev Example" });
-const QUIET: Brief = { form: "morning", day: "2026-10-20", forms: ["morning"], quiet: true, afternoon_from_hour: 12, on_today: 0, revision: "r1", sections: [] };
+const QUIET: Brief = { form: "morning", day: "2026-10-20", forms: ["morning"], quiet: true, afternoon_from_hour: 12, evening_from: "17:00", on_today: 0, revision: "r1", sections: [] };
 const EVENING: Brief = {
   form: "evening",
   day: "2026-10-20",
   forms: ["evening"],
   quiet: false,
-  afternoon_from_hour: 12,
+  afternoon_from_hour: 12, evening_from: "17:00",
   on_today: 0,
   revision: "r1",
   sections: [
@@ -89,7 +89,7 @@ const MONDAY: Brief = {
   day: "2026-10-19",
   forms: ["monday", "morning"],
   quiet: false,
-  afternoon_from_hour: 12,
+  afternoon_from_hour: 12, evening_from: "17:00",
   on_today: 2,
   sections: [
     { key: "yours", more: 0, lines: [line({ key: "week:ACT-1", kind: "week_promise", text: "Draft the proposal", state: "due", day: "2026-10-21", you: true, person_name: "Mira Example", link: { kind: "action", id: "ACT-1" } })] },
@@ -389,9 +389,35 @@ test("the morning form is named by the time of day: Morning brief before noon, A
     expect(await screen.findByRole("heading", { level: 2, name: "Morning brief" })).toBeInTheDocument();
     cleanup();
     vi.setSystemTime(new Date(2026, 9, 20, 14, 30));
-    await show({ ...MORNING, afternoon_from_hour: 15 });
+    await show({ ...MORNING, afternoon_from_hour: 15, evening_from: "17:00" });
     expect(await screen.findByRole("heading", { level: 2, name: "Morning brief" })).toBeInTheDocument();
   }
+});
+
+test("Changed overnight stands only in the morning's brief: the same lines are What changed once it is the afternoon's (S-3204)", async () => {
+  await show(MORNING);
+  expect(await screen.findByRole("heading", { name: "Changed overnight" })).toBeInTheDocument();
+  cleanup();
+  vi.setSystemTime(new Date(2026, 9, 20, 15, 0));
+  await show(MORNING);
+  expect(await screen.findByRole("heading", { name: "What changed" })).toBeInTheDocument();
+  expect(screen.queryByText(/overnight/)).toBeNull();
+});
+
+test("the greeting goes by the same clock as the brief: its own evening time, and the form that is due while it is still shown (S-3204)", () => {
+  const at = (hour: number, minute = 0) => new Date(2026, 9, 20, hour, minute);
+  expect(partOfToday(MORNING, at(9))).toBe("morning");
+  expect(partOfToday(MORNING, at(16, 59))).toBe("afternoon");
+  expect(partOfToday(EVENING, at(17))).toBe("evening");
+  // The brief on screen is a minute behind the clock, or a minute ahead of it: the greeting says what the brief is called.
+  expect(partOfToday(MORNING, at(17, 1))).toBe("afternoon");
+  expect(partOfToday(EVENING, at(16, 59))).toBe("evening");
+  // With none due, or one left from yesterday, the clock says, by the person's own times.
+  const none: Brief = { ...QUIET, form: null, evening_from: "19:30" };
+  expect(partOfToday(none, at(19))).toBe("afternoon");
+  expect(partOfToday(none, at(19, 30))).toBe("evening");
+  expect(partOfToday({ ...EVENING, day: "2026-10-19" }, at(8))).toBe("morning");
+  expect(partOfToday(undefined, at(17))).toBe("evening");
 });
 
 test("closing the card has Undo, and the link with its name brings it back with the cursor on its heading", async () => {

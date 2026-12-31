@@ -124,7 +124,7 @@ test("a suggested area is one short row with its name, why and how much it would
   await userEvent.click(within(row("area")).getByRole("button", { name: "Hide" }));
   expect(within(row("area")).queryByRole("list")).toBeNull();
   expect(within(row("area")).getByRole("button", { name: "Start it" })).toBeInTheDocument();
-  expect(row("area").querySelector("[data-row-type]")).toHaveTextContent("Suggestion");
+  expect(row("area").querySelector("[data-row-type]")).toBeNull(); // its title starts with its own verb
 });
 
 test("several suggested areas are one row after what needs the person, opened in place, and none is counted", async () => {

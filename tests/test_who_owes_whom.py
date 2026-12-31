@@ -31,6 +31,7 @@ from tests.test_project_news import made
 TOKEN = "a-token-for-tests"
 ME = "me@example.com"
 WREN = "wren@example.org"
+COMPANY = "help@example.org"
 ASK = "Could you send a sample of the paper and your delivery schedule?"
 WANTED = "Send a sample of the paper and the delivery schedule"
 SENT = NOW - timedelta(days=2)
@@ -284,6 +285,74 @@ def test_nobody_else_and_no_other_conversation_ends_what_was_asked(post):
         assert store.read().get("action", item).data["status"] == "open"
 
 
+RIGHTS = "Do you offer a full copyright transfer for a finished cover, and what does it cost?"
+RIGHTS_WANTED = "Say whether they offer a full copyright transfer for a finished cover, and what it costs"
+NO = "We don't offer a full copyright transfer."
+
+
+def asked_about_rights(env, known) -> str:  # noqa: F811
+    """What the person asked a cover shop by mail, as the to-do it became, with the header kept of the mail."""
+    _, _, store = env
+    known.append(contact(WREN, "Wren Aldous"))
+    request = arrives(env, mail(ME, WREN, RIGHTS, "Rights to my cover"), by_you=True)
+    asked = {**ask(quote=RIGHTS), "text": RIGHTS_WANTED}
+    assert statuses(run(env, request, [asked])) == ["applied"]
+    header(env, request, {"message_id": "<asked@example.com>"})
+    return next(a.id for a in store.read().list("action") if a.data["text"] == RIGHTS_WANTED)
+
+
+def header(env, request: str, message: dict) -> None:  # noqa: F811
+    _, _, store = env
+    source = store.read().get("source", store.read().get("request", request).data["source"])
+    at = {"source": "mailbox", "key": source.data["watched"]["key"], "title": "-", "content_hash": "0" * 64}
+    with store.transaction() as tx:
+        tx.create("snapshot", {**at, "seen_at": NOW.isoformat(), "message": message}, _ENGINE)
+
+
+@pytest.mark.parametrize(
+    ("said", "sender", "follows", "ends"),
+    [
+        (NO, WREN, True, "applied"),  # a plain no, under a help desk's own subject, answering the very message
+        (NO, WREN, False, "held"),  # the same words with nothing to say which message they answer
+        (NO, "oak@example.org", True, "held"),  # somebody else of the company
+        ("We can't say yet whether we offer a full copyright transfer.", WREN, True, "held"),
+        ("We don't sell mugs.", WREN, True, "held"),
+    ],
+)
+def test_a_no_from_the_one_asked_answers_what_was_asked(post, said, sender, follows, ends):
+    env, known = post  # noqa: F811
+    _, _, store = env
+    item = asked_about_rights(env, known)
+    request = arrives(env, mail(f"Help desk <{sender}>", ME, said, "[Covers] Request #48213", NOW), proved=True)
+    header(env, request, {"references": ["<asked@example.com>"] if follows else []})
+    outcomes = run(env, request, [{"op": "action.close", "id": item, "evidence": {"quote": said}}])
+    assert statuses(outcomes) == [ends], why(outcomes)
+    assert store.read().get("action", item).data["status"] == ("done" if ends == "applied" else "open")
+
+
+@pytest.mark.parametrize(
+    ("body", "sender", "subject", "shown"),
+    [
+        (NO, WREN, "[Covers] Request #48213", True),
+        (NO, "help@example.org", "[Covers] Request #48213", True),
+        (NO, "help@example.org", "Re: Rights to my cover", True),
+        ("Our new mugs are here.", WREN, "[Covers] Request #48213", False),
+        (NO, "help@example.net", "[Covers] Request #48213", False),
+    ],
+)
+def test_an_answer_that_came_in_another_message_is_shown_with_the_question(post, body, sender, subject, shown):
+    env, _ = post  # noqa: F811
+    ws, cfg, store = env
+    text = mail(sender, ME, body, subject, SENT + timedelta(days=1))
+    head = {"sender": sender, "received": (SENT + timedelta(days=1)).isoformat(), "participants": [ME]}
+    kept = {"source": "mailbox", "key": "ticket", "title": subject, "seen_at": NOW.isoformat()}
+    with store.transaction() as tx:
+        tx.create("snapshot", {**kept, "content_hash": kept_text(ws, text), "message": head}, _ENGINE)
+    request = arrives(env, mail(ME, WREN, RIGHTS, "Rights to my cover"), by_you=True)
+    told = build(ws, store, cfg, request, NOW.date()).task.request
+    assert ("in another message" in told and body in told) is shown
+
+
 # ---- what somebody promises the person ----
 
 
@@ -349,3 +418,23 @@ def test_what_was_asked_is_due_a_nudge_after_the_usual_wait(post):
     late: date = NOW.date() + timedelta(days=60)
     rows = [a for s in sections(store, cfg, late) if s.name == "Wren Aldous" for a in s.actions]
     assert [a["chase_due"] for a in rows] == [True]
+
+
+@pytest.mark.parametrize(
+    ("later", "asked"),
+    [
+        (f"Inkwell <{COMPANY}>", False),  # the same address wrote both
+        ("Inkwell <hello@example.net>", True),  # another one's name is only the same word
+    ],
+)
+def test_a_company_put_on_file_from_mail_isnt_asked_about_any_more(post, later, asked):
+    env, known = post  # noqa: F811
+    _, cfg, store = env
+    known += [contact(COMPANY, "Inkwell", to=0), contact("hello@example.net", "Inkwell", to=0)]
+    outcomes = run(env, arrives(env, mail(later, ME, PROMISE), proved=True), [owed(cfg)])
+    assert statuses(outcomes) == ["held"], why(outcomes)
+    assert len(who_asks(store)) == 1
+    known[0] = contact(COMPANY, "Inkwell", to=1)
+    run(env, arrives(env, mail(ME, f"Inkwell <{COMPANY}>", ASK), by_you=True), [ask(COMPANY)])
+    assert the_person(store, COMPANY) is not None
+    assert bool(who_asks(store)) is asked

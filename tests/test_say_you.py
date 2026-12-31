@@ -36,6 +36,18 @@ def say(env):  # noqa: F811
         ("The club sent the user a form.", "The club sent you a form."),
         ("It ships because {first} was charged.", "It ships because you were charged."),
         ("{full}: the atlas is ready.", "You: the atlas is ready."),
+        # The rest of the sentence calls them the same.
+        (
+            "From January 1, 2027, {first} will publish his books through his own company, which he fully owns.",
+            "From January 1, 2027, you will publish your books through your own company, which you fully own.",
+        ),
+        ("{first} said she keeps her keys herself.", "You said you keep your keys yourself."),
+        ("{first} asked them to send her the form.", "You asked them to send you the form."),
+        # Somebody else is in the sentence, so who "he" is can't be told.
+        ("{first} met a friend and his dog.", "You met a friend and his dog."),
+        ("{first} wrote to Gideon about his order.", "You wrote to Gideon about his order."),
+        ("After Gideon called, {first} sent his order.", "After Gideon called, you sent his order."),
+        ("{first} says he's away on Friday.", "You say he's away on Friday."),
     ],
 )
 def test_words_about_the_person_say_you(say, written, read):

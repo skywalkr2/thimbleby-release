@@ -134,6 +134,8 @@ test.describe("Today's brief card", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await open(page);
     await expect(card(page).locator("[data-section=week] li")).toHaveCount(5);
+    const heights = await card(page).locator("[data-section=week] li").evaluateAll((all) => all.map((li) => li.getBoundingClientRect().height));
+    expect(new Set(heights).size, `a day, its time and its side stand on one line: ${heights.join(", ")}`).toBe(1);
     const bottom = await card(page).evaluate((el) => el.getBoundingClientRect().bottom + window.scrollY);
     expect(bottom).toBeLessThan(760);
     await expect(page.locator('[data-weight="filled"]:visible')).toHaveCount(1);

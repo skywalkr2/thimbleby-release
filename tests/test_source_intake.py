@@ -56,7 +56,7 @@ def make(
     *,
     settings_extra=None,
     price: float | None = 1.0,
-    confirm: float = 0.10,
+    confirm: float = 0.12,
     confirm_unpriced=True,
     **source,
 ):

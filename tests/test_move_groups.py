@@ -89,6 +89,25 @@ def test_two_questions_after_one_move_are_one_group_with_a_row_for_each(env):
     assert group.after_move["by"] == "pm" and group.after_move["request"] == request.id
 
 
+def test_a_group_after_a_move_names_a_project_only_when_every_question_is_about_it(env):
+    _, _, store = env
+    moved_entry_with(env)
+    (group,) = lines(env, "moved")
+    first, second = (store.read().get("question", q) for q in group.questions)
+    ctx = WriteContext("pm", "trusted", "test")
+    with store.transaction() as tx:
+        elsewhere = tx.create("project", {"name": "Another project"}, ctx).id
+        tx.update("question", first.id, {"projects": [PROJECT["id"]]}, ctx, read_version=first.version)
+        tx.update("question", second.id, {"projects": [PROJECT["id"]]}, ctx, read_version=second.version)
+    (group,) = lines(env, "moved")
+    assert group.project == PROJECT["id"]
+    second = store.read().get("question", second.id)
+    with store.transaction() as tx:
+        tx.update("question", second.id, {"projects": [elsewhere]}, ctx, read_version=second.version)
+    (group,) = lines(env, "moved")
+    assert group.project is None
+
+
 def test_a_move_to_an_earlier_day_says_so(env):
     _, _, store = env
     pm = pm_of(env)

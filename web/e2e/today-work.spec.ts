@@ -70,7 +70,7 @@ test.describe("Today and the work screens", () => {
     const found = { ...base, key: "intake_review:m", kind: "intake_review", count: 2, source: "m", subject: "Inbox", outcome: { actions_added: 2, held: 3 }, changesets: ["CS-1"], items: [todo(0), todo(1), held(2), held(3), held(4)] };
     await page.route("**/api/today/queue*", (route) => route.fulfill({ json: [found] }));
     await open(page);
-    await expect(page.getByText("3 to answer from Inbox")).toBeVisible(LOADED);
+    await expect(page.getByText("Decide on 3 things from Inbox")).toBeVisible(LOADED);
     await page.getByRole("button", { name: "Look over" }).click();
     await expect(page.locator("[data-batch-item]")).toHaveCount(2);
     await expect(page.locator("[data-batch-detail] ul > li")).toHaveCount(5);

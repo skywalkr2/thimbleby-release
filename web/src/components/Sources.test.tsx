@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { whenText } from "../lib/dates";
 import { inHours, Refuse, fakeApi, renderApp, snapshotOf } from "../test-utils";
+import { revealOrKeep } from "../lib/reveal";
 import { Sources, signedOutOf } from "./Sources";
 
 type Source = S["WatchSourceView"];
@@ -1880,4 +1881,21 @@ test("a folder with no new file for a while says so with the date and never says
 test("a folder that changed lately, or says nothing about its age, keeps Nothing new", async () => {
   open([source("fresh", { last: run() })]);
   expect(await row("Source fresh")).toHaveTextContent("Nothing new");
+});
+
+const reach = (days: number) => ({ days, count: 12, estimate_usd: 0.4, unpriced: 0, held: 0, reaches: true, capped: false, estimate: false, unknown: false, most_items: 0 });
+
+test("sent here for older mail that waits, the account's details open with the choice in view and the cursor on its list, and no other's (S-3200)", async () => {
+  const mail = (id: string, address: string, extra: Partial<Source> = {}) => source(id, { account: address, account_state: "signed_in", reads: ["mail"], label: `Mail ${id}`, ...extra });
+  revealOrKeep("older_mail", "blake@example.com");
+  const { calls } = open([mail("a", "alex@example.com"), mail("b", "blake@example.com"), mail("b2", "blake@example.com", { role: "sent", older_waits: true })], {
+    "GET watch/b2/full-read": () => ({ answered: null, options: [reach(7), reach(14)] }),
+  });
+  const list = await screen.findByRole("combobox", { name: "Read in full from: blake@example.com" });
+  await waitFor(() => expect(list).toHaveFocus());
+  expect(screen.getByText("Older sent mail: read how far back?")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Hide details for blake@example.com" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Show details for alex@example.com" })).toBeInTheDocument();
+  // Only the answer starts a read: getting here asked for the counts and nothing else.
+  expect(calls.filter((c) => c.route.startsWith("POST"))).toEqual([]);
 });

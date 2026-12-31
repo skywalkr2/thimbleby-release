@@ -22,6 +22,7 @@ import { ModalPanel, DialogFooter } from "./ModalPanel";
 import { SafeText } from "./SafeText";
 import { Skeleton } from "../ui/Skeleton";
 import { Button, ButtonLink } from "../ui/Button";
+import { Fold } from "../ui/Fold";
 import { FormField } from "../ui/FormField";
 import { Select } from "../ui/Select";
 import { AskAboutThis } from "../ui/AskAboutThis";
@@ -34,7 +35,7 @@ import { Row } from "../ui/Row";
 import { Pill, type PillTone } from "../ui/Pill";
 import { RowBody } from "../ui/RowBody";
 import { Cites } from "../ui/Cites";
-import { NoAnswer, askState } from "./NoAnswer";
+import { NoAnswer, askState, askedSince } from "./NoAnswer";
 import { PointedParts } from "./PointedParts";
 import { requestPasteIt, type PasteIt } from "../lib/paste-it";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
@@ -150,13 +151,13 @@ export function Ask(props: {
 
   // A reply in a thread kept in Ask is the next ask of that thread: it stays on the thread's side and is estimated and waits for the
   // person's go like any question.
-  const reply = async (head: AskItem, text: string) => {
+  const reply = async (head: AskItem, text: string, again?: string) => {
     if (busy) return false;
     setBusy(true);
     let waits: Waits = false;
     const sentReply = await act(
       async () => {
-        const made = await api.ask(text, null, undefined, { thread: head.id });
+        const made = await api.ask(text, null, again ? { ask: again, picked: [] } : undefined, { thread: head.id });
         askedId.current = made.id;
         waits = await waitsForStart();
         return made;
@@ -293,7 +294,7 @@ export function Ask(props: {
             {asks.data.slice(0, SHOWN).map((item) => (
               <AskRow
                 key={item.id}
-                revealed={item.id === props.reveal || (item.follow_ups ?? []).some((f) => f.id === props.reveal)}
+                reveal={props.reveal}
                 item={item}
                 onApplied={props.onClose}
                 onPick={askAgain}
@@ -343,19 +344,22 @@ const TONE: Record<string, PillTone> = {
 };
 
 function AskRow(props: {
-  revealed?: boolean;
+  reveal?: string;
   item: AskItem;
   onApplied: () => void;
   onPick: (item: AskItem, picked: S["PointedPick"][]) => void;
   onPaste: (request: PasteIt) => void;
   onContinue: (item: AskItem) => void;
-  onReply: (head: AskItem, text: string) => Promise<boolean>;
+  onReply: (head: AskItem, text: string, again?: string) => Promise<boolean>;
   busy: boolean;
   mailTo?: string | null;
 }) {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const { item } = props;
   const followUps = item.follow_ups ?? [];
+  const earlier = item.earlier_tries ?? [];
+  const inEarlier = earlier.some((x) => x.id === props.reveal);
+  const revealed = !!props.reveal && (inEarlier || [item, ...followUps].some((x) => x.id === props.reveal));
   const lastAsks = followUps.length > 0 ? followUps[followUps.length - 1].answer?.asks : item.answer?.asks;
   const pointed = item.pointed && (item.pointed.read.length > 0 || item.pointed.unread.length > 0) ? item.pointed : null;
   const titleId = `ask-${item.id}`;
@@ -368,9 +372,9 @@ function AskRow(props: {
     <Row
       aria-labelledby={titleId}
       loop={false}
-      data-revealed={props.revealed || undefined}
+      data-revealed={revealed || undefined}
       ref={(el) => {
-        if (props.revealed) el?.scrollIntoView?.({ block: "nearest" });
+        if (revealed) el?.scrollIntoView?.({ block: "nearest" });
       }}
       title={item.question}
       titleId={titleId}
@@ -382,7 +386,7 @@ function AskRow(props: {
         </>
       }
     >
-      {(item.answer || item.unanswered || proposals.length > 0 || reports.length > 0 || pointed) && (
+      {(item.answer || item.unanswered || proposals.length > 0 || reports.length > 0 || pointed || earlier.length > 0) && (
         <RowBody>
           {pointed && (
             <PointedParts
@@ -413,7 +417,7 @@ function AskRow(props: {
                         {turn.answer ? (
                           <AnswerBody answer={turn.answer} ops={turn.ops} />
                         ) : turn.unanswered ? (
-                          <NoAnswer why={turn.unanswered} busy={props.busy} onAgain={() => void props.onReply(item, turn.question)} />
+                          <NoAnswer why={turn.unanswered} busy={props.busy} onAgain={askedSince(followUps, turn) ? undefined : () => void props.onReply(item, turn.question, turn.id)} />
                         ) : (
                           <span className="hint">{turn.waiting ?? t(`ask.state.${turn.state}`)}</span>
                         )}
@@ -431,9 +435,36 @@ function AskRow(props: {
           {reports.map((r) => (
             <Report key={r.id} report={r} mailTo={props.mailTo} />
           ))}
+          {earlier.length > 0 && (
+            <Fold label={tn("ask.earlier_tries", earlier.length)} startOpen={inEarlier}>
+              <ul className="plain-list" data-earlier-tries="">
+                {earlier.map((one) => (
+                  <EarlierTry key={one.id} item={one} onApplied={props.onApplied} mailTo={props.mailTo} />
+                ))}
+              </ul>
+            </Fold>
+          )}
         </RowBody>
       )}
     </Row>
+  );
+}
+
+// An earlier try at a question that was asked again: when it was, and what came of it. The way to ask again is the latest try's alone.
+function EarlierTry(props: { item: AskItem; onApplied: () => void; mailTo?: string | null }) {
+  const { t } = useWords();
+  const { item } = props;
+  return (
+    <li>
+      <span className="meta">{[whenText(item.created_at), t(`ask.state.${askState(item)}`)].filter(Boolean).join(" · ")}</span>
+      {item.answer ? <AnswerBody answer={item.answer} ops={item.ops} /> : item.unanswered ? <NoAnswer why={item.unanswered} /> : item.waiting ? <span className="hint">{item.waiting}</span> : null}
+      {(item.proposals ?? []).map((p) => (
+        <Proposal key={p.id} proposal={p} onApplied={props.onApplied} />
+      ))}
+      {(item.reports ?? []).map((r) => (
+        <Report key={r.id} report={r} mailTo={props.mailTo} />
+      ))}
+    </li>
   );
 }
 
@@ -452,6 +483,7 @@ function AnswerBody(props: { answer: S["AnswerView"]; ops: S["OpView"][] | undef
             <Cites cites={answer.cites} />
           </div>
         )}
+        {answer.part_unbacked && <p className="hint">{t("ask.part_unbacked")}</p>}
       </div>
       {answer.asks && (
         <div className="ask-back" data-ask-back="">

@@ -507,9 +507,25 @@ test("the count is of everything that came in, and what the list leaves out is s
   const col = await cameIn();
   expect(await within(col).findByText("64 messages today")).toBeInTheDocument();
   const listed = () => col.querySelectorAll("[data-message]").length;
-  await user.click(within(col).getByRole("button", { name: "See all 80" }));
+  // The button says how many of what it opens are not among today's (S-3203).
+  await user.click(await within(col).findByRole("button", { name: "See all 80: 64 today, 16 before" }));
   expect(listed()).toBe(50);
   expect(within(col).getByText("30 older messages aren’t listed here: Shop mail (28) and Home mail (2)")).toBeInTheDocument();
+});
+
+test("See all says how many of its messages are from before today, and only the number when every one is today's (S-3203)", async () => {
+  const some = (n: number, received: string) => Array.from({ length: n }, (_, i) => message({ snapshot: `${received}-${i}`, title: `Letter ${i} of ${received}`, received }));
+  const [now, before] = [at("2026-10-11", 8), at("2026-10-10", 20)];
+  for (const [items, says] of [
+    [[...some(4, now), ...some(3, before)], "See all 7: 4 today, 3 before"],
+    [some(4, now), "See all 4"],
+  ] as const) {
+    open({ "GET today/arrived": () => ({ ...inbox, items: [...items], total: items.length }) });
+    const col = await cameIn();
+    expect(await within(col).findByText("4 messages today")).toBeInTheDocument();
+    expect(within(col).getByRole("button", { name: /^See all/ })).toHaveTextContent(new RegExp(`^${says}$`));
+    cleanup();
+  }
 });
 
 test("automatic mail with nothing for me is one line that opens exactly those messages (S-2751)", async () => {

@@ -109,7 +109,7 @@ test("an expired account is the first line at risk, naming its side and since wh
   show([decision(1, "risk")], { "GET watch": () => [expired()] });
   const risk = await loaded("At risk");
   const first = rowsOf(risk)[0];
-  expect(first).toHaveTextContent(/^At riskYour Example mail account's mail isn't being read · since /);
+  expect(first).toHaveTextContent(/^CheckYour Example mail account's mail isn't being read · since /);
   expect(first).not.toHaveTextContent("@example.com");
   expect(within(first).getByRole("button", { name: /Sign in again/ })).toHaveAttribute("data-weight", "filled");
   // It is the only tinted row of the group, and the only filled button on the screen: the question under it is a plain row with an outlined button.
@@ -206,7 +206,7 @@ test("on a heavy day each type shows its first five lines in the one list, with 
   const waiting = { changed: { total: 0, new: 0 }, handled: { total: 0, new: 0 }, followups: { total: 0, new: 0 }, open: { total: 112, new: 0 } };
   const { onView } = show(lines, { "GET waiting": () => waiting });
   const list = await loaded();
-  const typed = (type: string) => rowsOf(list).filter((row) => row.querySelector(`[data-row-type="${type}"]`));
+  const typed = (type: string) => rowsOf(list).filter((row) => (row.textContent ?? "").includes(`Question ${type} `));
   expect([typed("decide"), typed("risk"), typed("review")].map((rows) => rows.length)).toEqual([5, 5, 5]);
   await user.click(within(list).getByRole("button", { name: "Show 27 more" }));
   expect(rowsOf(listOf())).toHaveLength(42);

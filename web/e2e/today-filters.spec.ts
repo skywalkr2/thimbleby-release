@@ -57,7 +57,7 @@ const openLine = async (page: Page, line: Line) => {
 test("an open line to ask someone else never takes the cursor from the goals being typed, and Pick who takes it once", async ({ page, baseURL }) => {
   const day = new Date(await serverNow(baseURL!)).toISOString().slice(0, 10);
   const goals = { first: day, last: day, confirmed: false, goals: [], proposed: [], proposed_sides: [], fewest: 1, most: 5, offer: "none", offer_estimate_usd: null, can_offer: false, editable: true };
-  await page.route(/\/api\/brief(\?.*)?$/, (route) => route.fulfill({ json: { form: "monday", day, forms: ["monday", "morning"], quiet: false, afternoon_from_hour: 12, on_today: 0, revision: "r1", prepared_at: `${day}T08:00:00Z`, coverage: { state: "ready", sources: [], gaps: [], checked_by: null, unprocessed: 0, new_unprocessed: 0 }, sections: [], goals, message: null } }));
+  await page.route(/\/api\/brief(\?.*)?$/, (route) => route.fulfill({ json: { form: "monday", day, forms: ["monday", "morning"], quiet: false, afternoon_from_hour: 12, evening_from: "17:00", on_today: 0, revision: "r1", prepared_at: `${day}T08:00:00Z`, coverage: { state: "ready", sources: [], gaps: [], checked_by: null, unprocessed: 0, new_unprocessed: 0 }, sections: [], goals, message: null } }));
   const queue = await serve(page, [escalate]);
   await page.setViewportSize({ width: 1720, height: 960 });
   await openScreen(page, "today");

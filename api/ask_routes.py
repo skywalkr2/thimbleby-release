@@ -5,6 +5,7 @@ theirs to send."""
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from dataclasses import asdict
 from typing import Any
 
@@ -45,6 +46,7 @@ from api.schemas import (
 from api.scoped import read_scoped, waits_outside
 from engine import (
     answer_feedback,
+    asked_again,
     conversation,
     conversation_attach,
     conversation_scope,
@@ -104,13 +106,19 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             earlier = store.read().get("request", body.again)
             if earlier is None or earlier.data["task"] != "ask":
                 raise HTTPException(status_code=404, detail=said("routes.there_is_no_question_to_ask_again"))
-            data["previous"] = body.again
+            # Asked again as it was, it is new work: only a picked file makes it a redo of the earlier one, where an
+            # answer that says the same as before is stopped.
+            data["previous" if body.picked else "asked_before"] = body.again
             data["picked"] = [{"words": p.words, "file": p.file} for p in body.picked]
         found = pointed_parts.resolve(ws, store, cfg, data, question, data.get("picked"))
         if found.any:
             data["pointed"] = found.as_record()
         with store.transaction() as tx:
             request = tx.create("request", data, _PM)
+            # The try it takes the place of was read and answered with this one: Today no longer says to read it.
+            before = tx.get("request", body.again) if body.again else None
+            if before is not None and before.data["state"] in ("review", "done") and not before.data.get("dismissed"):
+                tx.update("request", before.id, {"dismissed": True}, _PM, read_version=before.version)
         worker.poke()
         events.wrote()
         return Created(id=request.id)
@@ -215,7 +223,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             place=cite.get("place"),
         )
 
-    def view_of(q: Any, *, follow: bool = True) -> AskView:
+    def view_of(q: Any, *, follow: bool = True, earlier: Sequence[Any] = ()) -> AskView:
         from api.routes import _op_view
 
         view = store.read()
@@ -228,7 +236,10 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         if answers:
             found = answers[-1].data
             answer = AnswerView(
-                text=found["text"], cites=[_cite_view(c) for c in found.get("cites", [])], asks=found.get("asks")
+                text=found["text"],
+                cites=[_cite_view(c) for c in found.get("cites", [])],
+                asks=found.get("asks"),
+                part_unbacked=found.get("part_unbacked") or None,
             )
         standing = answer_feedback.standing(view, answers[-1].id) if answers else None
         verdict = (
@@ -273,6 +284,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             follow_ups=[view_of(r, follow=False) for r in conversation.thread_turns(view, q.id) if r.id != q.id]
             if follow and conversation.thread_of(q) == q.id
             else [],
+            earlier_tries=[view_of(r) for r in earlier],
             side=q.data.get("side"),
             attachments=_attachments(view, q),
             pointed=_pointed_view(q),
@@ -287,9 +299,7 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         view = store.read()
         # A thread the person continued is one row, its first ask, kept in the order of its latest message.
         asked = [
-            q
-            for q in view.list("request")
-            if q.data["task"] == "ask" and conversation.about(q) is None and conversation.thread_of(q) in (None, q.id)
+            q for q in view.list("request") if q.data["task"] == "ask" and conversation.thread_of(q) in (None, q.id)
         ]
 
         def latest(q: Any) -> str:
@@ -300,8 +310,11 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             )
             return max([str(q.data.get("created_at", "")), *made])
 
-        asked.sort(key=latest, reverse=True)
-        return [view_of(q) for q in asked[:LISTED]]
+        # A question asked again is one row too: its latest try, with the earlier ones in it. One that went on as a
+        # record's conversation is on that record, and takes its earlier tries with it.
+        questions = [tries for tries in asked_again.tries(asked) if conversation.about(tries[0]) is None]
+        questions.sort(key=lambda tries: latest(tries[0]), reverse=True)
+        return [view_of(now, earlier=before) for now, *before in questions[:LISTED]]
 
     @r.post("/asks/{request_id}/continue")
     def continue_ask(request_id: str) -> ContinuedView:

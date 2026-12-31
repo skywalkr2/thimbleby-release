@@ -679,7 +679,7 @@ test.describe("S-1262: Today after reading two mailboxes", () => {
       for (const line of await intake.all()) {
         const text = (await line.innerText()).replace(/\s+/g, " ");
         expect(text.match(/look over/gi) ?? [], text).toHaveLength(1);
-        expect(text).toContain("16 to answer from");
+        expect(text).toContain("Decide on 16 things from");
         expect(text).not.toMatch(/@|waiting for you|couldn't be/);
       }
       const card = page.locator('[data-queue-line="area"]');

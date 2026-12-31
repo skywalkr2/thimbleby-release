@@ -94,6 +94,7 @@ import { ViewTags } from "./ViewTags";
 import { LineDetail, opensItems } from "./TodayDetail";
 import styles from "./Today.module.css";
 import { RowType } from "./RowType";
+import { lineVerb, REVIEW_KINDS, reviewParts } from "../lib/line-verb";
 import { answerTitle, shortTitle } from "../lib/title-dates";
 import { undoInOrder, undone } from "../lib/undo-outcome";
 
@@ -497,7 +498,7 @@ export function TodayQueue(props: {
       key="questions"
       name="questions"
       title={tn("queue.questions", questionsLeft)}
-      before={<RowType group="decide" />}
+      before={<RowType verb="answer" />}
       after={filter.choice !== "all" && !sideBare && questions.every(onNoSide) ? <span className={styles.tag} data-every-side="">{t("queue.every_side")}</span> : null}
       lead={<Icon name="users" />}
       meta={t("queue.questions.meta")}
@@ -521,7 +522,7 @@ export function TodayQueue(props: {
         <RowFold
           name="areas"
           title={tn("queue.areas", areas.length)}
-          before={<RowType group="review" kind="area" />}
+          before={<RowType verb="look_over" />}
           lead={<Icon name="folder" />}
           meta={areas.map((line) => line.text).join(" · ")}
           open={areasOpen}
@@ -989,22 +990,11 @@ function sinceWords(line: QueueLine, t: (key: string, vars?: Record<string, stri
     .join(", ");
 }
 
-/** What a review line counted, by the kinds of thing the assistant did. */
-const REVIEW_KINDS = ["actions_added", "actions_closed", "questions", "notes", "recorded", "people", "projects", "drafts"] as const;
-
 /** A promise that has had replies without an answer, and what to do: "Sam replied twice without a date: ask again?" */
 function repliedWords(replies: number, name: string, t: (key: string, vars?: Record<string, string | number>) => string): string {
   const times = replies === 1 ? t("queue.replied.once") : replies === 2 ? t("queue.replied.twice") : t("queue.replied.times", { n: replies });
   return t("queue.replied", { name, times });
 }
-
-function reviewParts(line: QueueLine) {
-  const kinds = REVIEW_KINDS.filter((k) => ((line.outcome ?? {})[k] ?? 0) > 0);
-  const done = kinds.reduce((n, k) => n + ((line.outcome ?? {})[k] ?? 0), 0);
-  const refusedOnly = done === 0 && kinds.length === 0 && ((line.outcome ?? {}).refused ?? 0) > 0 && !((line.outcome ?? {}).held ?? 0);
-  return { kinds, done, refusedOnly };
-}
-
 
 /** What an intake's results were, in the order a person thinks of them: "3 actions, 2 questions". What waits for an answer is the line's title, and a row that couldn't be
  * added is listed in the panel, never said beside something else on Today. */
@@ -1119,7 +1109,7 @@ export function useLineTitle(): (line: QueueLine) => string {
       case "review": {
         const asked = (line.outcome ?? {}).held ?? 0;
         // What the person has to answer is what the line is for, so it is what the line counts.
-        if (asked > 0) return tn("queue.batch.section.asks", asked);
+        if (asked > 0) return tn("queue.review.asks", asked);
         if (!(line.count === 1 && line.subject && !reviewParts(line).refusedOnly)) return reviewCount(line);
         // What the assistant did is said as done, never as an order: "<name> dropped 'X'". Under Decide it stays a question.
         const did = line.did;
@@ -1249,8 +1239,9 @@ function QueueRow(props: {
   const titleWords = useTitleWords();
   const lineTitle = useLineTitle();
   const noAccount = useReadiness() === "none";
-  // A status word that only repeats the row's type ("Review" under REVIEW, "Send" under SEND AND FOLLOW UP) says nothing.
-  const headers = [t(`queue.type.${props.line.group}`), t(`queue.group.${props.line.group}`)];
+  const verb = lineVerb(props.line);
+  // A status word that only repeats the line's verb ("Review" beside Look over, "Send" beside "Send 3 questions") says nothing.
+  const headers = props.line.group === "risk" ? [] : [t(`queue.group.${props.line.group}`)];
   const repeatsHeader = (word: string) => headers.some((header) => word === header || header.startsWith(`${word} `));
   const reviewCount = useReviewCount();
   const intakeWords = useIntakeWords();
@@ -2235,8 +2226,7 @@ function QueueRow(props: {
       clamp={line.group === "decide" || line.kind === "decision" || line.kind === "question" || d.other ? undefined : title}
       title={
         <>
-          {/* Asking for an AI account is setting up, whatever group the waiting work came under: no "Decide" before it. */}
-          <RowType group={noAccount && line.kind === "first_go" ? "setup" : line.group} kind={line.state === "unread" ? "unread" : line.kind} title={title} />
+          <RowType verb={verb} />
           <span id={`${detailId}-title`} title={line.notes ?? undefined}>
             {title}
             {area}

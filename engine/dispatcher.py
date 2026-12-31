@@ -22,6 +22,7 @@ from engine import (
     answer_effect,
     area_offers,
     booking_entries,
+    cite_places,
     content_log,
     delivery_arrival,
     document_author,
@@ -1513,6 +1514,16 @@ def _made(
     return None
 
 
+def _may_quote(inputs: Inputs, hits: list[workspace_search.Hit]) -> None:
+    """Count what a search brought among what an answer to the person may rest on, each line under its own record. The
+    words searched for are not part of it. Only for a question the person asked: work on an input quotes that input."""
+    lines = "\n".join(workspace_search.line_of(hit) for hit in hits)
+    if lines:
+        inputs.raw_input = f"{inputs.raw_input}\n\n{lines}"
+        inputs.places = (*inputs.places, (cite_places.RECORDS, lines))
+        inputs.found = (*inputs.found, *workspace_search.shown_words(hits))
+
+
 def _record_search(store: Store, run_id: str | None, query: workspace_search.Query, found: int) -> None:
     """Add a search to the knowledge log of the run that asked for it."""
     if run_id is None:
@@ -1643,6 +1654,8 @@ def _rounds(
                 ctx.reads.setdefault(key, version)
             if any(hit.untrusted for hit in hits):
                 ctx.inputs.trust = "untrusted"  # what comes back from outside content keeps everything after it so
+            if _request_data(store, request_id).get("task") == "ask":
+                _may_quote(ctx.inputs, hits)
             shown = shown + "\n\n" + workspace_search.render(hits, query, searches, limits.search_rounds - searches)
             task = replace(task, request=shown)
             if budget is not None:

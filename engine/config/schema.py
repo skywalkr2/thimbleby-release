@@ -2267,6 +2267,7 @@ def _default_lints() -> dict[str, Severity]:
         "goes-with-it": "return",
         "number-as-written": "return",
         "question-unanswered": "return",
+        "answer-part-unbacked": "return",
         "already-known": "return",
         "near-duplicate-question": "warn",
         "question-reworded-before": "return",
@@ -3098,6 +3099,13 @@ class ToYou(ConfigModel):
     how_often: list[str] | None = word_list('Words that may stand between the person and the verb ("always carries").')
     clause_words: list[str] | None = word_list(
         'Words that start a part of a sentence, right before who does what ("because").'
+    )
+    pronouns: list[str] | None = word_list(
+        'Words a sentence that starts with the person goes on to call them, with what stands there when it says "you", '
+        'two words each ("his your"). They change only where the sentence names nobody else.'
+    )
+    somebody_else: list[str] | None = word_list(
+        'Words for people ("friend"). In a sentence that holds one, "he" or "she" may be them, so it stays.'
     )
     own_verbs: list[str] | None = word_list(
         'Words that, right after "you", show that it is the person who does something ("the plan you sent"), so that a '
@@ -4017,7 +4025,7 @@ class TodaySettings(ConfigModel):
         ge=0,
         le=365,
         description="Batches of the assistant's work to look over that have waited this many days fold into one line, "
-        '"3 batches to look over", oldest first, once there are two or more. Zero never folds them.',
+        '"Look over 3 batches", oldest first, once there are two or more. Zero never folds them.',
     )
     fold_sends_from: int = Field(
         3,

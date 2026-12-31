@@ -51,7 +51,7 @@ async function serve(page: Page, side = false) {
   await page.route("**/api/events", (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body: "event: hello\ndata: {}\n\n" }));
   await page.route("**/api/followups", (route) => route.fulfill({ json: followups(state.lines) }));
   // No brief to read, so every line of the long list shows and the page is scrolled to one far down it.
-  await page.route(/\/api\/brief(\?.*)?$/, (route) => route.fulfill({ json: { form: null, day: DAY.slice(0, 10), forms: [], quiet: true, afternoon_from_hour: 12, on_today: 0, sections: [], goals: null, message: null } }));
+  await page.route(/\/api\/brief(\?.*)?$/, (route) => route.fulfill({ json: { form: null, day: DAY.slice(0, 10), forms: [], quiet: true, afternoon_from_hour: 12, evening_from: "17:00", on_today: 0, sections: [], goals: null, message: null } }));
   return state;
 }
 

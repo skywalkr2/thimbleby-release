@@ -74,7 +74,7 @@ export function served(kind: Day, today: string): { brief: Json; queue: Json[]; 
   const row = (n: number, words: string, side: string, over: Json = {}) => ({ from_day: on(n), to_day: null, words, kind: "meeting", side, link: { kind: "event", id: `EVT-${40 + n}-${words.length}` }, ...over });
   const listed = (n: number, text: string) => ({ untrusted: false, unpriced: 0, actions: [], questions: [`Q-${n}`], outcome: {}, count: 1, key: `decision:Q-${n}`, group: "decide", kind: "decision", text, question: `Q-${n}` });
   return {
-    brief: { form, day: today, forms: kind === "monday" ? ["monday", "morning"] : [form], quiet: false, afternoon_from_hour: 12, on_today: 0, revision: "r1", prepared_at: null, coverage: kind === "day" ? BEHIND : CURRENT, sections: sections[kind], goals, message },
+    brief: { form, day: today, forms: kind === "monday" ? ["monday", "morning"] : [form], quiet: false, afternoon_from_hour: 12, evening_from: "17:00", on_today: 0, revision: "r1", prepared_at: null, coverage: kind === "day" ? BEHIND : CURRENT, sections: sections[kind], goals, message },
     queue: [listed(1, "Decide the cover finish: matte or soft-touch"), ...(kind === "day" ? [listed(2, "Take the printer's later date?"), listed(3, "Order the paper samples again?")] : kind === "monday" ? [listed(2, "Take the printer's later date?")] : [])],
     week: {
       first: today,

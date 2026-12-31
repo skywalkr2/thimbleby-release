@@ -150,10 +150,10 @@ test("a list of twenty mixed things says of each what is asked, why and what a y
       await page.setViewportSize({ width, height });
       if (scheme === "light" && width === 960) await signIn(page);
       const line = page.locator('[data-queue-line="intake_review"]');
-      await expect(line).toContainText("17 to answer from your inbox");
+      await expect(line).toContainText("Decide on 17 things from your inbox");
       await line.getByRole("button", { name: "Look over", exact: true }).click();
       const pane = page.locator("[data-review-sheet]");
-      await expect(pane.getByRole("heading", { name: "17 to answer from your inbox" })).toBeVisible();
+      await expect(pane.getByRole("heading", { name: "Decide on 17 things from your inbox" })).toBeVisible();
       await expect(pane.locator("[data-held-decision]")).toHaveCount(17);
       await expect(pane.getByRole("button", { name: /^Add as a to-do: / })).toHaveCount(3);
       const seen = await pane.evaluate((el) => {

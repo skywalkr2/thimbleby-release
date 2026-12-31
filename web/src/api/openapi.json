@@ -7711,6 +7711,18 @@
             "title": "Cites",
             "type": "array"
           },
+          "part_unbacked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Part of the answer rests on words that were found nowhere, so the screen says so.",
+            "title": "Part Unbacked"
+          },
           "text": {
             "title": "Text",
             "type": "string"
@@ -8205,7 +8217,7 @@
                 "type": "null"
               }
             ],
-            "description": "The ask this one asks again, after the person was told more than one file had the name they wrote and picked one.",
+            "description": "The ask this one asks again: it ended with nothing to read, or more than one file had the name the person wrote and they picked one.",
             "title": "Again"
           },
           "opened_from": {
@@ -8310,6 +8322,14 @@
           "created_at": {
             "title": "Created At",
             "type": "string"
+          },
+          "earlier_tries": {
+            "description": "The same question asked before this try, and what came of each, newest first. Ask lists the question once, under its latest try.",
+            "items": {
+              "$ref": "#/components/schemas/AskView"
+            },
+            "title": "Earlier Tries",
+            "type": "array"
           },
           "estimate_usd": {
             "anyOf": [
@@ -11120,6 +11140,12 @@
           "day": {
             "format": "date",
             "title": "Day",
+            "type": "string"
+          },
+          "evening_from": {
+            "default": "17:00",
+            "description": "`steward.brief.evening_from`: the time on the person's clock the evening wrap-up takes the morning brief's place, and Today's greeting says good evening.",
+            "title": "Evening From",
             "type": "string"
           },
           "form": {
@@ -18004,6 +18030,26 @@
             "title": "Links",
             "type": "array"
           },
+          "may_change": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "reword",
+                    "reroute",
+                    "drop"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the person may do to it besides answering it; none when nothing limits it.",
+            "title": "May Change"
+          },
           "next_step": {
             "anyOf": [
               {
@@ -18806,6 +18852,19 @@
               "type": "string"
             },
             "title": "Long Text",
+            "type": "array"
+          },
+          "may_change": {
+            "description": "For a question: what the person may do with it besides answering.",
+            "items": {
+              "enum": [
+                "reword",
+                "reroute",
+                "drop"
+              ],
+              "type": "string"
+            },
+            "title": "May Change",
             "type": "array"
           },
           "origin": {
@@ -28336,6 +28395,26 @@
             "title": "Kind",
             "type": "string"
           },
+          "may_change": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "reword",
+                    "reroute",
+                    "drop"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the person may do to it besides answering it; none when nothing limits it.",
+            "title": "May Change"
+          },
           "origin": {
             "anyOf": [
               {
@@ -30603,6 +30682,25 @@
         "title": "PeoplePastePreview",
         "type": "object"
       },
+      "PeopleSeen": {
+        "description": "The people a list the person is looking at shows.",
+        "properties": {
+          "people": {
+            "description": "Their ids.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2000,
+            "title": "People",
+            "type": "array"
+          }
+        },
+        "required": [
+          "people"
+        ],
+        "title": "PeopleSeen",
+        "type": "object"
+      },
       "PeopleSuggestionsView": {
         "description": "The people the assistant offers in the people step, most mail first. With none, `state` says where its look at\nwho the person deals with stands: no_account (no assistant is set up for it), not_yet (the mail it counts has not\nbeen read), working (it is reading), waiting (it waits for the person's go), reading_more (what was read so far\ngave no one and the rest of the year's mail is still coming in), looked (it read all there is and offered no one)\nor too_little (all is read and it holds too little to look at). With `not_yet`, `until` says when the mail service\nlets a waiting read go on.",
         "properties": {
@@ -31877,7 +31975,7 @@
                 "type": "null"
               }
             ],
-            "description": "The assistant added them and the person has not opened or changed the entry yet.",
+            "description": "The assistant added them and the person has not seen them in the list or opened them yet.",
             "title": "Is New"
           },
           "is_pm": {
@@ -31961,6 +32059,18 @@
               }
             ],
             "title": "Role"
+          },
+          "says_added": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The list still says that the assistant added them, with Undo: until a week after they were seen.",
+            "title": "Says Added"
           },
           "side": {
             "anyOf": [
@@ -38659,6 +38769,26 @@
           "kind": {
             "title": "Kind",
             "type": "string"
+          },
+          "may_change": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "reword",
+                    "reroute",
+                    "drop"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a question: what the person may do to it besides answering it.",
+            "title": "May Change"
           },
           "name": {
             "title": "Name",
@@ -64590,6 +64720,45 @@
           }
         },
         "summary": "Add Person"
+      }
+    },
+    "/api/people-seen": {
+      "post": {
+        "description": "The person has the list of people open with these in it: whom the assistant added are no longer new.",
+        "operationId": "people_seen_api_people_seen_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PeopleSeen"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "People Seen"
       }
     },
     "/api/people/{person_id}/memory": {

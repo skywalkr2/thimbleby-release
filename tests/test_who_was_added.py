@@ -3,7 +3,7 @@ and taken back one at a time for good."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 
@@ -84,6 +84,25 @@ def test_who_was_added_is_new_with_why_until_the_person_opens_or_changes_the_ent
     assert not after["Dana Ortiz"]["is_new"] and not after["Pat Lee"]["is_new"]
     assert after["Dana Ortiz"]["added_after"] == dana["added_after"], "the entry keeps saying where it came from"
     assert client.get("/api/waiting").json()["people"]["total"] == 0
+
+
+def test_looking_at_the_list_ends_new_for_all_of_them_and_says_who_added_them_for_a_week_more(env):  # noqa: F811
+    _, _, store, client = env
+    write_to(env, [("Dana Ortiz", "info@example.com"), ("Pat Lee", "pat.lee@example.com")])
+    offer_all(env, [("Dana Ortiz", "info@example.com"), ("Pat Lee", "pat.lee@example.com")])
+    people = listed(client)
+    assert all(people[n]["is_new"] and people[n]["says_added"] for n in ("Dana Ortiz", "Pat Lee"))
+    waiting = client.get("/api/waiting").json()["people"]
+    seen = [p["id"] for p in people.values()] + ["PER-nobody"]
+    assert client.post("/api/people-seen", json={"people": seen}).status_code == 200
+    people = listed(client)
+    assert not any(p["is_new"] for p in people.values()), people
+    assert people["Dana Ortiz"]["says_added"], "who added them, with Undo, stays a while"
+    assert waiting != client.get("/api/waiting").json()["people"], "the menu counts nobody new"
+    kept = store.read().get("person", people["Dana Ortiz"]["id"]).data
+    first = date.fromisoformat(str(kept["seen_at"]))
+    assert person_look.says_added(kept, first + timedelta(days=6))
+    assert not person_look.says_added(kept, first + timedelta(days=7))
 
 
 def test_someone_the_person_added_or_who_was_there_before_is_never_new(env):  # noqa: F811

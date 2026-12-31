@@ -43,6 +43,12 @@ export function partKind(s: Source): PartKind | null {
   return null;
 }
 
+/** Whether a source's older mail waits for the person's answer to how far back to read. */
+export const olderWaits = (s: Pick<Source, "older_waits" | "from_now_on">): boolean => !!s.older_waits && !s.from_now_on;
+
+/** What waits, for its words: only mail the person sent when every one of these sources is a sent folder, else mail. */
+export const olderKind = (sources: readonly Source[]): "sent" | "mail" => (sources.length > 0 && sources.every((s) => partKind(s) === "sent") ? "sent" : "mail");
+
 /** What each part of one account is called, by its id: what it is in words. Parts of the same kind go by their own labels, and
  * those whose labels are the same too are numbered, so no account shows two rows with one name. */
 export function partNames(parts: Source[], word: (kind: PartKind) => string): Map<string, string> {

@@ -35,6 +35,7 @@ from engine.storage import StoreError, WriteContext
 from engine.titles import _who
 from engine.today import zone
 from engine.views import views_of_item
+from engine.who_is import may_change
 
 #: An action's state, in the order a row takes the first that applies.
 ACTION_STATES = ("no_owner", "on_hold", "overdue", "stale", "open")
@@ -151,6 +152,7 @@ class OpenQuestion:
     views: list[str] = field(default_factory=list)
     #: For an answered question whose answer is not judged yet: why the run can't go, in its own words.
     answer_why: str | None = None
+    may_change: list[str] | None = None
     #: For a question that came back open because its answer points at something that wasn't read: what was read and
     #: what wasn't (`engine.answer_pointed`).
     pointed: dict[str, Any] | None = None
@@ -612,6 +614,7 @@ def open_questions(store: Any, cfg: Any, today: date, now: datetime | None = Non
                 held_until=held_until.isoformat() if state == "later" and held_until else None,
                 yours=d["to"] == people.pm,
                 answer_why=reading.why if reading is not None else None,
+                may_change=may_change(view, q),
                 pointed=pointed.get(q.id) if reading is None else None,
             )
         )
