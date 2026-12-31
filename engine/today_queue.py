@@ -47,6 +47,7 @@ from engine import (
     release_hours,
     reminder_lines,
     reply_lines,
+    reply_sent,
     review_batches,
     running,
     sender_link,
@@ -1166,6 +1167,8 @@ def _lines_of_everything(
         # always has the things beside it.
         for outcome in cs.get("ops") or []:
             if outcome.get("status") != "refused" or _look_word(cs, outcome, req.data.get("origin")) != "refused":
+                continue
+            if review_batches.already_there(reader, outcome):
                 continue
             found.append(
                 Line(
@@ -2289,6 +2292,8 @@ def _lines_of_everything(
     # Send and follow up: a reply the person owes, one line each, with the draft and its choices (design 6.35). The
     # oldest message comes first.
     replies = reply_lines.plan(ws, reader, now, people)
+    if replies and (leaving := reply_sent.on_the_way(reader)):
+        replies = [owed for owed in replies if owed.ask not in leaving]
     lines += [reply_line(owed) for owed in replies]
 
     # Meetings: the prep before an entry with other people on it, and the question of what happened after it ends.
@@ -3650,6 +3655,8 @@ def _outcome_of(
     for o in cs.get("ops", []):
         word = _look_word(cs, o, origin)
         if o.get("index") in leave_out or word is None or _comes_with_another(o, cs.get("ops", [])):
+            continue
+        if review_batches.already_there(view, o):
             continue
         outcome[word] = outcome.get(word, 0) + 1
         if word == "refused":

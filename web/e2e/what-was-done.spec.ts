@@ -72,7 +72,7 @@ test("S-1977. a mail's row opens into every fact, item, word and question that c
 
   // Today asks for no approval of it, and leads to it from one place, with how much is new.
   const way = page.locator("[data-what-was-done]").getByRole("link");
-  await expect(way).toHaveText(/^\d+ taken care of$/, LOADED);
+  await expect(way).toHaveText(/^Taken care of: \d+ new$/, LOADED);
   // The menu's "What the assistant did" has no number: nothing there waits for the person, and no two links stand with two counts.
   const menu = page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: /^What .+ did/ });
   await expect(menu).toHaveAccessibleName(/^What .+ did$/);

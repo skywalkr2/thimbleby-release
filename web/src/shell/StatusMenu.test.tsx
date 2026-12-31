@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { setClockZone } from "../lib/dates";
 import { RestartAnnouncer, RestartProvider, useRestart } from "../lib/restart";
+import { backupSaid } from "../lib/backup";
 import { Refuse, fakeApi, renderApp, statusFixture } from "../test-utils";
 import { StatusMenu } from "./StatusMenu";
 
@@ -187,6 +188,45 @@ test("a configured backup has Back up now", async () => {
   const dialog = await open(user);
   await user.click(within(dialog).getByRole("button", { name: "Back up now" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST backup")).toBe(true));
+});
+
+test("Back up now is grayed and says it runs until the backup is done, also after the menu was closed and opened (S-3218)", async () => {
+  const user = userEvent.setup();
+  let finish: () => void = () => undefined;
+  const calls = show(statusFixture({}, { backup: { configured: true, age_hours: 3, needs_attention: false } }), {
+    "POST backup": () => new Promise((resolve) => (finish = () => resolve(statusFixture()))),
+  });
+  let dialog = await open(user);
+  await user.click(within(dialog).getByRole("button", { name: "Back up now" }));
+  const running = await within(dialog).findByRole("button", { name: "Backing up…" });
+  expect(running).toHaveAttribute("aria-disabled", "true");
+  expect(running).toHaveAttribute("aria-busy", "true");
+  await user.click(running);
+  await user.keyboard("{Escape}");
+  dialog = await open(user);
+  await user.click(within(dialog).getByRole("button", { name: "Backing up…" }));
+  expect(calls.filter((c) => c.route === "POST backup")).toHaveLength(1);
+  finish();
+  expect(await within(dialog).findByRole("button", { name: "Back up now" }, { timeout: 3000 })).not.toHaveAttribute("aria-disabled");
+});
+
+test("Back up now comes back after a backup that failed (S-3218)", async () => {
+  const user = userEvent.setup();
+  show(statusFixture({}, { backup: { configured: true, age_hours: 3, needs_attention: false } }), {
+    "POST backup": () => {
+      return new Refuse(500, "The folder is not there.");
+    },
+  });
+  const dialog = await open(user);
+  await user.click(within(dialog).getByRole("button", { name: "Back up now" }));
+  expect(await within(dialog).findByRole("button", { name: "Back up now" }, { timeout: 3000 })).toBeEnabled();
+});
+
+test("a backup that couldn't be made is never said to be finished (S-3218)", () => {
+  const words = (key: string, values?: Record<string, unknown>) => `${key} ${String(values?.problem ?? "")}`.trim();
+  const now = (last_error: string | null) => statusFixture({}, { backup: { configured: true, age_hours: 3, needs_attention: false, last_error } });
+  expect(backupSaid(now("The folder is not there."), words as never)).toEqual({ message: "backups.now.failed The folder is not there.", tone: "warn" });
+  expect(backupSaid(now(null), words as never)).toEqual({ message: "toast.backup_ran" });
 });
 
 test("an unconfigured backup opens the setup guide at the backup step", async () => {

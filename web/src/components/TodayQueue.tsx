@@ -18,7 +18,7 @@ import { LoadFailed } from "../ui/LoadFailed";
 import { NotShown } from "./NotShown";
 import { ActScope, STAGE_WRITES, useAct } from "../lib/act";
 import { clockDay, clockTime, day, sinceDay, todayOn, wallTime, weekday, weekdayLong } from "../lib/dates";
-import { backupAge, backupWord } from "../lib/backup";
+import { backupAge, backupWord, backupSaid } from "../lib/backup";
 import { useFirstGoText } from "../lib/first-go";
 import { durationWords } from "../lib/duration";
 import { useRowKeys } from "../lib/keys";
@@ -35,6 +35,7 @@ import { revealOrKeep, showRow, useShownLineCursor } from "../lib/reveal";
 import { useDraftOffer } from "../lib/draft-offer";
 import { useDraftState } from "../lib/draft";
 import { EVENT_PAGE, entryOnDate, settingsView, type View } from "../lib/views";
+import { runBackup, useBackingUp } from "../lib/backup-now";
 import { mixesAreas, useStoredArea } from "../lib/area-filter";
 import { heldList, keptAfter, newMemory, remember, scopeOf, successorsOf, type Hold } from "../lib/held-list";
 import { PartBoundary } from "../ui/PartBoundary";
@@ -966,7 +967,7 @@ interface Described {
   tone: Tone;
   meta: ReactNode;
   /** `messages`: pressing it also tells someone, so it is never drawn filled. */
-  primary: { label: string; run?: () => void; messages?: boolean } | null;
+  primary: { label: string; run?: () => void; messages?: boolean; loading?: boolean } | null;
   /** The other answer to a question the line asks, as a visible button (7.6: a held line may show two). */
   other?: { label: string; run: () => void };
   menu: MenuAction[];
@@ -1234,6 +1235,7 @@ function QueueRow(props: {
 }) {
   const { t, tn, has } = useWords();
   const act = useAct();
+  const backingUp = useBackingUp();
   // The person's own id, so the overdue line opens the list narrowed to their own to-dos, the ones it counts.
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   const titleWords = useTitleWords();
@@ -1731,7 +1733,7 @@ function QueueRow(props: {
         const age = backupAge({ age_hours: line.age_hours ?? null }, t) ?? "";
         const words =
           state === "unset" ? t("queue.backup.unset") : state === "unlocked" ? t("queue.backup.unlocked") : state === "key_pending" ? t("queue.backup.key_pending") : state === "place_asked" ? t("queue.backup.place_asked") : state === "folder_missing" ? (line.since ? t("queue.backup.missing", { time: clockTime(line.since) }) : t("queue.backup.missing_unknown")) : state === "failed" ? (line.text ? t("queue.backup.settings_unreadable", { reason: line.text }) : at("queue.backup.failed")) : state === "overdue" ? at("queue.backup.overdue", { age }) : state === "smaller" ? at("queue.backup.smaller") : state === "settings" ? t("queue.backup.settings", { reason: line.text ?? "" }) : at("queue.backup.never");
-        const run = () => void act(() => api.backup(), () => ({ message: t("toast.backup_ran") }), undefined, { key: line.key, touches: ["today", "status", "backups", "setup", "sync"] });
+        const run = () => void act(runBackup, (made) => backupSaid(made, t), undefined, { key: line.key, touches: ["today", "status", "backups", "setup", "sync"] });
         // Opened at a new place: the one question, answered at once, and taken back until the next copy is made.
         const say = (answer: "moved" | "copy") =>
           void act(() => api.backupPlace(answer), () => ({ message: t(answer === "moved" ? "toast.backup_place_moved" : "toast.backup_place_copy"), undo: () => undone(api.backupPlaceUndo()) }), undefined, { key: line.key, touches: ["today", "status", "backups", "setup", "sync"] });
@@ -1759,7 +1761,7 @@ function QueueRow(props: {
                 ? { label: t("queue.backup.save_key"), run: () => props.handlers.onOpenView?.(settingsView("backups")) }
               : state === "unset" || state === "folder_missing"
                 ? { label: t("queue.backup.pick"), run: () => props.handlers.onOpenGuide?.("backup") }
-                : { label: t("backup.now"), run },
+                : { label: t(backingUp ? "backup.running" : "backup.now"), run, loading: backingUp },
           menu: state === "folder_missing" ? [{ id: "now", label: t("backup.now"), run }] : [],
         };
       }
@@ -2178,6 +2180,8 @@ function QueueRow(props: {
         size="sm"
         variant="primary"
         data-key="primary"
+        loading={d.primary.loading}
+        aria-disabled={d.primary.loading || undefined}
         aria-expanded={closes || (!d.primary.run && opens) ? open : undefined}
         aria-controls={closes || (!d.primary.run && opens && !props.paned) ? detailId : undefined}
         aria-describedby={`${detailId}-title`}

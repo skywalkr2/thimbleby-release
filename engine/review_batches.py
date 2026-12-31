@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from engine.action_reads import open_only
 from engine.reply_lines import QUOTED_BELOW
 from engine.storage import Store, WriteContext
 
@@ -66,6 +67,20 @@ _ONLY_TO_KNOW = ("fact", "note", "glossary.add", "glossary.update", "lesson.add"
 
 def _only_to_know(op: dict[str, Any]) -> bool:
     return op.get("op") in _ONLY_TO_KNOW or (op.get("op") == "event.add" and bool(op.get("delivery")))
+
+
+def already_there(view: Any, outcome: dict[str, Any]) -> bool:
+    """Whether a to-do that wasn't recorded is one the person has open in the very same words: there is nothing to add
+    or to say about it, and adding it would make a second one."""
+    op = outcome.get("op") or {}
+    if view is None or outcome.get("status") != "refused" or op.get("op") != "action.add":
+        return False
+    words = _plain(op.get("text"))
+    return bool(words) and any(_plain(a.data.get("text")) == words for a in open_only(view))
+
+
+def _plain(text: Any) -> str:
+    return " ".join(str(text or "").split()).rstrip(".").casefold()
 
 
 def look_word(outcome: dict[str, Any], *, outside: bool = False) -> str | None:

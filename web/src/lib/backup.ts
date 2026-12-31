@@ -85,3 +85,9 @@ export function folderName(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
 }
+
+/** What to say once Back up now has answered: a copy that couldn't be made is never told of as finished. */
+export function backupSaid(status: S["Status"], t: T): { message: string; tone?: "warn" } {
+  const problem = status.backup.last_error;
+  return problem ? { message: t("backups.now.failed", { problem }), tone: "warn" } : { message: t("toast.backup_ran") };
+}

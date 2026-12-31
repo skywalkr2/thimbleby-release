@@ -4350,10 +4350,12 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         by_side = {s.project: s.organization for s in own.values()}
         count: dict[str, int] = {}
         for p in view.list("person"):
-            # A person works for an organization they name; a business is also its people: those on its side.
+            # A person works for an organization they name, and the one whose app this is for each of their own. A side
+            # also holds shops, suppliers and customers, so being on it is not working there.
             held = sides.person_sides(view, cfg, p.data)
             counted = {o for s in [*held, None] if (o := person_facts.value(p.data, "org", s))}
-            counted |= {by_side[side] for side in held if side in by_side}
+            if p.id == cfg.workspace.user.person:
+                counted |= {by_side[side] for side in held if side in by_side}
             for org_id in counted:
                 count[org_id] = count.get(org_id, 0) + 1
         found = [

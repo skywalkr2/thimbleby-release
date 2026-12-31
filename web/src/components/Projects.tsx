@@ -190,6 +190,7 @@ export function Projects() {
         onClose={() => setChosen(null)}
         detail={selected ? <ProjectDetail project={selected} parent={selected.parent ? byId.get(selected.parent) : undefined} total={total} onEdit={() => setEditing(selected)} /> : null}
       >
+        <Unfiled />
         <ListState query={projects} failed={t("projects.load_failed")} shape="table" rows={6}>
           {() =>
             all.length === 0 ? (
@@ -269,7 +270,6 @@ export function Projects() {
         </ListState>
       </ListDetail>
       {!projects.isError && <Views />}
-      <Unfiled />
       {adding && <ProjectDrawer onClose={() => setAdding(false)} onSaved={(id) => setChosen(id)} />}
       {editing && <ProjectDrawer project={editing} onClose={() => setEditing(null)} />}
       {addingIn && <ProjectDrawer inside={addingIn} onClose={() => setAddingIn(null)} onSaved={(id) => setChosen(id)} />}

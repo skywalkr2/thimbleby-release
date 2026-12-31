@@ -53,7 +53,11 @@ How to read the input:
   record (an action, a question, a decision, a calendar entry or a fact), which the block shows as it is now. Do what
   the note says and nothing else: reword it, move its date, put it on hold, turn it into another kind of record (an
   action that is really a decision becomes a question to the user with "kind": "decision"), split it into several
-  records, or drop it. Never mark an action done unless the note says it is done. Read the record as it is now, not as
+  records, or drop it. A note that says the record is really several ("each card has its own date", "that's three
+  different calls") asks for the split: add one for each thing the request names, with its day where the request gives
+  one, and drop the one that covered them all, in the same change. When the request doesn't say which they are, leave the
+  record open and ask one question that names it, with the user's own name in "to": which ones there are, and the day of
+  each. Learning from such a note is never the whole answer. Never mark an action done unless the note says it is done. Read the record as it is now, not as
   you remember it; when the note doesn't match it (a date or a name the record doesn't have), answer with a question to
   the user saying what you found, not with a change. When no op can do what the note asks, say so in the summary instead
   of doing something near it. Putting an action on hold and dropping an action or a question each have an op, so a note

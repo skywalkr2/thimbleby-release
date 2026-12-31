@@ -9,7 +9,8 @@ from datetime import timedelta
 
 import pytest
 
-from engine import review_batches, source_intake
+from engine import add_todo, review_batches, source_intake
+from engine.applier import apply_as_person
 from engine.packet import note_blocks
 from tests.test_source_intake import NOW, every_line, item, lines_of, mail, make, read, requests_of
 from tests.test_source_intake import with_changeset as _with_changeset
@@ -392,6 +393,22 @@ def test_a_batch_of_only_refused_items_counts_none_to_look_over_and_is_dismissed
     (line,) = lines_of(env, "review")
     assert line.outcome == {"refused": 2} and line.changesets == [cs_id]
     assert [i.what for i in line.items] == ["refused", "refused"]
+
+
+def test_a_to_do_that_is_open_already_is_never_offered_to_be_added_again(env):
+    """Adding it would make a second one. It is told of again once the first is no longer open."""
+    ws, cfg, store = env
+    cs_id = with_changeset(store, _plain_request(store, "input"), [("fact", "applied"), ("action.add", "refused")])
+    found = store.read().get("changeset", cs_id)
+    ops = found.data["ops"]
+    ops[1]["op"]["text"] = "Track the card payments."
+    with store.transaction() as tx:
+        tx.update("changeset", cs_id, {"ops": ops}, review_batches._PM, read_version=found.version)
+    assert len(lines_of(env, "review")) == 1
+    todo, _ = add_todo.add(store, cfg, text="track the  card payments", owners=[cfg.workspace.user.person])
+    assert lines_of(env, "review") == []
+    apply_as_person(store, cfg, [{"op": "action.close", "id": todo}], "Done")
+    assert len(lines_of(env, "review")) == 1
 
 
 def test_a_fact_a_word_or_a_parcel_a_message_could_not_give_asks_nothing_but_a_to_do_or_an_appointment_does(env):

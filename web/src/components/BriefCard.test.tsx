@@ -327,7 +327,7 @@ test("the evening wrap-up credits the work to whoever did it, and its quiet day 
   expect(sentenceOf()).toHaveTextContent("2 things got done today, and 1 is still open.");
   expect(headings()).toEqual(["Still open", "Done today", "Still waiting on others", "Moved"]);
   expect(screen.getByText("the proposal")).toBeInTheDocument();
-  expect(screen.getByText("Dev Example finished two illustrations")).toBeInTheDocument();
+  expect(screen.getByText("Dev Example: two illustrations")).toBeInTheDocument();
   expect(beside("Edit the website")).toBe("Now due Wed, Oct 21");
   expect(beside("Print the estimate")).toBe("Was due today");
   expect(beside("Dev Example: the measurements")).toBe("Due Thu, Oct 22");

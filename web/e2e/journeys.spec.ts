@@ -174,7 +174,7 @@ test.describe.serial("journeys", () => {
     // The assistant's work waits behind "N new · Show" while the cursor is in the queue, so the list doesn't move under it.
     // What was done needs no decision, so it is not a line of Today: the line under the heading leads to it, with how much is new.
     await expect(page.locator('[data-queue-line="review"]')).toHaveCount(0);
-    await expect(page.locator("[data-what-was-done]").getByRole("link", { name: /^1 taken care of$/ })).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator("[data-what-was-done]").getByRole("link", { name: /^Taken care of: 1 new$/ })).toBeVisible({ timeout: 20_000 });
     const work = await openWork(page);
     await expect(work).toHaveCount(1, { timeout: 20_000 });
     expect((await requests()).work).toBe(1);

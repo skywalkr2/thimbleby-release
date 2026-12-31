@@ -224,7 +224,7 @@ test("Back up now says what it did on the page: the places it reached, or why it
   expect(await screen.findByText("Backed up to Drive.")).toBeInTheDocument();
   expect(calls.some((c) => c.route === "POST backup")).toBe(true);
   result = view({ targets: [{ path: "/mnt/drive", label: "Drive", reachable: false, last_success: null, last_error: "/mnt/drive isn't there; connect the drive or check the folder" }] });
-  await user.click(screen.getByRole("button", { name: "Back up now" }));
+  await user.click(await screen.findByRole("button", { name: "Back up now" }));
   expect(await screen.findByText(/The backup didn't work: \/mnt\/drive isn't there/)).toBeInTheDocument();
   await waitFor(() => expect(screen.getByText(/Not there right now: Drive/)).toBeInTheDocument());
 });

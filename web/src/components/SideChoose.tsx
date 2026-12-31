@@ -4,18 +4,17 @@
 // calendar or mailbox they came from serves, when it serves one). Move says what it changes first (the items will be
 // visible with that side's work), is the person's own change and has Undo; Keep leaves them under Personal and they are not
 // asked about again. Items filed under no project at all (a workspace with no Personal) are still sorted by choosing a side,
-// one change with Undo. The person can also sort them one at a time from the list of unfiled items.
+// one change with Undo. The person can also choose for each one, from the list at the top of Projects.
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { shortTitle } from "../lib/title-dates";
-import { useSides } from "../lib/sides";
 import { viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
-import { useFile } from "./Unfiled";
+import { useFile, useSideChoices } from "./Unfiled";
 import { Actions } from "../ui/Actions";
 import { FormField } from "../ui/FormField";
 import { Select } from "../ui/Select";
@@ -120,13 +119,12 @@ export function SideChoose() {
   const { t, tn } = useWords();
   const unfiled = useQuery({ queryKey: ["unfiled"], queryFn: api.unfiled });
   const asked = useQuery({ queryKey: ["filing"], queryFn: api.filingQuestions });
-  const { personal, sides } = useSides();
+  const choices = useSideChoices();
   const file = useFile();
   if (unfiled.isPending || asked.isPending) return <Skeleton />;
   const items = unfiled.data?.items ?? [];
   const questions = asked.data?.questions ?? [];
   if (items.length === 0 && questions.length === 0) return <p className="hint">{t("queue.detail.gone")}</p>;
-  const choices = [...(personal ? [{ id: personal, name: t("nav.personal") }] : []), ...sides.map((s) => ({ id: s.project, name: s.name }))];
   return (
     <div data-side-choose="">
       {questions.map((q) => (

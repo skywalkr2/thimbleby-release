@@ -71,6 +71,12 @@ test("a reminder for a dated fact says what kind of day it is and opens the fact
 
 const NOTE = "From an email; check the address before you pay.";
 
+test("the reminder of a payment asks to check it, never to pay it: it may go out by itself (S-3222)", async () => {
+  show([line("date_reminder", { text: "The bank withdraws the payment automatically", due: "2026-12-15", state: "bill", fact: "FACT-9", at: "2026-12-01T09:00:00+00:00" })]);
+  await waitFor(() => expect(row("date_reminder")).toHaveTextContent("Check the payment: The bank withdraws the payment automatically"));
+  expect(row("date_reminder")).not.toHaveTextContent("Pay the bill");
+});
+
 test("a reminder to pay a bill that came from an email says where it came from, in its details", async () => {
   const user = userEvent.setup();
   show([line("date_reminder", { text: "The printer's invoice", due: "2026-12-15", state: "bill", fact: "FACT-5", untrusted: true, at: "2026-12-01T09:00:00+00:00" })]);

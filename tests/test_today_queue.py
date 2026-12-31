@@ -259,7 +259,13 @@ def test_work_whose_every_change_was_refused_keeps_a_line_that_counts_the_refuse
     changeset = before[0]["changeset"]
     found = store.read().get("changeset", changeset)
     refused = [{**o, "status": "refused"} for o in found.data["ops"]]
+    # What was refused was never made: a to-do that is open in the same words would need no line (S-3216).
+    added = {o["op"].get("text") for o in found.data["ops"] if o["op"]["op"] == "action.add"}
+    made = [a for a in store.read().list("action") if a.data["text"] in added]
     with store.transaction() as tx:
+        for action in made:
+            ctx = WriteContext(actor="engine", trust="trusted", op="test.queue")
+            tx.update("action", action.id, {"status": "dropped"}, ctx, read_version=action.version)
         tx.update(
             "changeset",
             changeset,

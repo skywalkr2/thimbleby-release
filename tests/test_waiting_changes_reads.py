@@ -38,7 +38,7 @@ def _wait(ws, store, count: int, offset: int = 0, ops=None, kind: str = "action"
             made = tx.create(
                 kind,
                 {
-                    "text": f"Task {offset + n}",
+                    "text": f"Waiting task {offset + n}",
                     **({"owners": [{"person": "PER-1"}], "status": "open"} if kind == "action" else {}),
                 },
                 _CTX,

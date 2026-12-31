@@ -42,6 +42,10 @@
 .tonal:disabled, .tonal:disabled:hover { background: var(--surface-sunk); border-color: var(--border); color: var(--text-subtle); }
 .quiet:disabled, .quiet:disabled:hover { background: transparent; border-color: transparent; color: var(--text-subtle); }
 .loading { cursor: progress; }
+/* Busy with what was asked, and grayed until it is done: it keeps its focus, so it is not a disabled button. */
+.loading[aria-disabled="true"], .loading[aria-disabled="true"]:hover {
+  background: var(--surface-sunk); border-color: var(--border); color: var(--text-subtle); transform: none;
+}
 .loading:active { transform: none; }
 
 .spinner {

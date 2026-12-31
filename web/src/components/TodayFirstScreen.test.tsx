@@ -83,6 +83,17 @@ test("a backup that has never worked is a gap in setup, a plain line whose one a
   expect(calls.some((c) => c.route === "POST backup")).toBe(false);
 });
 
+test("a line's Back up now is grayed and says it runs until the backup is done (S-3218)", async () => {
+  const user = userEvent.setup();
+  let finish: () => void = () => undefined;
+  show([line("backup", { key: "backup", state: "overdue", age_hours: 100 })], { "POST backup": () => new Promise((resolve) => (finish = () => resolve(statusFixture()))) });
+  const found = await screen.findByRole("group", { name: "Back up your work" });
+  await user.click(within(found).getByRole("button", { name: "Back up now" }));
+  expect(await screen.findByRole("button", { name: "Backing up…" })).toHaveAttribute("aria-disabled", "true");
+  finish();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Backing up…" })).toBeNull(), { timeout: 3000 });
+});
+
 test("a backup that ran and then stopped is an At risk line", async () => {
   show([line("backup", { key: "backup", state: "overdue", age_hours: 100 })]);
   const found = await screen.findByRole("group", { name: "Back up your work" });

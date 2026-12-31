@@ -153,12 +153,18 @@ def test_what_the_person_promised_someone_is_open_with_them_on_their_page(sided)
     assert unrelated not in listed
 
 
-def test_a_business_counts_the_people_who_are_on_its_side_as_well_as_those_who_name_it(sided):
+def test_a_business_counts_who_works_for_it_and_never_a_shop_that_is_only_on_its_side(sided):
     client, _store, _cfg, seeded = sided
     business = seeded["sides"]["business"]["id"]
+
+    def org():
+        return next(o for o in client.get("/api/organizations").json() if o["side"] == business)
+
+    before = org()["people"]
     _person(client, "Pia Vale", sides=[business])
-    org = next(o for o in client.get("/api/organizations").json() if o["side"] == business)
-    assert org["people"] == 1
+    assert org()["people"] == before
+    _person(client, "Olive Hart", sides=[business], org=org()["id"])
+    assert org()["people"] == before + 1
 
 
 def test_s0926_a_setup_email_is_how_to_reach_them_and_a_later_message_from_it_is_them(

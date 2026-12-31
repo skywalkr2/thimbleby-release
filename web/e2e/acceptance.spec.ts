@@ -757,13 +757,11 @@ test.describe.serial("acceptance scenario", () => {
     const first = projects[0];
     await expect(row.locator("li[data-item]", { hasText: `Filed a note under ${first.name}` })).toHaveCount(1);
     await go(page, "Projects");
-    // The note filed under no project is one line below the table ("1 item needs a place · Sort them"), not lost; Sort them
-    // opens its rows.
+    // The note filed under no project stands above the table, shown at once, not lost.
     const unfiled = page.locator("[data-unfiled]");
     await expect(unfiled).toBeVisible();
-    await expect(unfiled.getByText(/needs? a place/)).toBeVisible();
-    await unfiled.getByRole("button", { name: "Sort them" }).click();
-    await expect(unfiled.getByRole("button", { name: "File under…" }).first()).toBeVisible();
+    await expect(unfiled.getByRole("button", { name: /^Choose a project for/ }).first()).toBeVisible();
+    expect((await unfiled.boundingBox())!.y).toBeLessThan((await page.getByRole("table").boundingBox())!.y);
     // The one filed under its project is in that project's details.
     const project = page.getByRole("row", { name: new RegExp(first.name) });
     await project.locator("td").nth(1).click();
@@ -783,9 +781,8 @@ test.describe.serial("acceptance scenario", () => {
     await page.locator('[data-queue-line="unfiled"]').getByRole("button", { name: "File them" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Projects", exact: true })).toBeVisible();
     const group = page.locator("[data-unfiled]");
-    await group.getByRole("button", { name: "Sort them" }).click();
     const first = group.getByRole("listitem").first();
-    await first.getByRole("button", { name: "File under…" }).click();
+    await first.getByRole("button", { name: /^Choose a project for/ }).click();
     const picker = first.getByRole("combobox");
     await expect(picker).toBeFocused();
     expect((await choicesOf(picker)).at(-1)?.label).toBe("Add a project…");

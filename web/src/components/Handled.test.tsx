@@ -179,12 +179,12 @@ test("three views with their counts, each saying in one line what it holds, and 
   expect(within(screen.getByRole("group", { name: "Which list" })).getAllByRole("button")).toHaveLength(3);
   expect(screen.getByRole("button", { name: "What Helper did 0" })).toHaveAttribute("aria-pressed", "false");
   // One line under the title says what the list holds and how long it is kept, not two paragraphs.
-  expect(screen.getByText("Sorted away before Helper read it. Listed here for 30 days, then the copy of the mail kept here is deleted. Nothing is deleted from your mail.")).toBeInTheDocument();
+  expect(screen.getByText("Set aside before Helper read it. Listed here for 30 days, then the copy of the mail kept here is deleted. Nothing is deleted from your mail.")).toBeInTheDocument();
   expect(screen.getByRole("heading", { level: 1, name: "Taken care of" })).toHaveFocus();
   await user.click(screen.getByRole("button", { name: "Read 2" }));
   expect(await screen.findByText("Mail Helper read with nothing for you to do. Listed here for 30 days. Nothing is deleted from your mail.")).toBeInTheDocument();
   expect(calls.some((c) => c.route === "GET handled?tab=read&q=")).toBe(true);
-  expect(screen.queryByText(/Sorted away before/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Set aside before/)).not.toBeInTheDocument();
 });
 
 test("rows are grouped by kind with a count, collapsed, and a group opens to its mails with a chip for the kind, sender, date and why", async () => {
@@ -627,7 +627,7 @@ test("a list that can't be loaded says so and tries again", async () => {
 test("an assistant with no name of its own is called your assistant", async () => {
   fakeApi({ "GET handled?tab=set_aside&q=": () => ASIDE, "GET handled?tab=read&q=": () => READ });
   renderApp(<Handled start="set_aside" />, {}, { unnamed: true });
-  expect(await screen.findByText("Sorted away before your assistant read it. Listed here for 30 days, then the copy of the mail kept here is deleted. Nothing is deleted from your mail.")).toBeInTheDocument();
+  expect(await screen.findByText("Set aside before your assistant read it. Listed here for 30 days, then the copy of the mail kept here is deleted. Nothing is deleted from your mail.")).toBeInTheDocument();
 });
 
 test("a change a rule closed is a row of the set-aside tab: a chip for its kind of item, the rule and the reason, and Take a closer look in one click", async () => {
@@ -794,7 +794,7 @@ test("S-1446: a search opens at most 20 groups, and the groups past the page com
 
 test("the screen says how long items are kept, in the singular for one day", async () => {
   open({ "GET handled?tab=set_aside&q=": () => ({ ...ASIDE, kept_days: 1 }) });
-  expect(await screen.findByText("Sorted away before Helper read it. Listed here for 1 days, then the copy of the mail kept here is deleted. Nothing is deleted from your mail.")).toBeInTheDocument();
+  expect(await screen.findByText("Set aside before Helper read it. Listed here for 1 days, then the copy of the mail kept here is deleted. Nothing is deleted from your mail.")).toBeInTheDocument();
 });
 
 // ---- Just me has no work words; with sides the button names the side (design 6.32, 7.20) ------------------------------

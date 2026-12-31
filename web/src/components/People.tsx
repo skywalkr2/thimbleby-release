@@ -89,6 +89,7 @@ export function People() {
   // A column no one has anything in is not drawn.
   const columns: TableColumn<S["PersonView"]>[] = [
     { id: "role", header: justMe ? t("people.col.who") : t("people.col.role"), rank: 1, core: true, weight: 3, cell: (p) => who(p) },
+    { id: "side", header: t("field.side"), rank: 1, cell: (p) => (justMe || p.is_pm ? "" : sides.filter((s) => p.sides?.includes(s.project)).map((s) => s.name).join(", ")) },
     { id: "open", header: t("people.col.open"), rank: 1, core: true, numeric: true, cell: (p) => p.open_items },
     {
       id: "waiting",

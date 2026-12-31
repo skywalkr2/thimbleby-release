@@ -5,6 +5,7 @@
 // people (S-2055), and the cursor of a person who goes on while a detail is still closing (S-2058). The lines and the account are served to the page, so nothing
 // here depends on what the shared server holds or changes it. What was measured is printed.
 import { expect, type Locator, type Page } from "@playwright/test";
+import { momentAt } from "./clock";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
 import type { S } from "../src/lib/api";
@@ -214,7 +215,7 @@ test("after Not now the last week of mail stands in Connections with its count a
 test("the status panel's way to older sent mail that waits opens that account's details on the choice, with the cursor on the list (S-3200)", async ({ page }) => {
   const mail = (id: string, label: string, account: string, over: object = {}) => ({
     id, label, connector: "kind-a", connector_label: "Mail", enabled: true, every_minutes: 10, items: 9, failures: 0, problem: null, account, account_state: "signed_in", reads: ["mail"],
-    last: { outcome: "ok", started_at: new Date().toISOString(), new: 0, changed: 0, removed: 0 }, read_at: new Date().toISOString(), ...over,
+    last: { outcome: "ok", started_at: momentAt, new: 0, changed: 0, removed: 0 }, read_at: momentAt, ...over,
   });
   const sources = [
     mail("e2e-a", "Inbox", "ana@example.com"),

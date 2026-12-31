@@ -1,8 +1,7 @@
-// Unfiled work (design 7.14, open promise P14): what the assistant filed under no project, gathered in one place. It is one
-// line ("3 items need a place · Sort them"), below the projects, never a block above them; Sort them opens the rows. Each row
-// says what it is and has "File under…", a project picker that ends with "Add a project…"; choosing a project files it at
-// once with Undo, and so does choosing one for several rows at a time. Every filing is a correction the assistant learns
-// from (the server records it). With nothing unfiled the line isn't there, so it never shows a zero.
+// What the assistant couldn't place (design 7.14, open promise P14): the to-dos, questions, notes and facts it filed under no
+// project. They stand at the top of Projects, above the table, shown at once: each says what it is, with the person's sides as
+// buttons (one press files it, with Undo) and a list of every project beside them. Several can be ticked and filed together.
+// Every filing is a correction the assistant learns from (the server records it). With nothing to place there is no group and no zero.
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, type S } from "../lib/api";
@@ -12,9 +11,10 @@ import { useSides } from "../lib/sides";
 import { shortTitle } from "../lib/title-dates";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
-import { Pill } from "../ui/Pill";
+import { Panel } from "../ui/Panel";
 import { Row } from "../ui/Row";
 import { ProjectPicker } from "./ProjectPicker";
+import { MoreButton } from "./RailPanel";
 import { SafeText } from "./SafeText";
 import { RowList } from "../ui/RowList";
 
@@ -42,15 +42,29 @@ export function useFile() {
   };
 }
 
+/** Where something can go at one press: Personal and each side of the person's work. */
+export function useSideChoices(): { id: string; name: string }[] {
+  const { t } = useWords();
+  const { personal, sides } = useSides();
+  return [...(personal ? [{ id: personal, name: t("nav.personal") }] : []), ...sides.map((s) => ({ id: s.project, name: s.name }))];
+}
+
+/** How many are shown before the rest are asked for, so the projects are never far below. */
+const SHOWN = 5;
+/** With more sides than this a row has the list of places alone, so its buttons never fill it. */
+const MOST_BUTTONS = 4;
+
 export function Unfiled() {
   const { t, tn } = useWords();
   const unfiled = useQuery({ queryKey: ["unfiled"], queryFn: api.unfiled });
   const file = useFile();
+  const places = useSideChoices();
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [filing, setFiling] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
   const items = unfiled.data?.items ?? [];
   if (items.length === 0) return null;
+  const buttons = places.length <= MOST_BUTTONS ? places : [];
   const chosen = items.filter((i) => picked.has(key(i)));
   const toggle = (item: Item) =>
     setPicked((now) => {
@@ -59,57 +73,60 @@ export function Unfiled() {
       return next;
     });
   return (
-    <section className="unfiled" aria-label={t("unfiled.title")} data-unfiled="">
-      <p className="unfiled-line">
-        <span id="unfiled-title">{tn("unfiled.line", items.length)}</span> ·{" "}
-        <button type="button" className="link-button" aria-expanded={open} aria-controls="unfiled-list" onClick={() => setOpen(!open)}>
-          {t(open ? "unfiled.hide" : "unfiled.sort_them")}
-        </button>
-      </p>
-      {open && <p className="hint">{t("unfiled.why")}</p>}
-      {open && chosen.length > 0 && (
-        <div className="bar" role="group" aria-label={t("unfiled.selected_label")}>
-          <ProjectPicker
-            id="unfiled-selected"
-            label={tn("unfiled.file_selected", chosen.length)}
-            value=""
-            onChange={(project) => {
-              void file(chosen, project).then(() => setPicked(new Set()));
-            }}
-          />
-        </div>
-      )}
-      <RowList id="unfiled-list" hidden={!open}>
-        {open && items.map((item) => (
-          <Row
-            key={key(item)}
-            pill={<Pill tone="neutral">{t(`unfiled.kind.${item.kind}`)}</Pill>}
-            title={
-              <label className="check-line">
-                <input type="checkbox" checked={picked.has(key(item))} onChange={() => toggle(item)} aria-label={t("unfiled.select", { text: item.text })} />
-                <SafeText text={shortTitle(item.text)} />
-              </label>
-            }
-            meta={item.created_at ? t("unfiled.filed_on", { when: whenText(item.created_at) }) : ""}
-            primary={
-              <Button size="sm" variant="primary" aria-expanded={filing === key(item)} onClick={() => setFiling(filing === key(item) ? null : key(item))}>
-                {t("unfiled.file_under")}
-              </Button>
-            }
-          >
-            {filing === key(item) && (
-              <ProjectPicker
-                label={t("unfiled.project_for", { text: item.text })}
-                value=""
-                autoFocus
-                onChange={(project) => {
-                  void file([item], project).then(() => setFiling(null));
-                }}
-              />
-            )}
-          </Row>
-        ))}
-      </RowList>
-    </section>
+    <Panel title={t(places.length > 1 ? "unfiled.title.side" : "unfiled.title")} count={items.length} className="unfiled" flush>
+      <div data-unfiled="">
+        <p className="hint unfiled-why">{t("unfiled.why")}</p>
+        {chosen.length > 1 && (
+          <div className="bar" role="group" aria-label={t("unfiled.selected_label")}>
+            <ProjectPicker
+              id="unfiled-selected"
+              label={tn("unfiled.file_selected", chosen.length)}
+              value=""
+              onChange={(project) => {
+                void file(chosen, project).then(() => setPicked(new Set()));
+              }}
+            />
+          </div>
+        )}
+        <RowList detail aria-label={t("unfiled.title")}>
+          {(all ? items : items.slice(0, SHOWN)).map((item) => (
+            <Row
+              key={key(item)}
+              lead={items.length > 1 ? <input type="checkbox" checked={picked.has(key(item))} onChange={() => toggle(item)} aria-label={t("unfiled.select", { text: item.text })} /> : undefined}
+              title={<SafeText text={shortTitle(item.text)} />}
+              meta={[t(`unfiled.kind.${item.kind}`), item.created_at ? t("unfiled.added_on", { when: whenText(item.created_at) }) : ""].filter(Boolean).join(" · ")}
+              actions={
+                <>
+                  {buttons.map((place) => (
+                    <Button key={place.id} size="sm" aria-label={t("unfiled.put_in", { place: place.name, text: item.text })} onClick={() => void file([item], place.id)}>
+                      {place.name}
+                    </Button>
+                  ))}
+                  <Button size="sm" variant="quiet" aria-expanded={filing === key(item)} aria-label={t("unfiled.project_for", { text: item.text })} onClick={() => setFiling(filing === key(item) ? null : key(item))}>
+                    {t("unfiled.file_under")}
+                  </Button>
+                </>
+              }
+            >
+              {filing === key(item) && (
+                <ProjectPicker
+                  label={t("unfiled.project_for", { text: item.text })}
+                  value=""
+                  autoFocus
+                  onChange={(project) => {
+                    void file([item], project).then(() => setFiling(null));
+                  }}
+                />
+              )}
+            </Row>
+          ))}
+        </RowList>
+        {items.length > SHOWN && (
+          <div className="unfiled-more"><MoreButton open={all} onPress={() => setAll(!all)}>
+            {all ? t("unfiled.fewer") : t("unfiled.see_all", { n: items.length })}
+          </MoreButton></div>
+        )}
+      </div>
+    </Panel>
   );
 }

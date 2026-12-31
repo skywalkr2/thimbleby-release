@@ -235,7 +235,6 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .hint.summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-4); }
 .hint.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
 .hint-more { font-size: var(--text-meta); line-height: var(--lh-meta); }
-.unfiled-line { margin: var(--space-3) 0 0; }
 .guide-test { display: grid; gap: var(--space-2); justify-items: start; }
 .test-results { list-style: none; padding-left: 0; }
 .result-ok { color: var(--ok); font-weight: var(--weight-semibold); }
@@ -640,8 +639,10 @@ textarea.grows { min-height: var(--input-h); height: var(--input-h); resize: non
 .muted { color: var(--text-muted); }
 @media (min-width: 1100px) { .record-sticky { position: sticky; top: var(--space-4); } }
 /* A side panel is narrow: each label sits above its value, so no pair wraps beside the other. */
-.unfiled { display: grid; gap: var(--space-3); min-width: 0; }
-.unfiled .bar { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); }
+.unfiled { margin-bottom: var(--space-4); }
+.unfiled-why { margin: 0; max-width: none; padding: var(--space-3) var(--space-4) var(--space-1); }
+.unfiled-more { padding: var(--space-3) var(--space-4); border-top: 1px solid var(--border); }
+.unfiled .bar { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); padding: var(--space-3) var(--space-4) 0; }
 
 /* The offer of a mailbox's sent folder under its row: the words, the list and the button wrap, never scroll sideways. */
 .sent-offer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-top: var(--space-2); min-width: 0; }

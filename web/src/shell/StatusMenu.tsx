@@ -8,7 +8,8 @@ import { RestartNotice, useRestart } from "../lib/restart";
 import { useRestartWhat } from "../lib/restart-for";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
-import { backupState, backupText, backupWord } from "../lib/backup";
+import { runBackup, useBackingUp } from "../lib/backup-now";
+import { backupState, backupText, backupWord, backupSaid } from "../lib/backup";
 import { time, whenText } from "../lib/dates";
 import type { LiveState } from "../lib/live";
 import type { PageStatus } from "../lib/page-status";
@@ -53,9 +54,10 @@ function spendText(sp: S["SpendStatus"], t: T, total: (usd: number) => string): 
     ? t("spend.equivalent_with_line", { line: t("spend.line", { today: total(sp.today_usd), month: total(sp.month_usd) }), ...estimate })
     : t("spend.line", { today: total(sp.today_usd), month: total(sp.month_usd) });
   // A call that got no answer counts its estimate: the line says how much of the totals that is.
-  const today = (sp.maybe_today_usd ?? 0) > 0;
+  const today = (sp.maybe_today_usd ?? 0) >= 0.005;
   const maybe = (today ? sp.maybe_today_usd : sp.maybe_month_usd) ?? 0;
-  const line = maybe > 0 ? t(today ? "spend.with_maybe_today" : "spend.with_maybe_month", { line: counted, maybe: total(maybe) }) : counted;
+  // Under half a cent would read "$0.00 may have been charged", which says nothing.
+  const line = maybe >= 0.005 ? t(today ? "spend.with_maybe_today" : "spend.with_maybe_month", { line: counted, maybe: total(maybe) }) : counted;
   if (!sp.warn) return { text: line, near: false };
   const hit = (state?: string) => state === "reached" || state === "exceeded";
   if (hit(sp.day_state) || hit(sp.month_state)) {
@@ -173,7 +175,8 @@ export function StatusMenu(props: {
     props.live.refresh();
     if (reads) void check.run();
   };
-  const backupNow = () => void act(() => api.backup(), () => ({ message: t("toast.backup_ran") }));
+  const backupNow = () => void act(runBackup, (made) => backupSaid(made, t));
+  const backingUp = useBackingUp();
   // One answer for the dot and the words beside it, so they never disagree.
   const updatesWarn = props.live.state === "offline" || !!props.live.failed;
   const refreshedAt = props.live.lastUpdate ? time(props.live.lastUpdate) : null;
@@ -314,8 +317,8 @@ export function StatusMenu(props: {
                 <StateName name={b.needs_attention ? backupWord(backupState(b), t) : t("status.backup")} warn={b.needs_attention} said />
                 <p className={styles.text}>{backupText(b, t)}</p>
                 {b.configured ? (
-                  <Button size="sm" onClick={backupNow}>
-                    {t("backup.now")}
+                  <Button size="sm" loading={backingUp} aria-disabled={backingUp || undefined} onClick={backupNow}>
+                    {t(backingUp ? "backup.running" : "backup.now")}
                   </Button>
                 ) : (
                   <Button size="sm" onClick={() => leave(close, () => props.onOpenGuide("backup"))}>

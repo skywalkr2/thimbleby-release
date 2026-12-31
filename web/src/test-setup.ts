@@ -8,6 +8,7 @@ import { setFilterBarMin } from "./lib/filterbar";
 import { allDrafts, clearDraft } from "./lib/correction-draft";
 import { forgetEditedMessages } from "./lib/edited-message";
 import { forgetPlaces } from "./lib/review-place";
+import { forgetBackup } from "./lib/backup-now";
 import { forgetView } from "./lib/changes-place";
 import { listClosed, openList } from "./test-lists";
 
@@ -45,6 +46,7 @@ beforeEach(() => {
   for (const [key] of allDrafts()) clearDraft(key);
   forgetEditedMessages();
   forgetPlaces();
+  forgetBackup();
   forgetView();
 });
 

@@ -343,25 +343,17 @@ test("an empty workspace says so and offers to add a project", async () => {
   expect(screen.getAllByRole("button", { name: "Add a project" })).toHaveLength(2);
 });
 
-test("unfiled work is one line below the projects, never a block above them, and the line isn't there when nothing is unfiled", async () => {
+test("what the assistant couldn't place stands above the projects, shown at once, and isn't there when there is none (S-3131)", async () => {
   api([first]);
-  renderApp(<Projects />);
+  const none = renderApp(<Projects />);
   await row("First project");
-  expect(screen.queryByText(/need a place|needs a place/)).toBeNull();
-  expect(screen.queryByText("0 items")).toBeNull();
-});
-
-test("with items that need a place the line sits after the project list and shows no row until Sort them is pressed", async () => {
-  const user = userEvent.setup();
-  api([first], { "GET unfiled": () => unfiledView(unfiledItem("note", "N-1", "A loose note"), unfiledItem("action", "A-1", "Send the proof"), unfiledItem("action", "A-2", "Book the room")) });
+  expect(screen.queryByText(/Needs a place|Not on a side yet/)).toBeNull();
+  none.unmount();
+  api([first], { "GET unfiled": () => unfiledView(unfiledItem("note", "N-1", "A loose note"), unfiledItem("action", "A-1", "Send the proof")) });
   renderApp(<Projects />);
   const table = await screen.findByRole("table");
-  const line = await screen.findByText("3 items need a place");
-  // After the table in the page, so no Unfiled row is ever above the project list.
-  expect(table.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(screen.queryByText("A loose note")).toBeNull();
-  await user.click(screen.getByRole("button", { name: "Sort them" }));
-  expect(await screen.findByText("A loose note")).toBeInTheDocument();
+  const loose = await screen.findByText("A loose note");
+  expect(table.compareDocumentPosition(loose) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
 });
 
 test("the owner list in the project form has Add a person…: a second drawer opens over the first and the new person is the owner picked", async () => {

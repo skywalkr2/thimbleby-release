@@ -18,7 +18,8 @@ export function whoTheyAre(p: S["PersonView"], personal: string | null, sides: S
   const parts: string[] = [];
   // How they relate to the person comes first; with no side known it is shown whenever it is set.
   if (p.relation && (onPersonal || held.length === 0 || named.length === 0)) parts.push(relationToYou(p.relation, t));
-  for (const side of named) parts.push(p.role ? t("people.who.role_at", { role: p.role, side: side.name }) : side.name);
+  // A side alone says where somebody belongs, not who they are: a shop on a business's side would read as working there.
+  if (p.role) for (const side of named) parts.push(t("people.who.role_at", { role: p.role, side: side.name }));
   // Nothing says which side: their part, when there is one, is all there is to say.
   if (parts.length === 0 && p.role) parts.push(p.role);
   return parts.join(", ");

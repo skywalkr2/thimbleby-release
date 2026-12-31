@@ -72,7 +72,13 @@ test("a side's facts card comes before its other blocks at 1024px", async ({ pag
     const card = page.locator(".record-grid > .record-side:not([data-bare])").first();
     if (!(await card.isVisible())) continue;
     const main = page.locator(".record-grid > .record-main").first();
-    expect((await card.boundingBox())!.y, href).toBeLessThanOrEqual((await main.boundingBox())!.y + 1);
+    // Both are measured in one look, and again while the page is still drawing one of them.
+    await expect
+      .poll(async () => {
+        const [side, body] = [await card.boundingBox(), await main.boundingBox()];
+        return side && body ? side.y - body.y : null;
+      }, { message: href, timeout: 20_000 })
+      .toBeLessThanOrEqual(1);
     checked += 1;
   }
   expect(checked, "no project page had a facts card to measure").toBeGreaterThan(0);

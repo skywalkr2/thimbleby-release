@@ -150,11 +150,7 @@ test("the people, projects, open to-dos and unfiled lists say names, dates and w
     [
       "unfiled",
       <Unfiled key="u" />,
-      async () => {
-        // The one line is opened, so its rows are what is swept.
-        const line = await screen.findByText("2 items need a place");
-        await userEvent.click(within(line.closest("section")!).getByRole("button", { name: "Sort them" }));
-      },
+      () => screen.findByRole("region", { name: /Needs a place|Not on a side yet/ }),
     ],
   ] as const) {
     fakeApi(routes);

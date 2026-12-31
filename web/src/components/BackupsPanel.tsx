@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useRestart } from "../lib/restart";
 import { api, type S } from "../lib/api";
+import { runBackup, useBackingUp } from "../lib/backup-now";
 import { backupText, backupTone, folderName } from "../lib/backup";
 import { dayAndTime } from "../lib/dates";
 import { problemText } from "../lib/problem";
@@ -32,6 +33,7 @@ export function BackupsPanel(props: { local: boolean }) {
   const found = useQuery({ queryKey: ["backups"], queryFn: api.backups });
   const failure = useLoadFailure(found);
   const [busy, setBusy] = useState(false);
+  const backingUp = useBackingUp();
   // What Back up now did, said on the page: the places it reached, or why it didn't.
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const restart = useRestart();
@@ -52,7 +54,7 @@ export function BackupsPanel(props: { local: boolean }) {
     setBusy(true);
     setResult(null);
     try {
-      await api.backup();
+      await runBackup();
       const fresh = await client.fetchQuery({ queryKey: ["backups"], queryFn: api.backups, staleTime: 0 });
       void client.invalidateQueries({ queryKey: ["status"] });
       const bad = fresh.targets.filter((x) => x.last_error);
@@ -124,8 +126,8 @@ export function BackupsPanel(props: { local: boolean }) {
       )}
       <WelcomeBackup local={props.local} saveLabel={t("welcome.backup.save")} settings />
       <Actions align="start">
-        <Button loading={busy} onClick={() => void backUp()}>
-          {t("backups.now")}
+        <Button loading={busy || backingUp} aria-disabled={busy || backingUp || undefined} onClick={() => void backUp()}>
+          {t(busy || backingUp ? "backup.running" : "backups.now")}
         </Button>
       </Actions>
       <div role="status">

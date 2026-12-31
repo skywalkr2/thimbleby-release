@@ -34,7 +34,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from engine import act_codes, act_sides, acts, channels_mailbox, outward
+from engine import act_codes, act_sides, acts, channels_mailbox, outward, reply_sent
 from engine.applier import apply_for_publisher
 from engine.channels import ChannelFailed, ChannelNotSent, ChannelSent, ChannelUndone, ChannelUnknown, call_channel
 from engine.config import Config
@@ -256,6 +256,7 @@ class Publisher:
                 {"op": "act.sent", **_sent(act_id, key, answer, at)},
                 "An act went out",
             )
+            reply_sent.went_out(self.store, self.cfg, act_id)
             return SendResult(act_id, "sent")
         if isinstance(answer, ChannelUnknown) and (answer.reason or answer.did):
             # Begun and not finished: said at once, with how far it got, rather than asked about as a lost answer.
@@ -428,6 +429,7 @@ class Publisher:
         if isinstance(answer, ChannelSent):
             try:
                 self._op({"op": "act.sent", **_sent(act_id, key, answer, at)}, "An act went out")
+                reply_sent.went_out(self.store, self.cfg, act_id)
                 return SendResult(act_id, "sent")
             except ValidationError as err:  # an answer that can't be read is no answer, and holds up no other act
                 log_place(log, f"the channel {channel.name} answered act {act_id} with what can't be read", err)

@@ -65,6 +65,7 @@ from engine import (
     propose_times,
     reminder_acts,
     reply_recipients,
+    reply_sent,
     secrets_kept,
     sides,
     source_trial,
@@ -929,7 +930,9 @@ def build_act_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         stale and needs a new yes. Undo takes `sent` back."""
         need(act_id)
         name = "act.confirm_sent" if body.answer == "sent" else "act.resend"
-        cs = guard(lambda: apply_as_person(store, cfg, [{"op": name, "id": act_id}], "Answered about an act"))
+        # A reply that did go out ends the to-do that asked for it, in the same change, so Undo takes both back.
+        ends = reply_sent.endings(store.read(), act_id) if body.answer == "sent" else []
+        cs = guard(lambda: apply_as_person(store, cfg, [{"op": name, "id": act_id}, *ends], "Answered about an act"))
         events.wrote()
         if body.answer == "again" and status_of(act_id) == "approved":
             sent = guard(lambda: Publisher(store, cfg, now=worker.now).send(act_id))
