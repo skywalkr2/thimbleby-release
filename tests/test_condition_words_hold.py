@@ -104,7 +104,7 @@ def test_words_that_only_leave_the_date_open_are_dateless_and_not_on_hold(env, w
     assert sent_back == [] and (made["due"], made["due_words"], made["on_hold"]) == (None, words, None)
     made, sent_back = made_from(env, words, due="2026-10-20")
     assert len(sent_back) == 1 and "a condition with no date" in sent_back[0]
-    assert (made["due"], made["on_hold"], made["due_check"]) == ("2026-10-20", None, True)
+    assert (made["due"], made["on_hold"], made["due_check"]) == (None, None, False)
 
 
 def test_before_words_that_name_nothing_known_are_dateless_with_the_words_kept(env):

@@ -197,6 +197,16 @@ def _asks_of(view: Any, request_id: str) -> str:
     return str(answers[-1].data.get("asks") or "") if answers else ""
 
 
+def typed_before(view: Any, request: Any) -> tuple[list[str], list[str]]:
+    """What the person typed earlier in this conversation: the messages this one completes, as their reply to what the
+    assistant asked back about them, and the others. Each newest first."""
+    before = [r for r in _before(view, request) if r.data.get("origin") == "pm"]
+    completed: list[str] = []
+    while before and _asks_of(view, before[-1].id):
+        completed.append(str(before.pop().data.get("note") or ""))
+    return completed, [str(r.data.get("note") or "") for r in reversed(before)]
+
+
 def carried_ids(view: Any, request: Any) -> list[str]:
     """The saved inputs the conversation's first ask read or cited, which the person chose to carry on, in order.
     Whether the request may read each is decided again when the packet is built."""
@@ -375,7 +385,7 @@ def history(ws: Any, store: Any, cfg: Any, request: Any, kind: str, record_id: s
         lines.append("(Nothing older was looked for: the message has only everyday words.)")
     elif found_all.unsearched:
         # A question the older inputs might answer is never told that there is nothing.
-        lines += [f"({said})" for said in found_all.caveats()]
+        lines += [f"({said})" for said in found_all.caveats(bool(hits))]
     return History("\n".join(lines), any(h.untrusted for h in hits), entry, workspace_search.shown_words(hits))
 
 
@@ -522,8 +532,8 @@ def earlier(store: Any, cfg: Any, request: Any) -> str:
 
 def unanswered(view: Any, request: Any) -> str | None:
     """Why a question that has ended has no answer to read, or None when it has one or is still under way: the answer's
-    quotes stood nowhere in the material (`not_backed`), something was changed without a word of answer (`changed`), or
-    nothing came of it (`nothing`)."""
+    quotes stood nowhere in the material (`not_backed`), the person took the answer back with the rest (`taken_back`),
+    something was changed without a word of answer (`changed`), or nothing came of it (`nothing`)."""
     data = request.data
     if data.get("task") != "ask" or data.get("state") not in ("review", "done"):
         return None
@@ -531,6 +541,8 @@ def unanswered(view: Any, request: Any) -> str | None:
         return None
     changeset = view.get("changeset", data["changeset"]) if data.get("changeset") else None
     ops = changeset.data["ops"] if changeset is not None else []
-    if any((o.get("op") or {}).get("op") == "answer" for o in ops):
-        return "not_backed"
+    if answers := [o for o in ops if (o.get("op") or {}).get("op") == "answer"]:
+        return (
+            "taken_back" if any(o.get("status") == "undone" and not o.get("lapsed") for o in answers) else "not_backed"
+        )
     return "changed" if any(o.get("status") in ("applied", "held", "undone") for o in ops) else "nothing"

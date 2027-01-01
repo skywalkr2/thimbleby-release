@@ -36,6 +36,7 @@ from tests.test_trust_boundaries import (
     prep,
     reading_arrival,
     text_of,
+    tidying,
     work_on_action,
 )
 from tests.trust_fixture import JOB_TOKEN, TOKENS, make, other_tokens
@@ -251,6 +252,7 @@ BUILDS = {
     "follow-on": {"a move": built(after_a_move)},
     "read-arrival": {"a parcel": built(reading_arrival)},
     "guess-fit": {"a to-do that may fit": built(guessing_fit)},
+    "tidy-facts": {"facts on file twice": built(tidying)},
     "monday-message": {"the Monday message": monday_message},
     "side-draft": {"a draft for the side picked": side_draft},
     "offer-draft": {"a draft that was offered": offer_draft},

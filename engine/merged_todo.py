@@ -31,7 +31,18 @@ ONE = {
     "said_by": ("merged_said_by", "name"),
 }
 #: What both can hold.
-JOINED = ("promised_to", "basis", "told", "followed_up", "news", "source", "asked_by_mail", "evidence", "also_said")
+JOINED = (
+    "promised_to",
+    "basis",
+    "told",
+    "followed_up",
+    "news",
+    "source",
+    "asked_by_mail",
+    "evidence",
+    "also_said",
+    "cant_wait",
+)
 #: Handled on their own: the repeat with its chain, the entry or series, the project with why, the offered draft, the
 #: hold, and the work written for it, which goes along with its versions and requests (`action_work.carry_over`).
 OWN_RULE = (
@@ -65,7 +76,7 @@ STAYS = (
 
 
 #: The fields that hold somebody's words, taken over as they are.
-WORDED = ("due_words", "reply", "repeat", "draft_offer", "evidence", "also_said", "news")
+WORDED = ("due_words", "reply", "repeat", "draft_offer", "evidence", "also_said", "news", "cant_wait")
 
 
 def _draft_of(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -230,4 +241,6 @@ def _joined(mine: Mapping[str, Any], theirs: Mapping[str, Any]) -> dict[str, Any
     more = [e for e in quotes if e not in held]
     if more:
         out["also_said"] = [*(mine.get("also_said") or []), *more]
+    if theirs.get("cant_wait") and not mine.get("cant_wait"):
+        out["cant_wait"] = theirs["cant_wait"]
     return out

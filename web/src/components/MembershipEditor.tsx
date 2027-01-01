@@ -10,7 +10,10 @@ import { day as dayText } from "../lib/dates";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { FieldGroup, FormField } from "../ui/FormField";
+import { PickOrType } from "../ui/PickOrType";
 import { Select } from "../ui/Select";
+import { OrgSelect } from "./OrgSelect";
+import { rolesUsed } from "./PersonPickers";
 import { DatesEditor, blankDate, dateLines, heldDates, readDates, type DateLine, type HeldDate } from "./DatesEditor";
 import { RelationPicker } from "./RelationPicker";
 import { STANCES } from "./StancePicker";
@@ -25,7 +28,9 @@ export function MembershipEditor(props: { side: string; person: S["SidePerson"];
   const ids = useId();
   const first = useFirstField<HTMLFormElement>();
   const p = props.person;
-  const orgs = useQuery({ queryKey: ["organizations"], queryFn: api.organizations });
+  const people = useQuery({ queryKey: ["people"], queryFn: api.people });
+  // The roles people already have on this side; a new one is typed in.
+  const used = rolesUsed((people.data ?? []).filter((x) => x.id !== p.id), [props.side]);
   const teams = useQuery({ queryKey: ["teams"], queryFn: api.teams });
   const [roles, setRoles] = useState<Role[]>(p.roles.length ? p.roles.map((r) => ({ ...r })) : [{ name: "" }]);
   const [stance, setStance] = useState<string>(p.stance ?? "");
@@ -113,14 +118,7 @@ export function MembershipEditor(props: { side: string; person: S["SidePerson"];
       <FieldGroup label={t("side.people.roles")}>
         {roles.map((r, i) => (
           <div key={i} className={styles.roleLine}>
-            <input
-              id={`${ids}-role-${i}`}
-              type="text"
-              value={r.name}
-              aria-label={t("side.people.role", { number: i + 1 })}
-              autoComplete="off"
-              onChange={(e) => setRole(i, e.target.value)}
-            />
+            <PickOrType id={`${ids}-role-${i}`} value={r.name} aria-label={t("side.people.role", { number: i + 1 })} choices={used} onChange={(name) => setRole(i, name)} />
             <Button size="sm" aria-label={t("side.people.role_remove")} onClick={() => setRoles((now) => (now.length > 1 ? now.filter((_, at) => at !== i) : [{ name: "" }]))}>
               {t("side.people.remove_short")}
             </Button>
@@ -143,16 +141,7 @@ export function MembershipEditor(props: { side: string; person: S["SidePerson"];
             ))}
           </Select>
         </FormField>
-        <FormField id={`${ids}-org`} label={t("side.people.org")}>
-          <Select id={`${ids}-org`} value={org} onChange={(e) => setOrg(e.target.value)}>
-            <option value="">{t("side.people.none")}</option>
-            {(orgs.data ?? []).map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name}
-              </option>
-            ))}
-          </Select>
-        </FormField>
+        <OrgSelect id={`${ids}-org`} label={t("side.people.org")} value={org} onChange={setOrg} />
         <FormField id={`${ids}-team`} label={t("side.people.team")}>
           <Select id={`${ids}-team`} value={team} onChange={(e) => setTeam(e.target.value)}>
             <option value="">{t("side.people.none")}</option>

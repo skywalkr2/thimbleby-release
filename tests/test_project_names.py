@@ -11,7 +11,7 @@ from engine.applier import Context, Inputs, apply_as_person, apply_changeset, ch
 from engine.names import People
 from engine.ops import CHANGESET
 from engine.set_aside import shipped_public_domains
-from engine.storage import WriteContext
+from engine.storage import Store, WriteContext
 from tests import trust_fixture as shared
 from tests.test_context_integrity_5a import ORG_NAME, an_org, reached_at, request_of
 from tests.test_walkthrough import FIRST_BUSINESS, JOB_NAME, _add_side, _fresh
@@ -530,3 +530,38 @@ def test_the_persons_own_note_that_does_not_name_the_organization_does_not_confi
     who = reached_at(four, "job", "Pat Lee", f"pat@{sorted(shipped_public_domains())[0]}")
     changeset = _set_org(four, who, own_words=True, note="Pat works with us on the launch now")
     _held_as_candidate(four, changeset, org, who)
+
+
+# ---- a project the assistant proposes: the side it would go on ------------------------------------------------------
+
+
+def _asked_side(f, **more):
+    from engine import held_ask
+
+    op = {"op": "project.add", "name": "Harvest Fair", **more}
+    return held_ask.describe(f.store.read(), People(f.store, f.cfg), op, cfg=f.cfg)
+
+
+def test_a_proposed_project_is_asked_with_the_side_it_would_go_on(four):
+    """The side of the project it would be inside is the one named, however deep that is; with none it says so."""
+    names = sides.side_names(four.store.read(), four.cfg)
+    inside = _launch(four, "job")
+    for parent in (four.ids["job"], inside):
+        asked = _asked_side(four, parent=parent)
+        assert (asked["step"], asked["item"], asked["side_name"]) == (
+            "project_add",
+            "Harvest Fair",
+            names[four.ids["job"]],
+        )
+    assert _asked_side(four)["side_name"] == "", "on none of them is said, never left to be guessed"
+    assert _asked_side(four, parent="PRJ-gone")["side_name"] == ""
+
+
+def test_a_person_with_one_side_is_asked_of_no_side(tmp_path):
+    _ws, c = _fresh(tmp_path)
+    store, cfg = Store(_ws.db_path), _ws.config(env={})
+    if len(sides.side_names(store.read(), cfg)) > 1:
+        pytest.skip("a fresh workspace has one side")
+    from engine import held_ask
+
+    assert held_ask.project_side(store.read(), cfg, {"op": "project.add", "name": "Harvest Fair"}) is None

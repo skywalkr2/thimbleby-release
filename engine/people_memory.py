@@ -57,6 +57,8 @@ class Item:
     since: date | None = None
     #: For a question to them that hasn't gone out: how it stands (`question_sent.unsent`).
     unsent: str | None = None
+    #: For a to-do, whether somebody said they would do it (`promises.promised`); else it is only for them, or theirs.
+    promised: bool = False
 
 
 @dataclass(frozen=True)
@@ -138,6 +140,8 @@ class Quiet:
     due: date | None = None
     quote: str | None = None
     project: str | None = None
+    #: Whether somebody said they would do it (`promises.promised`), so the line may say so.
+    promised: bool = False
 
 
 def local_day(value: Any, here: ZoneInfo) -> date | None:
@@ -177,6 +181,7 @@ def action_item(view: Any, kind: str, record: Any, today: date, here: ZoneInfo) 
         d.get("source") or evidence.get("source"),
         max(0, (today - since).days),
         since,
+        promised=promises.promised(d),
     )
 
 
@@ -395,6 +400,40 @@ def last_in_touch(view: Any, cfg: Any, people: Any, person: str, now: datetime) 
     best = max(touches, key=lambda t: (t[0].on, -order[t[0].kind], t[0].record or ""))[0]
     latest = max((t for t in touches if t[0].kind == "from"), key=lambda t: (t[0].on, t[0].record or ""), default=None)
     return best, latest[1] if latest else None
+
+
+def last_days(view: Any, cfg: Any, people: Any, persons: set[str], now: datetime) -> dict[str, date]:
+    """The day each of these people was last in touch, as `last_in_touch` says it, found in one pass over the mail, the
+    copies and the entries however many people are asked about. Nobody without a contact is in the answer."""
+    from engine.today import zone
+
+    here, pm, matcher = zone(cfg), cfg.workspace.user.person, _Matcher(people)
+    found: dict[str, date] = {}
+
+    def saw(who: set[str], day: date | None) -> None:
+        for person in who & persons if day is not None else ():
+            if person not in found or day > found[person]:
+                found[person] = day
+
+    if not persons:
+        return found
+    for _, message, gone, deleted, seen_at in view.project("snapshot", ("message", "gone", "deleted", "seen_at")):
+        if not message or gone or deleted or not message.get("sender"):
+            continue
+        day = local_day(message.get("received") or seen_at, here)
+        wrote = matcher.of(message["sender"])
+        saw(wrote, day)
+        if pm is not None and pm in wrote:
+            for entry in message.get("participants") or []:
+                saw(matcher.of(entry), day)
+    for copy in view.list("copy"):
+        saw({copy.data.get("person")}, local_day(copy.data["at"], here))
+    mine = entry_rules.identity(view, cfg)
+    for entry in view.list("event"):
+        spans = window(entry.data, here)
+        if spans is not None and spans[1] <= now and stands(entry.data):
+            saw({g.person for g in guests(view, cfg, entry.data, mine=mine)}, spans[1].astimezone(here).date())
+    return found
 
 
 def reach_of(view: Any, person: Any, written_from: str | None, written_record: str | None) -> Reach:
@@ -624,6 +663,17 @@ def quiet_promises(
         due = date.fromisoformat(str(d["due"])) if d.get("due") else None
         evidence = d.get("evidence") or {}
         found.append(
-            Quiet(record.id, who, direction, str(d["text"]), quiet, since, due, evidence.get("quote"), d.get("project"))
+            Quiet(
+                record.id,
+                who,
+                direction,
+                str(d["text"]),
+                quiet,
+                since,
+                due,
+                evidence.get("quote"),
+                d.get("project"),
+                promises.promised(d),
+            )
         )
     return sorted(found, key=lambda q: (-q.quiet, q.action))

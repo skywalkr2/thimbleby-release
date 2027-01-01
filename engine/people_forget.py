@@ -32,6 +32,7 @@ BLANKED: dict[str, Any] = {
     # What they were on each side: the memberships, the flat values not yet on a side, and the sides themselves.
     "memberships": [],
     "org": None,
+    "stands_for": None,
     "team": None,
     "stance": None,
     "track_only": False,

@@ -130,12 +130,15 @@ const BASIC_ROWS = 21;
 // How many title words a mail-made entry shares with a calendar entry before the two are asked about (S-1112) is one more
 // under Advanced, Meetings.
 // Two settings for how many copies of a backup are kept (S-1598, S-1599) made the rows under More settings 33.
+// How many rows a page of a list holds (`ui.list_rows`, S-2993) is one more, under Appearance.
+// After how many days a learned word nobody used is taken out (`dispatch.knowledge.unused_days`, S-3124) is one more, under
+// Advanced, What the assistant learns.
 // A setting the screen has no control for (the days a to-do can be snoozed to) is no longer a row that says it can't be changed here (S-1312).
-const MORE_ROWS = 33;
+const MORE_ROWS = 35;
 const SHOWN = ".setting:not(details.more-settings .setting)";
 const FOLDED = "details.more-settings .setting";
 
-test("the settings walk counts 21 shown and 33 more rows, each labelled in plain words once, with a hint in plain words", async ({ page }) => {
+test(`the settings walk counts ${BASIC_ROWS} shown and ${MORE_ROWS} more rows, each labelled in plain words once, with a hint in plain words`, async ({ page }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1280, height: 900 });
   await openScreen(page, "settings/you");

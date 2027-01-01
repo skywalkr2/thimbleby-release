@@ -92,12 +92,32 @@ test("the people the person took from those offered are one row that says what t
   await screen.findByRole("button", { name: "You added 3 people" });
   expect(await screen.findByText(/The people you added on/)).toBeInTheDocument();
   expect(screen.queryByText(/did \d things?/)).toBeNull();
-  expect(screen.getAllByText(/Added 1 person/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/^Added person “/).length).toBeGreaterThan(0);
 });
 
 test("a change the person made with an op the list has no words for reads as theirs", async () => {
   show([edit("REQ-1", "Pay the deposit", "2026-11-02T09:00:00Z", { own: true, changeset: withOp("REQ-1", "action.retitle", "Pay the deposit") })]);
   renderApp(<WhatChanged />);
-  expect(await screen.findByText(/You changed 1 thing/)).toBeInTheDocument();
+  expect(await screen.findByText(/^You did this · /)).toBeInTheDocument();
   expect(screen.queryByText(/did 1 thing/)).toBeNull();
+});
+
+test("the person's own change of one thing is titled by what was done and to what, never by a screen's name for it (S-3156)", async () => {
+  const topic = (words: string) => ({ kind: "screen", topic: words }) as S["ItemTitle"];
+  const fields = (id: string, name: string, changed: string[]) => {
+    const cs = edit(id, name, "2026-11-02T09:00:00Z").changeset!;
+    return { ...cs, ops: [{ ...cs.ops[0], meta: { ...cs.ops[0].meta, fields: changed } }] } as S["ChangesetView"];
+  };
+  show([
+    edit("REQ-1", "", "2026-11-02T09:00:00Z", { own: true, title: topic("Added a new person"), changeset: withOp("REQ-1", "person.add", "Casey Older") }),
+    edit("REQ-2", "", "2026-11-02T09:01:00Z", { own: true, title: topic("Filed under a project"), changeset: fields("REQ-2", "Pay the deposit", ["project", "due"]) }),
+    edit("REQ-3", "", "2026-11-02T09:02:00Z", { own: true, title: topic("Dropped"), changeset: withOp("REQ-3", "record.delete", "Old note") }),
+    edit("REQ-4", "", "2026-11-02T09:03:00Z", { own: true, title: topic("Called off Hall visit"), changeset: withOp("REQ-4", "event.cancel", "Hall visit") }),
+    edit("REQ-5", "", "2026-11-02T09:04:00Z", { own: true, title: topic("Took back a guess"), changeset: withOp("REQ-5", "action.unguess", "Hang the banner") }),
+    edit("REQ-6", "", "2026-11-02T09:05:00Z", { own: true, title: topic("Took out “A note from the hall…”"), changeset: fields("REQ-6", "A note from the hall is only news", ["status"]) }),
+  ]);
+  renderApp(<WhatChanged />);
+  for (const title of ["Added person “Casey Older”", "Changed “Pay the deposit”: Side or project, Due date", "Removed “Old note”", "Called off Hall visit", "Took back a guess: “Hang the banner”", "Took out “A note from the hall…”"])
+    expect((await screen.findAllByText(title)).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/^You did this · /).length).toBeGreaterThanOrEqual(5);
 });

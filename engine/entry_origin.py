@@ -127,16 +127,17 @@ def delivery_numbers(entry: Any) -> str:
     return "\n".join(f"order {held[name]}" for name in ("order", "tracking") if held.get(name))
 
 
-def _only_delivery_from(ctx: Any, view: Any, entry: Any, day: Any) -> bool:
-    """Whether this is the one delivery still on that its sender's mail made near its day, so a cancellation from the
-    same sender that names no number can mean no other."""
+def _only_one_from(ctx: Any, view: Any, entry: Any, day: Any) -> bool:
+    """Whether this is the one entry of its kind (a delivery, or anything else) still on that its sender's mail made
+    near its day, so a cancellation from the same sender that names no number can mean no other."""
     from engine.local_day import day_of
     from engine.today import zone
 
     here = zone(ctx.cfg)
     return not any(
         other.id != entry.id
-        and other.data.get("delivery")
+        and bool(other.data.get("delivery")) == bool(entry.data.get("delivery"))
+        and other.data.get("source")
         and not other.data.get("cancelled")
         and abs((day_of(other.data["start"], here) - day).days) <= _NEAR
         and same_sender(ctx, view, entry.data.get("source"), other.data.get("source"))
@@ -144,7 +145,9 @@ def _only_delivery_from(ctx: Any, view: Any, entry: Any, day: Any) -> bool:
     )
 
 
-def cancel_match(view: Any, ctx: Any, entry: Any, quote: str, day: Any) -> tuple[str, str] | None:
+def cancel_match(
+    view: Any, ctx: Any, entry: Any, quote: str, day: Any, *, over: bool = False
+) -> tuple[str, str] | None:
     """Whether the mail that cancels an entry may call it off on its own, decided from the records and the two mails'
     own data, never from the words of the cancellation alone. None: it may. ("refuse", why): it names a different
     reference than the entry's mail, so it is not this booking. ("ask", question): the person decides, because the
@@ -153,7 +156,8 @@ def cancel_match(view: Any, ctx: Any, entry: Any, quote: str, day: Any) -> tuple
     that domain is a public mail domain anyone can sign up on) AND either the two mails share
     a reference, or the cancellation names both the entry's date and its place (an entry with no place needs the
     reference); a date alone asks. A delivery is also called off when the cancellation names no number and it is the
-    only one that sender's mail has on the schedule near that day; and a shop and a delivery service number one order
+    only one that sender's mail has on the schedule near that day, and so is any entry whose day is `over`, which
+    nobody is asked about any more; and a shop and a delivery service number one order
     each in their own way, so numbers that differ refuse only between mails of one sender."""
     from engine.intake import source_text
     from engine.related_mail import references_in
@@ -194,6 +198,6 @@ def cancel_match(view: Any, ctx: Any, entry: Any, quote: str, day: Any) -> tuple
         return "refuse", OTHER_REFERENCE
     if (wanted & shown) or (_names_day(cancel_text, day) and _names_place(cancel_text, entry.data.get("where"))):
         return None
-    if entry.data.get("delivery") and not shown and _only_delivery_from(ctx, view, entry, day):
+    if (entry.data.get("delivery") or over) and not shown and _only_one_from(ctx, view, entry, day):
         return None
     return "ask", UNCLEAR_ASKS.format(**words)

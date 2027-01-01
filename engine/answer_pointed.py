@@ -11,6 +11,8 @@ a reply leans on material the run wasn't given, is the run's judgment.
   with `question.keep_open`: each entry is words that appear in the answer, and joins the request's unread references,
   so it shows exactly like a link that wasn't read. The op records why this one question stays open and does nothing
   else (`check`, `apply`).
+- An answer that says what has to happen before the question can be answered ("The parcel hasn't come yet") is recorded
+  by the run with the same op, in `waits_for`: the question is put off (`answer_hold.waits`), and nothing is unread.
 - The unread references are shown where the person sees their answer's result (`shown`).
 """
 
@@ -19,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from engine import answer_effect, pointed_parts
+from engine import answer_effect, answer_hold, pointed_parts
 from engine.cleaning import normalize
 from engine.untrusted import outside_block
 
@@ -66,6 +68,8 @@ def unread_problem(view: Any, request_id: str, question_id: str, ops: Iterable[A
     gaps = unread_of(request.data if request is not None else None)
     for other in ops:
         if getattr(other, "op", None) == "question.keep_open" and other.id == question_id:
+            if other.waits_for and not other.unread:
+                return f"the same answer says question {question_id} waits for something: give one of the two steps"
             gaps = [*gaps, *({"words": words} for words in other.unread)]
     if not gaps:
         return None
@@ -83,18 +87,21 @@ def check(ctx: Any, view: Any, op: Any) -> list[str]:
     answer = normalize(f"{ctx.inputs.note}\n{ctx.inputs.raw_input}")
     return [
         f"the words {words!r} aren't in the answer; copy them exactly"
-        for words in op.unread
+        for words in [*op.unread, *([op.waits_for] if op.waits_for else [])]
         if not normalize(words) or normalize(words) not in answer
     ]
 
 
 def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
     """Add each entry to the unread references of the request that judged the answer, as a reference that couldn't be
-    read here. The question itself is reopened by the engine with the run's change (`answer_effect.reopen_with`),
-    never by this op."""
+    read here, and put the question off when it waits for something. The question itself is reopened by the engine with
+    the run's change (`answer_effect.reopen_with`), never by this op."""
     request = tx.get("request", ctx.inputs.request)
     if request is None:
         raise ValueError("the request this was said for is gone")
+    put_off = answer_hold.waits(tx, ctx, op.id, op.waits_for, w) if op.waits_for else []
+    if not op.unread:
+        return put_off or [{"kind": "question", "id": op.id}]
     kept = dict(request.data.get("pointed") or {})
     unread = list(kept.get("unread") or [])
     have = {" ".join(str(gap["words"]).split()).casefold() for gap in unread}
@@ -105,7 +112,7 @@ def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
             unread.append({"words": words, "reason": pointed_parts.UNREADABLE})
     kept |= {"read": kept.get("read") or [], "unread": unread}
     tx.update("request", request.id, {"pointed": kept}, w, read_version=request.version)
-    return [{"kind": "request", "id": request.id}]
+    return [{"kind": "request", "id": request.id}, *put_off]
 
 
 def shown(store: Any, cfg: Any, question_ids: Iterable[str]) -> dict[str, dict[str, Any]]:

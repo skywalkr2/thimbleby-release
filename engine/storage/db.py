@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -66,6 +67,13 @@ CREATE TABLE IF NOT EXISTS page_looks (
     looked_at TEXT NOT NULL,
     words     TEXT
 );
+
+-- Which learned words a later message said again (`engine.storage.words_met`), by the word's entry: no record and no
+-- ledger entry.
+CREATE TABLE IF NOT EXISTS words_met (
+    entry  TEXT PRIMARY KEY,
+    met_at TEXT NOT NULL
+);
 """
 
 
@@ -85,6 +93,7 @@ MARKED = (
     ("snapshot", "set_aside"),
     ("snapshot", "with_offer"),
     ("fact", "on"),
+    ("fact", "supersedes"),
 )
 #: The fields whose values Today's queue looks for in a whole kind (`Tx.shared_having`), by kind: few records hold a
 #: value in any of them, and one index per kind holds those records (those with a value in one of the fields).
@@ -261,6 +270,18 @@ LATEST_BY = {
 }
 
 
+#: The tables the schema makes, by name.
+TABLES = tuple(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA))
+
+
+def _make_tables(conn: sqlite3.Connection) -> None:
+    """Create the tables an earlier version's workspace lacks, as a new one has them. Looks first, so a workspace that
+    has them all takes no write lock."""
+    have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not set(TABLES) <= have:
+        conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nCOMMIT;")
+
+
 def _make_indexes(conn: sqlite3.Connection) -> None:
     """Create the indexes that are missing, and make again each one kept under its name with another definition (an
     earlier version's), which a read that names it couldn't use. Looks first, so a workspace that has them all takes no
@@ -317,5 +338,6 @@ def connect(path: Path, *, query_only: bool = False) -> sqlite3.Connection:
     if query_only:
         conn.execute("PRAGMA query_only=ON")
         return conn
+    _make_tables(conn)
     _make_indexes(conn)
     return conn

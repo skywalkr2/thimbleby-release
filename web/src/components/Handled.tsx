@@ -1,15 +1,17 @@
 // Handled for you (design 7.20): what the app dealt with so the person didn't have to, on three tabs: the work taken care of
 // (HandledWork), and, by whether the assistant read it, what was sorted away before it read it (mail set aside and changes a
 // rule closed, of any kind of item) and mail it read with nothing to do. Rows are grouped by kind, by the reason they were handled or by sender,
-// collapsed, with a count and a Show more past a page of rows; a kind-of-item filter and a search narrow them. Every row says what kind of item it is and why, and offers Take a
+// collapsed, with a count; they come in pages, where a folded group is one line; a kind-of-item filter and a search narrow them. Every row says what kind of item it is and why, and offers Take a
 // closer look (or, for set-aside mail, Bring it in) in one click with Undo, each recording a correction. Bring it in asks
 // which side the mail belongs to, Personal or a business, only when there is more than one; with one it goes there at once.
 // Leaving an item where it is is the confirmation, so there is no choice that keeps it.
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { hold, useHeld } from "../lib/address";
 import { api, type S } from "../lib/api";
 import { useReviewTime } from "../lib/review-time";
 import { whenText as when } from "../lib/dates";
+import { cutGroups, placesOf, useListRows, usePages } from "../lib/pages";
 import { useReveal } from "../lib/reveal";
 import { useSetAside } from "../lib/set-aside";
 import { useSideFilter, useSides } from "../lib/sides";
@@ -24,10 +26,10 @@ import { Icon } from "../ui/Icon";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import styles from "./Handled.module.css";
 import { AssistantCloses } from "./HandledClosed";
-import { HandledWork } from "./HandledWork";
+import { HandledWork, resultsIn } from "./HandledWork";
 import { HandledFiled } from "./HandledFiled";
 import { HandledLearned } from "./HandledLearned";
-import { BringChooser, MessagePanel, SenderGroup } from "./HandledSenders";
+import { BringChooser, MessagePanel, SenderGroup, sendersOf, type Sender } from "./HandledSenders";
 import { ListDetail } from "../ui/ListDetail";
 import { useSideCounts } from "../lib/side-counts";
 import { inYourMail } from "./mail-link";
@@ -41,8 +43,9 @@ import { EmptyState } from "../ui/EmptyState";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ListState } from "../ui/ListState";
 import { PageHeader } from "../ui/PageHeader";
+import { Paged } from "../ui/Pager";
 import { TabStrip } from "../ui/TabStrip";
-import { Row, RowItem } from "../ui/Row";
+import { Row } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 import { Item } from "../ui/ItemList";
 import { requestHandIn } from "../lib/open-hand-in";
@@ -77,6 +80,21 @@ function kindWhy(rows: Row[], t: (key: string, vars?: Record<string, string>) =>
   const only = sections.size === 1 ? [...sections][0] : "mixed";
   return t("handled.kind_why", { what: t(has(`setaside.what.${only}`) ? `setaside.what.${only}` : "setaside.what.mixed") });
 }
+/** One line of an open group: a sender's set-aside mail together, or one other row. */
+type Line = Sender & { aside: boolean };
+/** The lines a group opens to, in order. A row that was not sent yet, past the pages asked for, still has its place (null). */
+function linesOf(g: S["HandledGroup"], bySender: boolean): Array<Line | null> {
+  const aside = asideMail(g.items);
+  const one = (row: Row, asideMail: boolean): Line => ({ key: row.id, rows: [row], aside: asideMail });
+  const plain: Array<Line | null> = g.items.filter((row) => !isAsideMail(row)).map((row) => one(row, false));
+  const missing = Math.max(0, g.count - g.items.length);
+  const senders = bySender ? aside.map((row) => one(row, true)) : sendersOf(aside).map((sender) => ({ ...sender, aside: true }));
+  return [...senders, ...plain, ...Array.from({ length: missing }, () => null)];
+}
+/** The most groups one request asks for, whatever page an address names. */
+const MOST_ASKED = 10_000;
+/** What stands between the keys of the groups opened, in the address. */
+const BETWEEN = "\n";
 /** How many groups a search opens by itself; the rest are listed closed, each a press away. */
 const OPENED_BY_SEARCH = 20;
 /** How long typing waits before the list is asked for again. */
@@ -100,8 +118,14 @@ export function Handled(props: { start?: Tab } = {}) {
   const arrived = useRef<S["WaitingCount"] | null>(null);
   if (arrived.current === null && waiting) arrived.current = waiting.handled;
   const newRows = { current: arrived.current ? waitingTabsUnder(arrived.current, side.choice) : null };
-  const [chosen, setChosen] = useState<Tab | null>(props.start ?? null);
-  const tab: Tab = chosen ?? landing.current ?? "work";
+  // The tab, the search, the grouping, the kind, the groups opened and the page are kept in the address, so coming back from a row, or a
+  // reload, opens the same rows.
+  const [chosen, setChosen] = useHeld<Tab | "">("tab", "");
+  const tab: Tab = chosen || props.start || landing.current || "work";
+  useEffect(() => {
+    if (!chosen && tab !== "work") setChosen(tab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the tab it opened on, once: the count that chose it is gone on coming back
+  }, []);
   // A link that names the list it means (Since yesterday's set-aside row) opens that one.
   useReveal("handled_tab", (id) => {
     if (!(TABS as string[]).includes(id)) return false;
@@ -109,17 +133,17 @@ export function Handled(props: { start?: Tab } = {}) {
     return true;
   });
   const setTab = setChosen;
-  const [group, setGroup] = useState<Group | null>(null);
-  const [item, setItem] = useState<Item | null>(null);
+  const [groupHeld, setGroup] = useHeld<Group | "">("group", "");
+  const group = groupHeld || null;
+  const [itemHeld, setItemHeld] = useHeld<NonNullable<Item> | "">("kind", "");
+  const item = itemHeld || null;
+  const setItem = (next: Item | null) => setItemHeld(next ?? "");
   // The message open in the side panel, which keeps the list's place.
   const [viewing, setViewing] = useState<Row | null>(null);
-  const [more, setMore] = useState<Record<string, number>>({});
-  // What was asked for past the first page of the list shown: more groups, or more rows of a group. A list narrowed or grouped
-  // another way starts at its first page again.
-  const [asked, setAsked] = useState<{ list: string; groups?: number; rows?: number }>({ list: "" });
-  const [typed, setTyped] = useState("");
-  const [query, setQuery] = useState("");
-  const [opened, setOpened] = useState<Set<string>>(new Set());
+  const [query, setQuery] = useHeld("q", "");
+  const [typed, setTyped] = useState(query);
+  const [openedHeld, setOpenedHeld] = useHeld("open", "");
+  const opened = useMemo(() => new Set(openedHeld.split(BETWEEN).filter(Boolean)), [openedHeld]);
   // Saved mail ticked in either list, to archive, move, label or mark as read together.
   const picked = useSelection();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -134,17 +158,18 @@ export function Handled(props: { start?: Tab } = {}) {
   useEffect(() => {
     const timer = window.setTimeout(() => setQuery(typed.trim()), TYPING_MS);
     return () => window.clearTimeout(timer);
-  }, [typed]);
+  }, [typed, setQuery]);
 
   // With a side beside Personal the lists can be narrowed to one side: what came from a source serving it, or no one side.
   const sideId = side.choice === "all" ? null : side.choice;
   const onWork = tab === "work";
-  const listed = JSON.stringify([tab, group, query, item, sideId]);
-  const page = asked.list === listed ? { groups: asked.groups, rows: asked.rows } : {};
-  const askFor = (next: { groups?: number; rows?: number }) => setAsked({ list: listed, ...page, ...next });
+  // The server sends as many groups and rows as the page shown can need, and a page more, so Next has its rows at once.
+  const size = useListRows();
+  const [pageHeld] = useHeld("page", "1");
+  const reach = Math.min((Math.max(1, Math.floor(Number(pageHeld)) || 1) + 1) * size, MOST_ASKED);
   const list = useQuery({
-    queryKey: ["handled", tab, group, query, item, sideId, page.groups ?? 0, page.rows ?? 0],
-    queryFn: () => api.handled(tab === "work" ? "set_aside" : tab, group, query, item, sideId, page),
+    queryKey: ["handled", tab, group, query, item, sideId, reach],
+    queryFn: () => api.handled(tab === "work" ? "set_aside" : tab, group, query, item, sideId, { groups: reach, rows: reach }),
     placeholderData: keepPreviousData,
     enabled: !onWork,
   });
@@ -155,16 +180,38 @@ export function Handled(props: { start?: Tab } = {}) {
     enabled: onWork,
   });
   const shownGroup: Group = group ?? list.data?.group ?? "kind";
-  const pageRows = list.data?.page_rows ?? 25;
   // A kind that the list no longer holds stops narrowing it.
   const kinds = onWork ? [] : (list.data?.kinds ?? []);
   const counts = onWork ? work.data?.counts : list.data?.counts;
-  const toggle = (key: string) =>
-    setOpened((now) => {
-      const next = new Set(now);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
+  // Each group with the lines it opens to: a line for each sender of its set-aside mail, then its other rows. A folded group is one line,
+  // its heading, whatever it holds.
+  const groups = (onWork ? [] : (list.data?.groups ?? [])).map((g, index, all) => {
+    const key = `${tab}|${shownGroup}|${item ?? ""}|${g.key}`;
+    const only = all.length === 1 && !list.data?.more_groups;
+    // A search shows the mail it found, so its first groups are open; so is the only group there is (opening it is a press, not a need).
+    const found = !!query && index < OPENED_BY_SEARCH;
+    const open = found || only ? found || !opened.has(key) : opened.has(key);
+    return { key, index, open, group: g, rows: open ? linesOf(g, shownGroup === "sender") : [] };
+  });
+  const folded = (g: { open: boolean }) => !g.open;
+  const places = groups.reduce((n, g) => n + placesOf(g, folded), 0) + (list.data?.more_groups ?? 0);
+  const pages = usePages({
+    total: onWork ? resultsIn(work.data) : places,
+    reset: [tab, group, query, item].join("|"),
+    waiting: onWork ? work.data === undefined : list.data === undefined || list.isPlaceholderData,
+  });
+  const toggle = (key: string) => {
+    const next = new Set(opened);
+    if (!next.delete(key)) next.add(key);
+    setOpenedHeld([...next].join(BETWEEN));
+    // A group folded on a page it went on to is back on the page its heading is on, under the cursor.
+    const at = groups.findIndex((g) => g.key === key);
+    if (groups[at]?.open) pages.at(groups.slice(0, at).reduce((n, g) => n + placesOf(g, folded), 0));
+  };
+  const shown = cutGroups(groups, pages, folded);
+  // Mail ticked on another page is still chosen, and the bar says how much of it there is.
+  const here = new Set(shown.flatMap((g) => g.rows.flatMap((line) => (line ? line.rows.map((row) => row.saved) : []))));
+  const elsewhere = [...picked.selected].filter((id) => !here.has(id)).length;
 
   return (
     <section className="panel-section" aria-labelledby={`${ids}-title`} data-handled="">
@@ -180,6 +227,7 @@ export function Handled(props: { start?: Tab } = {}) {
             options={TABS.map((name) => ({ value: name, label: t(`handled.tab.${name}`), count: counts ? counts[name] : undefined, note: name !== "work" && newRows.current?.[name] ? tn("handled.tab.new", newRows.current[name]) : undefined }))}
             value={tab}
             onChange={(name) => {
+              hold({ closes: null });
               setTab(name);
               setItem(null);
               setViewing(null);
@@ -212,12 +260,13 @@ export function Handled(props: { start?: Tab } = {}) {
           options={[{ value: "", label: t("handled.filter.all") }, ...kinds.map((k) => ({ value: k.item, label: t("handled.filter.kind", { kind: t(`handled.item.${k.item}`), n: k.count }) }))]}
         />
       ) : null}
-      {picked.selected.size > 0 && <MailSelectionBar records={[...picked.selected]} onClear={picked.clear} />}
+      {picked.selected.size > 0 && <MailSelectionBar records={[...picked.selected]} elsewhere={elsewhere} onClear={picked.clear} />}
       {onWork && (
         <ListState query={work} failed={t("handled.load_failed")}>
           {(data) => (
             <HandledWork
               data={data}
+              pages={pages}
               query={query}
               onClear={() => {
                 setTyped("");
@@ -242,17 +291,9 @@ export function Handled(props: { start?: Tab } = {}) {
               <EmptyState card role="status" text={t(`handled.empty.${tab}`)} action={{ label: t("handin.open"), onClick: requestHandIn }} />
             )
           ) : (
+          <Paged by={pages} label={t(`handled.tab.${tab}`)}>
           <div className={styles.groups} data-wide-rows="">
-            {data.groups.map((g, index) => {
-              const key = `${tab}|${shownGroup}|${item ?? ""}|${g.key}`;
-              const limit = pageRows + (more[key] ?? 0);
-              // A search shows the mail it found, so its first groups are open; so is the only group there is (opening it is a press, not a need).
-              const found = !!query && index < OPENED_BY_SEARCH;
-              const openByDefault = found || data.groups.length === 1;
-              const open = openByDefault ? found || !opened.has(key) : opened.has(key);
-              // The rows the group lists on their own (set-aside mail is listed by sender), and how many of them there are in all.
-              const plain = g.items.filter((r) => !isAsideMail(r));
-              const left = g.count - (g.items.length - plain.length) - Math.min(limit, plain.length);
+            {shown.map(({ key, index, open, group: g, rows: lines }) => {
               const name =
                 g.label ??
                 (g.key.startsWith("kind:")
@@ -260,6 +301,8 @@ export function Handled(props: { start?: Tab } = {}) {
                   : g.key.startsWith("item:")
                     ? t(`handled.item_group.${g.key.slice(5) as Item}`)
                     : t(shownGroup === "sender" ? "handled.sender_unknown" : shownGroup === "account" ? "handled.account_unknown" : "handled.reason_unknown"));
+              const senders = lines.filter((line): line is Line => !!line?.aside);
+              const plain = lines.flatMap((line) => (line && !line.aside ? line.rows : []));
               return (
                 <section key={key} className={styles.group} data-group={g.key}>
                   <h2>
@@ -274,9 +317,9 @@ export function Handled(props: { start?: Tab } = {}) {
                   </h2>
                   {open && (
                     <div id={`${ids}-group-${index}`}>
-                      {asideMail(g.items).length > 0 && (
+                      {senders.length > 0 && (
                         <SenderGroup
-                          rows={asideMail(g.items)}
+                          senders={senders}
                           bySender={shownGroup === "sender"}
                           hint={shownGroup === "kind" ? kindWhy(asideMail(g.items), t, has) : ""}
                           picked={picked}
@@ -294,24 +337,9 @@ export function Handled(props: { start?: Tab } = {}) {
                       )}
                       {plain.length > 0 && (
                         <RowList>
-                          {plain.slice(0, limit).map((row) => (
+                          {plain.map((row) => (
                             <HandledRow key={row.id} item={row} onOpen={(found) => setViewing((now) => (now?.id === found.id ? null : found))} opened={viewing?.id === row.id} picked={row.saved && row.item === "mail" && row.tab !== "closed" ? { on: picked.selected.has(row.saved), toggle: () => picked.toggle(row.saved ?? "") } : undefined} />
                           ))}
-                          {left > 0 && (
-                            <RowItem>
-                              <Button
-                                variant="quiet"
-                                onClick={() => {
-                                  const next = limit + pageRows;
-                                  setMore((now) => ({ ...now, [key]: (now[key] ?? 0) + pageRows }));
-                                  // The rows that came with the page are shown at once; past them the next page is asked for.
-                                  if (plain.length < next && g.count > g.items.length) askFor({ rows: Math.max(next, page.rows ?? 0) });
-                                }}
-                              >
-                                {t("handled.show_more", { n: left })}
-                              </Button>
-                            </RowItem>
-                          )}
                         </RowList>
                       )}
                     </div>
@@ -319,12 +347,8 @@ export function Handled(props: { start?: Tab } = {}) {
                 </section>
               );
             })}
-            {(data.more_groups ?? 0) > 0 && (
-              <Button variant="quiet" onClick={() => askFor({ groups: data.groups.length + OPENED_BY_SEARCH })}>
-                {t("handled.show_more_groups", { n: data.more_groups ?? 0 })}
-              </Button>
-            )}
           </div>
+          </Paged>
           )
         }
       </ListState>

@@ -26,7 +26,7 @@ def freeze_inputs(root: Path, expected_system: str) -> dict:
     if distribution is None or Version(distribution.version) != Version(display):
         raise SystemExit("The installed package version must match the release tag")
     sys.path.insert(0, str(root))
-    from engine import brandmark
+    from engine import brandmark, build_info
 
     icons = root / "build" / "icons"
     icon = (
@@ -78,6 +78,8 @@ def freeze_inputs(root: Path, expected_system: str) -> dict:
         "hiddenimports": sorted(set(hiddenimports)),
         "version": display,
         "numeric_version": numeric,
+        # What the system shows in brackets beside the version: the stamped build, else the version again.
+        "build": str(build_info.stamp()[0] or numeric),
         "architecture": architecture,
         "icon": str(icon) if icon else None,
         "notices": str(notice_file),

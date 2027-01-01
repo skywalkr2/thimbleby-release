@@ -120,5 +120,6 @@ def restate_stored(store: Any) -> int:
 
 
 def waits_for_a_name(person: dict[str, Any]) -> bool:
-    """Whether an entry stands only for an address nobody has a name for yet."""
-    return bool(person.get("unlisted")) and "@" in person["full_name"]
+    """Whether an entry stands only for an address nobody has a name for yet. A company's never does: it is the
+    organization it stands for."""
+    return bool(person.get("unlisted")) and "@" in person["full_name"] and not person.get("stands_for")

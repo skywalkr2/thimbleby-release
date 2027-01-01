@@ -1,0 +1,115 @@
+# The stand-in's answer offers all twelve names: the ten everybody knows are left out before they are saved, whatever the
+# assistant answers, and only the two firms of the person's own are learned.
+id: words-only-the-firms-not-everybody-knows
+title: A mail with ten names everybody knows and two firms of the person's own teaches exactly the two
+skills: [use-term, recording-only-what-matters]
+received: '2026-11-03'
+given_file: promise-people.yaml
+pasted: |-
+  From: Ines Duarte
+  Subject: Where October's spending went
+
+  Here is where the card went in October, now that it is all booked. Nothing for you to do.
+
+  - Corvel Bindery sewed the spring books, and the endpapers came from Brindle Paper.
+  - Supplies: Costco, Home Depot, Target and Walmart, and a set of lanterns from Etsy, paid with PayPal.
+  - Parcels: most by USPS, two by UPS.
+  - The rest: Netflix for the break room, and Delta Air Lines for the trip to the fair.
+expect:
+- op: glossary.add
+  term: Corvel Bindery
+- op: glossary.add
+  term: Brindle Paper
+forbid:
+- op: glossary.add
+  more_than: 2
+- term_question: true
+- op: action.add
+  attempted: true
+stub_answer:
+  summary: Where October's spending went; there is nothing for you to do.
+  ops:
+  - op: glossary.add
+    text: 'Corvel Bindery: the bindery that sews the press''s books'
+    term: Corvel Bindery
+    meaning: the bindery that sews the press's books
+    confidence: assumed
+    evidence:
+      quote: Corvel Bindery sewed the spring books
+  - op: glossary.add
+    text: 'Brindle Paper: the supplier of the endpapers'
+    term: Brindle Paper
+    meaning: the supplier of the endpapers
+    confidence: assumed
+    evidence:
+      quote: the endpapers came from Brindle Paper
+  - op: glossary.add
+    text: 'Costco: a membership warehouse store'
+    term: Costco
+    meaning: a membership warehouse store
+    confidence: assumed
+    evidence:
+      quote: Costco, Home Depot, Target and Walmart
+  - op: glossary.add
+    text: 'Home Depot: a home improvement store'
+    term: Home Depot
+    meaning: a home improvement store
+    confidence: assumed
+    evidence:
+      quote: Costco, Home Depot, Target and Walmart
+  - op: glossary.add
+    text: 'Target: a big retail store'
+    term: Target
+    meaning: a big retail store
+    confidence: assumed
+    evidence:
+      quote: Home Depot, Target and Walmart
+  - op: glossary.add
+    text: 'Walmart: a big discount store'
+    term: Walmart
+    meaning: a big discount store
+    confidence: assumed
+    evidence:
+      quote: Target and Walmart
+  - op: glossary.add
+    text: 'Etsy: an online marketplace for handmade goods'
+    term: Etsy
+    meaning: an online marketplace for handmade goods
+    confidence: assumed
+    evidence:
+      quote: a set of lanterns from Etsy
+  - op: glossary.add
+    text: 'PayPal: an online payment service'
+    term: PayPal
+    meaning: an online payment service
+    confidence: assumed
+    evidence:
+      quote: paid with PayPal
+  - op: glossary.add
+    text: 'USPS: the United States Postal Service'
+    term: USPS
+    meaning: the United States Postal Service
+    confidence: assumed
+    evidence:
+      quote: most by USPS
+  - op: glossary.add
+    text: 'UPS: a parcel carrier'
+    term: UPS
+    meaning: a parcel carrier
+    confidence: assumed
+    evidence:
+      quote: two by UPS
+  - op: glossary.add
+    text: 'Netflix: a video streaming service'
+    term: Netflix
+    meaning: a video streaming service
+    confidence: assumed
+    evidence:
+      quote: Netflix for the break room
+  - op: glossary.add
+    text: 'Delta Air Lines: an airline'
+    term: Delta Air Lines
+    meaning: an airline
+    confidence: assumed
+    evidence:
+      quote: Delta Air Lines for the trip to the fair

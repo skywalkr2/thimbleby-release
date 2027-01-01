@@ -51,9 +51,9 @@ const question = (id: string, title: string, sent: string | null, extra: Partial
   ...extra,
 });
 /** An item with its words as they go out: its own, unless the test gives others. */
-const out = <T extends { project_name?: string | null; links?: S["Link"][]; outgoing?: S["FollowupOutgoing"] | null }>(item: T, text: string): T => ({
+const out = <T extends { project_name?: string | null; side_name?: string | null; links?: S["Link"][]; outgoing?: S["FollowupOutgoing"] | null }>(item: T, text: string): T => ({
   ...item,
-  outgoing: item.outgoing ?? { text, project_name: item.project_name ?? "", links: item.links ?? [] },
+  outgoing: item.outgoing ?? { text, project_name: item.project_name ?? "", side_name: item.side_name ?? null, links: item.links ?? [] },
 });
 const section = (actions: S["FollowupAction"][], questions: S["FollowupQuestion"][]): S["FollowupSection"] => ({
   person: "PER-2",
@@ -169,6 +169,11 @@ test("the tables hold the words that go out, never the item's own, which may hol
   expect(copied).not.toContain("4471");
   expect(copied).toContain("Set the alarm with [left out]");
   expect(copied).toContain("Is it still [left out]?");
+  // One filed on a side alone says the side's name as it goes out, and none when there is none to go out.
+  const aside = { text: "Lock up", project_name: "", links: [] };
+  const filed = (side_name?: string) => toTsv(tablesOf(section([action("A3", "Lock up", null, { side_name: "Shop 4471", outgoing: { ...aside, side_name } })], []), words, TODAY), words);
+  expect(filed("Shop [left out]")).toContain(words.side("Shop [left out]"));
+  expect(filed()).not.toContain("4471");
   // An item the message doesn't hold is in no table either.
   expect(tablesOf({ ...section([], []), actions: [action("A2", "Set it to 4471", null)] }, words, TODAY)).toEqual([]);
 });

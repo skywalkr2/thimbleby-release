@@ -10,13 +10,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from engine import action_work, follow_on, meeting_prep, provenance
+from engine import action_work, facts_tidy, follow_on, meeting_prep, provenance
 from engine import packet as packets
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.dispatcher import _data_level, process
 from engine.intake import hand_in
 from engine.ops import OP_MODELS
+from engine.storage import WriteContext
 from tests import trust_fixture as shared
 from tests.trust_fixture import GENERAL_TOKEN, JOB_TOKEN, PERSONAL_TOKEN, TODAY, TOKENS, make, other_tokens
 
@@ -146,6 +147,18 @@ def guessing_fit(f, side: str) -> str:
     )
 
 
+def tidying(f, side: str, source: str | None = None) -> str:
+    """The look at facts on file twice, over one side's own: its fact, and the same said again."""
+    said = f"{TOKENS[side]} was mentioned at the market stall"
+    project = f.held[side].project
+    fact = {"text": said, "project": project, "trust": "untrusted", "basis": "said", "source": source}
+    with f.store.transaction() as tx:
+        for _ in range(2):
+            tx.create("fact", fact, WriteContext("assistant", "untrusted", "test.trust"))
+    made = {f.store.read().get("request", r).data["about"]["id"]: r for r in facts_tidy.queue(f.store, f.cfg, NOW)}
+    return made[project]
+
+
 def ask_scoped(f, side: str) -> str:
     return make(
         f.store,
@@ -166,6 +179,7 @@ KINDS = {
     "follow-on": after_a_move,
     "read-arrival": reading_arrival,
     "guess-fit": guessing_fit,
+    "tidy-facts": tidying,
     "ask scoped to a side": ask_scoped,
 }
 
@@ -415,6 +429,7 @@ DERIVED = {
     "follow-on": lambda f: _moved_from_restricted(f),
     "read-arrival": lambda f: _arrival_from_restricted(f),
     "guess-fit": lambda f: _guess_on_restricted_action(f),
+    "tidy-facts": lambda f: tidying(f, "job", f.restricted),
     "notes on an action": lambda f: make(
         f.store,
         "request",

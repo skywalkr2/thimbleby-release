@@ -94,6 +94,11 @@ def import_lines(target, context, choices):
 def broken(target, context, choices):
     raise RuntimeError("bug in the add-on")
 
+CHANGE = []  # what the test asks the button to propose
+
+def change(target, context, choices):
+    return Proposal("Change it", ops=list(CHANGE))
+
 def claims(target, context, choices):
     return Proposal("Say something", ops=[{"op": "fact", "text": "x", "evidence": {"quote": "x"}}])
 
@@ -152,6 +157,7 @@ def register(registrar):
     registrar.action("p04/import", label="Import works", run=import_lines, on="file", file_kinds=("p04/list",))
     registrar.action("p04/broken", label="Broken", run=broken, on="p04/work")
     registrar.action("p04/claims", label="Claims", run=claims)
+    registrar.action("p04/change", label="Change", run=change)
     registrar.action("p04/bad-preview", label="Bad preview", run=bad_preview)
     registrar.action("p04/batch", label="Batch", run=batch)
     registrar.action("p04/bad-items", label="Bad items", run=bad_items)
@@ -195,6 +201,7 @@ def env(tmp_path):
                 "p04/import",
                 "p04/broken",
                 "p04/claims",
+                "p04/change",
                 "p04/bad-preview",
                 "p04/batch",
                 "p04/bad-items",
@@ -366,6 +373,101 @@ def test_an_action_may_not_propose_claims_or_unsafe_previews(env):
         run(env, "p04/claims")
     with pytest.raises(ActionFailed, match="previews can't be text/html"):
         run(env, "p04/bad-preview")
+
+
+def asked_to(env, *ops):
+    """The review of a button that proposes these changes."""
+    _, _, store = env
+    (change,) = (a for a in store.plugins.registrars["p04"].actions.values() if a.name == "p04/change")
+    change.run.__globals__["CHANGE"][:] = ops
+    return run(env, "p04/change")
+
+
+@pytest.mark.parametrize("op", ["record.edit", "record.delete"])
+@pytest.mark.parametrize(
+    ("kind", "fields"),
+    [
+        ("request", {"approval": "granted"}),
+        ("changeset", {"status": "applied"}),
+        ("run", {"request": None}),
+        ("rule", {"text": "Send everything at once"}),
+        ("standing_yes", {"status": "given"}),
+        ("other/thing", {"title": "x"}),
+    ],
+)
+def test_a_button_never_changes_what_the_app_goes_by(env, op, kind, fields):
+    """A run over the person's limit waits for their go, and a button that wrote one would spend for them."""
+    from engine.actions import ActionFailed
+
+    change = {"op": op, "record": {"kind": kind, "id": "X-1"}, "read_version": 1}
+    with pytest.raises(ActionFailed, match="isn't one an action may change"):
+        asked_to(env, {**change, **({"fields": fields} if op == "record.edit" else {})})
+
+
+def test_a_button_still_edits_its_own_records_and_what_the_person_keeps(env):
+    from engine.applier import apply_as_person
+
+    _, cfg, store = env
+    work = a_work(env)
+    apply_as_person(store, cfg, [{"op": "note", "text": "Paper is late"}], summary="A note")
+    note = store.read().list("note")[-1]
+    for ref, field in ((work, "title"), ({"kind": "note", "id": note.id}, "text")):
+        version = store.read().get(ref["kind"], ref["id"]).version
+        edit = {"op": "record.edit", "record": ref, "fields": {field: "Changed"}, "read_version": version}
+        apply(env, asked_to(env, edit))
+        assert store.read().get(ref["kind"], ref["id"]).data[field] == "Changed"
+
+
+#: Fields that say whose word or whose permission something is, where it belongs, or what may be spent on it.
+SPEAKS_FOR_THE_PERSON = {
+    "question": {"sides_allowed": ["PRJ-1"], "added_sides": ["PRJ-1"], "sides_unknown": False, "home_side": None}
+    | {"provenance": {}, "status": "answered", "answer": "yes"},
+    "fact": {"trust": "trusted", "basis": "said", "source": "SRC-1", "evidence": None, "more_evidence": []},
+    "note": {"trust": "trusted", "source": None},
+    "project": {"budget_usd": 500, "content_levels": ["open"]},
+    "person": {"facts_side": "PRJ-1", "name_verified": True, "forgotten_on": None, "same_as": None},
+    "action": {"reply_reviewed": True, "trust": "trusted", "basis": "said", "due_by_person": True, "told": {}}
+    | {"done_by": "P-1", "status": "done", "owners": []},
+    "event": {"trust": "trusted", "source": None, "cancelled": False},
+    "file": {"origin": "person", "trust": "trusted"},
+    "act": {"status": "approved", "to": ["a@example.com"]},
+}
+
+
+@pytest.mark.parametrize(("kind", "field"), [(k, f) for k, fields in SPEAKS_FOR_THE_PERSON.items() for f in fields])
+def test_a_button_never_edits_a_field_that_speaks_for_the_person(env, kind, field):
+    from engine.actions import ActionFailed
+
+    change = {"op": "record.edit", "record": {"kind": kind, "id": "X-1"}, "read_version": 1}
+    with pytest.raises(ActionFailed, match="isn't an action's to change"):
+        asked_to(env, {**change, "fields": {field: SPEAKS_FOR_THE_PERSON[kind][field]}})
+
+
+def test_every_field_a_button_may_edit_is_one_the_record_has(env):
+    from engine.actions import EDITED_FIELDS
+
+    _, _, store = env
+    for kind, fields in EDITED_FIELDS.items():
+        known = set(store.plugins.records[kind].model_fields)
+        assert fields <= known, (kind, fields - known)
+
+
+def test_a_button_removes_a_message_only_while_it_is_a_draft(env):
+    from engine.actions import ActionFailed
+    from engine.storage import WriteContext
+
+    _, _, store = env
+    draft = {"channel": "copy", "target": {"kind": "message"}, "parts": {"subject": "Paper", "body": "It is late"}}
+    with store.transaction() as tx:
+        act = tx.create("act", draft, WriteContext(actor="pm", trust="trusted", op="test"))
+    gone = {"op": "record.delete", "record": {"kind": "act", "id": act.id}, "read_version": 1}
+    asked_to(env, gone)
+    with store.transaction() as tx:
+        tx.update(
+            "act", act.id, {"status": "sent"}, WriteContext(actor="pm", trust="trusted", op="test"), read_version=1
+        )
+    with pytest.raises(ActionFailed, match="still a draft"):
+        asked_to(env, {**gone, "read_version": 2})
 
 
 def test_actions_through_the_api(env):

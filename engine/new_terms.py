@@ -28,7 +28,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from engine import addresses, knowledge, provenance
+from engine import addresses, knowledge, provenance, term_names
 from engine.config import Config
 from engine.html_text import as_text
 from engine.language_words import language_words
@@ -132,7 +132,7 @@ def _glossary_terms(
                 tied = provenance.knowledge_sides(view, cfg, entry)
                 if tied is not None and (not tied or not tied <= sides):
                     continue
-            terms.add(" ".join(_WORDS.findall(str(entry.data["term"]).lower())))
+            terms |= {" ".join(_WORDS.findall(name.lower())) for name in term_names.names_of(entry.data)}
     return terms
 
 
@@ -178,12 +178,21 @@ def _already_proposed(view: Any, source: str | None) -> int:
 
 
 ORDINARY_GROUP = "ordinary_words"
+#: The groups that say what a message may teach (`engine/common_words.py`), not what is never asked about: a state's
+#: code may mean something here.
+FOR_TEACHING = frozenset(
+    {"everyone_knows", "usual_meanings", "around_a_meaning", "joins_a_meaning", "around_a_name", "place_kinds"}
+)
 
 
 @cache
 def _shipped_groups() -> dict[str, frozenset[str]]:
     data = load_yaml(KNOWN_TERMS_FILE.read_text(encoding="utf-8")) or {}
-    return {str(name): frozenset(str(w).lower() for w in words or []) for name, words in data.items()}
+    return {
+        str(name): frozenset(str(w).lower() for w in words or [])
+        for name, words in data.items()
+        if name not in FOR_TEACHING
+    }
 
 
 def shipped_known() -> frozenset[str]:

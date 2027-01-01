@@ -42,7 +42,7 @@ const finished = [
 
 function api(extra: Routes = {}, rows = finished) {
   return fakeApi({
-    "GET open-items": () => ({ actions: [], questions: [], stale_days: 21, rows_shown: 15 }),
+    "GET open-items": () => ({ actions: [], questions: [], stale_days: 21 }),
     "GET open-items/done": () => ({ actions: rows, days: 30 }),
     "GET people": () => [person("P-1", "Quinn Sample")],
     "GET projects": () => [project("PRJ-1", "Harbor")],
@@ -114,7 +114,7 @@ test("a notice, a meeting and a close with no input named each say only what the
 
 test("the Done tab has no count, though the other tabs do", async () => {
   const open = { id: "A-9", version: 1, text: "Tidy the shelf", state: "open", owners: [{ person: "P-1", name: "Quinn Sample" }], due: null, project: "PRJ-1", project_name: "Harbor", parent_name: null, notes: null, since: "2026-10-01", on_hold: null, blocker: null, duplicate: null, origin: null, untouched_days: null, owner_question: null, to_send: false, needs_you: true };
-  api({ "GET open-items": () => ({ actions: [open], questions: [], stale_days: 21, rows_shown: 15 }) });
+  api({ "GET open-items": () => ({ actions: [open], questions: [], stale_days: 21 }) });
   renderApp(<OpenItems />);
   const tab = await screen.findByRole("button", { name: "Done" });
   expect(tab.textContent).toBe("Done");

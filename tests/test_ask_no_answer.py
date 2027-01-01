@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from engine import asked_again
 from engine.ai.adapters.stub import set_responder
 from engine.today_queue import queue
 from engine.workspace import init_workspace
@@ -79,6 +80,65 @@ def test_an_answer_left_out_is_asked_for_once_and_what_came_with_it_is_kept(app)
     assert [o["status"] for o in shown["ops"]] == ["applied"]
 
 
+@pytest.mark.parametrize(
+    ("second", "applied"),
+    [
+        ([answer(QUESTION)], ["note"]),
+        ([{**NOTE, "text": "The book waits for its cover."}, answer(QUESTION)], ["note"]),
+        ([NOTE, answer(QUESTION)], ["note"]),
+    ],
+    ids=["left out", "in other words", "as it was"],
+)
+def test_what_came_without_an_answer_is_kept_once_whatever_the_second_try_says(app, second, applied):
+    """S-3191: what the second answer leaves out is kept, and what it says in other words isn't made twice."""
+    shown, _, calls = ask(app, [NOTE], second)
+    assert calls == 2 and shown["answer"]["text"] == "It waits for the cover art."
+    assert [o["op"] for o in shown["ops"] if o["status"] == "applied"] == applied
+
+
+@pytest.mark.parametrize("fails", ["refused key", "offline", "unreadable"])
+def test_what_came_without_an_answer_is_kept_when_the_second_try_fails(app, fails):
+    """S-3191"""
+    from engine.ai.router import NetworkOffline
+    from engine.ai.task import AiError
+
+    client, _, worker, _, _ = app
+    calls: list = []
+
+    def respond(task) -> str:
+        calls.append(task)
+        if len(calls) == 1:
+            return json.dumps({"summary": "Looked it up.", "ops": [NOTE]})
+        if fails == "unreadable":
+            return "Sorry, here it is in prose."
+        raise NetworkOffline("no network") if fails == "offline" else AiError("auth", "the key was refused")
+
+    set_responder(respond)
+    asked = client.post("/api/ask", json={"question": QUESTION}).json()["id"]
+    worker.run_pending()
+    shown = next(a for a in client.get("/api/asks").json() if a["id"] == asked)
+    assert len(calls) >= 2
+    assert [o["status"] for o in shown["ops"]] == ["applied"] and shown["unanswered"] == "changed"
+
+
+def test_undoing_everything_says_so_and_puts_no_line_on_today(app):
+    """S-3191: the answer went with the rest because the person took it back, never for want of its quoted words."""
+    client, store, _, _, _ = app
+    shown, _, _ = ask(app, [NOTE, answer(QUESTION)])
+    change = store.read().get("request", shown["id"]).data["changeset"]
+    assert client.post(f"/api/changesets/{change}/undo", json={}).status_code == 200
+    row = next(a for a in client.get("/api/asks").json() if a["id"] == shown["id"])
+    assert row["answer"] is None and row["unanswered"] == "taken_back"
+    assert not [x for x in on_today(app, shown["id"]) if x.kind == "answer"]
+
+
+def test_a_question_answered_by_a_suggested_setting_or_a_report_takes_one_call(app):
+    """S-3191"""
+    report = {"op": "report.draft", "title": "Undo for imports", "text": "There is no way to take an import back."}
+    shown, _, calls = ask(app, [report])
+    assert calls == 1 and shown["unanswered"] is None, shown
+
+
 def test_an_answer_that_never_comes_costs_one_more_call_not_a_stronger_model(app):
     _, _, calls = ask(app, [])
     assert calls == 2
@@ -113,6 +173,30 @@ def test_a_question_asked_again_stands_once_with_the_earlier_tries_in_it(app):
     assert [(x["id"], x["unanswered"]) for x in row["earlier_tries"]] == [(ids[1], "not_backed"), (ids[0], "nothing")]
 
 
+def test_a_question_asked_again_is_told_what_its_earlier_try_made(app):
+    """S-3221: a try that noted something and gave no answer, then Ask again: the next one reads that it stands, so it
+    isn't made a second time. A first try says nothing of the kind."""
+    client, store, worker, _, _ = app
+    seen: list[str] = []
+
+    def respond(task, ops) -> str:
+        seen.append(task.request)
+        return json.dumps({"summary": "Looked it up.", "ops": ops})
+
+    first, _, _ = ask(app, [NOTE])
+    change = store.read().get("request", first["id"]).data["changeset"]
+    (kept,) = [r["id"] for o in store.read().get("changeset", change).data["ops"] for r in o["records"]]
+    for given in ([], [answer(QUESTION)]):
+        set_responder(lambda task, given=given: respond(task, given))
+        client.post("/api/ask", json={"question": QUESTION, "again": first["id"], "picked": []})
+        worker.run_pending()
+    assert all("already did" in text and kept in text for text in seen), seen[0][-600:]
+    set_responder(lambda task: respond(task, [answer("And the cover?")]))
+    client.post("/api/ask", json={"question": "And the cover?"})
+    worker.run_pending()
+    assert "already did" not in seen[-1]
+
+
 def test_asked_again_and_left_without_an_answer_again_it_says_so_again(app):
     """The same nothing twice is no answer twice, never "gave the same answer again after your note": the person wrote
     no note, and that state has no way on (S-3205)."""
@@ -136,3 +220,39 @@ def test_a_question_asked_in_other_words_or_grown_into_a_conversation_keeps_its_
     again = client.post("/api/ask", json=same).json()["id"]
     rows = {r["id"]: r["earlier_tries"] for r in client.get("/api/asks").json()}
     assert rows[first["id"]] == rows[reworded] == rows[again] == []
+
+
+def test_the_same_words_typed_again_are_another_try_and_the_old_line_goes(app):
+    client, store, *_ = app
+    first, lines, _ = ask(app, [])
+    assert [x.state for x in lines] == ["none"]
+    (quote,) = [a.data["text"] for a in store.read().list("action")][:1]
+    again, now, _ = ask(app, [answer(quote)])
+    assert again["answer"] is not None
+    assert not on_today(app, first["id"]), "the question that got no answer was asked afresh and answered"
+    assert [x.request for x in now if x.kind == "answer"] == [again["id"]]
+    assert [a["id"] for a in client.get("/api/asks").json() if a["question"] == QUESTION] == [again["id"]]
+
+
+def test_a_question_answered_on_its_second_try_keeps_its_answer_when_asked_afresh(app):
+    """S-3274: the first try got nothing, the second was answered; typing it again another day is a new question, so
+    the answer isn't folded under it."""
+    client, store, *_ = app
+    quote = store.read().list("action")[0].data["text"]
+    ask(app, [])
+    answered, _, _ = ask(app, [answer(quote)])
+    afresh, _, _ = ask(app, [answer(quote)])
+    assert [a["id"] for a in client.get("/api/asks").json() if a["question"] == QUESTION] == [
+        afresh["id"],
+        answered["id"],
+    ]
+
+
+def test_a_question_that_was_answered_or_asked_on_another_side_is_not_another_try(app):
+    _, store, *_ = app
+    quote = store.read().list("action")[0].data["text"]
+    answered, _, _ = ask(app, [answer(quote)])
+    later, _, _ = ask(app, [])
+    assert asked_again.typed_again(store.read(), f"  {QUESTION.upper()} ", None) == later["id"]
+    assert asked_again.typed_again(store.read(), QUESTION, "work") is None
+    assert store.read().get("request", later["id"]).data.get("asked_before") is None, answered["id"]

@@ -7,6 +7,7 @@ fixtures and the date the test input was received."""
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import pytest
 
@@ -121,6 +122,14 @@ def test_before_a_month_read_as_that_months_first_day_goes_back_with_the_day_bef
     assert not returned(seen) and made["due_check"] is False
 
 
+def test_before_the_end_of_the_week_left_without_a_day_goes_back_once_and_the_to_do_gets_its_day(env):
+    """Received on Friday October 9: the last working day of that week is the same day, whatever word adds force."""
+    words = "before the end fo the bloody week"
+    seen, _, made = applied(env, promise(words), promise(words, due="2026-10-09"))
+    assert len(returned(seen)) == 1 and "2026-10-09" in returned(seen)[0]
+    assert (made["due"], made["due_words"], made["due_check"]) == ("2026-10-09", words, False)
+
+
 def test_the_assistant_may_take_the_rules_day_on_the_second_answer_and_nothing_is_left_to_check(env):
     seen, _, made = applied(env, promise("by the 25th", due="2026-10-30"), promise("by the 25th", due="2026-10-25"))
     assert len(returned(seen)) == 1
@@ -160,6 +169,63 @@ def test_a_condition_with_a_date_goes_back_once_and_the_assistants_choice_then_s
     assert "2026-10-20" in said
     # Sure of its date, the assistant keeps it: not held, and marked for the person to check.
     assert (made["due"], made["on_hold"], made["due_check"]) == ("2026-10-20", None, True)
+
+
+@pytest.mark.parametrize("somebody", [True, False])
+@pytest.mark.parametrize(
+    ("words", "quote", "due", "kept"),
+    [
+        ("", "They will get back to us.", -1, False),
+        ("", "They will get back to us.", 3, True),
+        ("", "{day}", -1, True),
+        ("once the keys arrive", "They will get back to us.", -1, False),
+        ("Shortly.", "They will get back to us.", 3, False),
+        ("{day}", "They will get back to us.", -1, True),
+    ],
+)
+def test_a_day_the_assistant_works_out_is_never_already_past(env, words, quote, due, kept, somebody):
+    """S-3127: a day no words give is left out when it has passed, and a word that names no day gets none; a day the
+    message gives stands, passed or not. The same for what somebody else owes."""
+    day = NOW.date() + timedelta(days=due)
+    said = f"{day:%B} {day.day}, {day.year}"
+    op = promise(words.format(day=said), due=day.isoformat(), evidence={"quote": quote.format(day=f"By {said}.")})
+    if not words:
+        del op["due_words"]
+    if not somebody:
+        op["owners"] = ["me"]
+    rounds(op)
+    given = "{day}" in words + quote
+    (outcome,), _ = run(env, pasted="They will get back to us." + (f" By {said}." if given else ""))
+    made = made_action(env[2], outcome)
+    assert made["due"] == (day.isoformat() if kept else None)
+    assert made["due_check"] == (kept and not words and "{day}" not in quote)
+    assert made.get("due_words") == (words.format(day=said) or None)
+
+
+@pytest.mark.parametrize(
+    ("words", "back"),
+    [
+        ("yesterday", 1),
+        ("last Friday", 4),
+        ("two weeks ago", 14),
+        ("the end of last month", 6),
+        ("15 days overdue", 15),
+        ("before the holiday", 3),
+        (None, 9),
+    ],
+)
+def test_a_past_day_the_message_gives_stays_to_be_checked(env, words, back):
+    """S-3278: an overdue bill keeps its day, late as it is, also where the rules read no day in the words, and where
+    the day stands in another sentence than the one quoted."""
+    day = NOW.date() - timedelta(days=back)
+    op = promise(words or "", due=day.isoformat(), evidence={"quote": "please pay it"})
+    if not words:
+        del op["due_words"]
+    rounds(op)
+    said = words or f"{day:%B} {day.day}, {day.year}"
+    (outcome,), _ = run(env, pasted=f"Invoice 88 was due: {said}. Now please pay it.")
+    made = made_action(env[2], outcome)
+    assert (made["due"], made["due_check"]) == (day.isoformat(), True)
 
 
 def test_a_condition_the_assistant_then_holds_is_on_hold_with_no_date_to_check(env):

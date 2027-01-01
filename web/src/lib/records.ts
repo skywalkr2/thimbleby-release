@@ -57,7 +57,11 @@ export function inReadingOrder<T extends { name: string }>(rows: T[]): T[] {
     const at = FIRST_DETAILS.indexOf(name);
     return at < 0 ? FIRST_DETAILS.length : at;
   };
-  return rows.map((row, i) => ({ row, i })).sort((a, b) => rank(a.row.name) - rank(b.row.name) || a.i - b.i).map(({ row }) => row);
+  const read = rows.map((row, i) => ({ row, i })).sort((a, b) => rank(a.row.name) - rank(b.row.name) || a.i - b.i).map(({ row }) => row);
+  // When a thing starts is read before when it ends.
+  const [start, end] = ["start", "end"].map((name) => read.findIndex((row) => row.name === name));
+  if (start > end && end >= 0) read.splice(end, 0, ...read.splice(start, 1));
+  return read;
 }
 
 /** One line of a detail: words, or a link shown by its title with the domain beside it. */

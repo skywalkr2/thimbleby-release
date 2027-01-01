@@ -121,6 +121,17 @@ const mailAppointment = { port: 8816 + offset };
 // And one first name in two messages: a business beside Personal, a mail on each side that asks something of "Osric", who may be two
 // people on file, and mails from senders nobody knows, whose questions stand under one row.
 const oneName = { port: 8817 + offset };
+// The companies the person deals with, and work on no side: a workspace with a business and a company they wrote to.
+const companies = { port: 8877 + offset };
+// One schedule in four views: a week with nothing at a set time, an empty one and a full one, in a workspace nothing else adds to.
+const oneSchedule = { port: 8878 + offset };
+// And the person's own to-dos for today, which the test puts there itself: none, one, three and more than stand on their own.
+const forToday = { port: 8846 + offset };
+// A workspace the app was just updated under, which shows what's new once.
+const upgraded = { port: 8879 + offset };
+// The same workspace on a server of its own for what a finished setup leaves on screen, and for the two ways a to-do leaves the list: the
+// test settles every step of setup, and marks, drops and adds what the to-dos' own test counts.
+const noWayBack = { port: 8847 + offset };
 const tuesdayMorningAt = weekdayAt(2).replace("T12:00:00Z", "T09:00:00Z");
 
 // And people and record pages: a workspace like the side filter's, but a server of its own, because the tests add people, a business and
@@ -196,6 +207,9 @@ const setupScreens = pair(8819, 8823, 8824);
 // The mail step after a sign-in (S-1109, S-1117): a fresh install with the mail add-on on, walked to Mail and calendar, where what is
 // read is recorded from the return until it settles, and a second account is connected.
 const setupMail = pair(8840, 8841, 8842);
+// Every step of setup, looked at in every size on one walk with two sides, two mail accounts and long names (S-3106 and the stories
+// beside it): its server starts fresh with the mail add-on on.
+const setupTidy = pair(8833, 8834, 8835);
 const peopleOneList = pair(8850, 8851, 8852);
 // The time zone chosen in setup (S-2284): a fresh install and nothing else, because the test needs no service: London is picked and
 // its bank holidays are read from the job's page.
@@ -267,6 +281,7 @@ process.env.JOURNEY_SETTINGS_FAKE_PORT = String(settingsFixes.fakePort);
 process.env.JOURNEY_BACKUP_KEY_FAKE_PORT = String(backupKey.fakePort);
 process.env.JOURNEY_SETUP_SCREENS_FAKE_PORT = String(setupScreens.fakePort);
 process.env.JOURNEY_SETUP_MAIL_FAKE_PORT = String(setupMail.fakePort);
+process.env.JOURNEY_SETUP_TIDY_FAKE_PORT = String(setupTidy.fakePort);
 process.env.JOURNEY_FIRST_RUN_FAKE_PORT = String(firstRun.fakePort);
 process.env.JOURNEY_FRAME_FAKE_PORT = String(frame.fakePort);
 process.env.JOURNEY_ACCOUNTS_FAKE_PORT = String(accounts.fakePort);
@@ -326,11 +341,13 @@ export const allProjects = [
       ...(s.base === "/" ? [{ name: `${s.name}-settings`, testMatch: /settings-walk\.spec\.ts/, use, dependencies: [s.name] }] : []),
       ...(s.base === "/" ? [{ name: `${s.name}-a11y`, testMatch: /a11y\.spec\.ts/, use, dependencies: [s.name] }] : []),
       // The schedule at a phone, a tablet and a desktop width, and moving through its days (once, at the root).
-      ...(s.base === "/" ? [{ name: `${s.name}-schedule`, testMatch: /schedule\.spec\.ts/, use, dependencies: [s.name] }] : []),
+      ...(s.base === "/" ? [{ name: `${s.name}-schedule`, testMatch: /(?:^|[\\/])schedule\.spec\.ts/, use, dependencies: [s.name] }] : []),
       // The tables beside the detail pane at 1440px (once, at the root).
       ...(s.base === "/" ? [{ name: `${s.name}-tables`, testMatch: /tables\.spec\.ts/, use, dependencies: [s.name] }] : []),
     ];
   }),
+  // Every long list walked page by page, on the layout project's server.
+  { name: "lists-in-pages", testMatch: /lists-in-pages\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${layout.port}/` } },
   { name: "layout", testMatch: /(?:^|[\\/])(layout|sh1-shell|handled|hold-actions|held-person-details|guards|internals|changed-rows|changed-widths|changed-outcomes|today-work|shared-rules|today-todos-46|counts-status|qf1-forms-and-todos|guess-and-ai-defaults|hand-over-one-door|states-phone|states-reads-once|w1-today-lines|learned-review|learned-on-its-own|read-back|u5-changed|read-now-busy|picture-faults|handin-kept|u6-[a-z]+)\.spec\.ts$/, use: { baseURL: `http://127.0.0.1:${layout.port}/` } },
   { name: "model-check", testMatch: /model-check\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${modelCheck.port}/` } },
   { name: "access", testMatch: /(work-access|ai-costs)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${access.port}/` } },
@@ -367,11 +384,16 @@ export const allProjects = [
   { name: "ask-first", testMatch: /ask-first\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${askFirst.port}/` } },
   { name: "safe-lists", testMatch: /safe-lists\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${safeLists.port}/` } },
   { name: "same-person", testMatch: /same-person\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${samePerson.port}/` } },
-  { name: "side-filter", testMatch: /(side-filter|pointed-parts)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${sideFilter.port}/` } },
+  { name: "side-filter", testMatch: /(side-filter|pointed-parts|seen-on-screen)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${sideFilter.port}/` } },
   { name: "briefing-scope", testMatch: /briefing-scope\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${briefScope.port}/` } },
   { name: "monday", testMatch: /monday-briefing\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${monday.port}/` } },
+  { name: "for-today", testMatch: /for-today\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${forToday.port}/` } },
+  { name: "whats-new", testMatch: /whats-new\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${upgraded.port}/` } },
+  { name: "no-way-back", testMatch: /no-way-back\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${noWayBack.port}/` } },
   { name: "repeating-meetings", testMatch: /repeating-meetings\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${repeating.port}/` } },
   { name: "mail-appointment", testMatch: /mail-appointment\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${mailAppointment.port}/` } },
+  { name: "one-schedule", testMatch: /one-schedule\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${oneSchedule.port}/` } },
+  { name: "companies", testMatch: /companies-and-no-side\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${companies.port}/` } },
   { name: "one-name", testMatch: /one-name\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${oneName.port}/` } },
   { name: "people-records", testMatch: /(people-records|project-changed-meanwhile|person-quality-setup-46|canonical-navigation|side-people)\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${peopleRecords.port}/` } },
   { name: "evidence-links", testMatch: /evidence-links\.spec\.ts/, use: { baseURL: `http://127.0.0.1:${evidenceLinks.port}/` } },
@@ -446,6 +468,11 @@ export const allProjects = [
     name: "setup-mail",
     testMatch: /setup-mail\.spec\.ts/,
     use: { baseURL: `http://127.0.0.1:${setupMail.port}/`, ignoreHTTPSErrors: true },
+  },
+  {
+    name: "setup-tidy",
+    testMatch: /setup-tidy\.spec\.ts/,
+    use: { baseURL: `http://127.0.0.1:${setupTidy.port}/`, ignoreHTTPSErrors: true },
   },
   {
     name: "setup-time-zone",
@@ -756,6 +783,20 @@ export const allServers = [
       reuseExistingServer: false,
       timeout: 60_000,
     }),
+    on(oneSchedule.port, {
+      command: `uv run python -m tests.e2e_server --port ${oneSchedule.port} --base-path / --one-schedule --plain-stages${clockFlag}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${oneSchedule.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
+    on(companies.port, {
+      command: `uv run python -m tests.e2e_server --port ${companies.port} --base-path / --companies --plain-stages${clockFlag}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${companies.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
     on(oneName.port, {
       command: `uv run python -m tests.e2e_server --port ${oneName.port} --base-path / --one-name --plain-stages --clock-at ${afterQuietHoursAt}`,
       cwd: "..",
@@ -767,6 +808,27 @@ export const allServers = [
       command: `uv run python -m tests.e2e_server --port ${repeating.port} --base-path / --repeating --plain-stages --clock-at ${tuesdayMorningAt}`,
       cwd: "..",
       url: `http://127.0.0.1:${repeating.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
+    on(upgraded.port, {
+      command: `uv run python -m tests.e2e_server --port ${upgraded.port} --base-path / --upgraded --plain-stages --clock-at ${tuesdayMorningAt}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${upgraded.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
+    on(forToday.port, {
+      command: `uv run python -m tests.e2e_server --port ${forToday.port} --base-path / --for-today --plain-stages --clock-at ${tuesdayMorningAt}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${forToday.port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+    }),
+    on(noWayBack.port, {
+      command: `uv run python -m tests.e2e_server --port ${noWayBack.port} --base-path / --for-today --plain-stages --clock-at ${tuesdayMorningAt}`,
+      cwd: "..",
+      url: `http://127.0.0.1:${noWayBack.port}/api/health`,
       reuseExistingServer: false,
       timeout: 60_000,
     }),
@@ -952,6 +1014,8 @@ export const allServers = [
     fakeServices(backupKey),
     freshServer(setupMail, "--mail"),
     fakeServices(setupMail, "--accounts 2"),
+    freshServer(setupTidy, "--mail"),
+    fakeServices(setupTidy, "--accounts 2"),
     on(setupZone.port, {
       env: atMoment.env,
       command: `uv run python -m tests.e2e_fresh_server --port ${setupZone.port} --state "${join(tmpdir(), `cockpit-journeys-${setupZone.port}`)}"`,

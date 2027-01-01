@@ -14,6 +14,7 @@ from engine.config.current import load_config_now
 from engine.workspace import init_workspace
 from tests.test_act_draft_api import ACCOUNT, MAILBOX, message
 from tests.test_mailbox_channel import LISTING, ME, servers, uid_commands  # noqa: F401  (the stand-in servers)
+from tests.test_marked_passwords import keep
 
 TOKEN = "t" * 43
 NO_ARCHIVE = [line for line in LISTING if b"\\Archive" not in line]
@@ -97,6 +98,19 @@ def test_a_folder_the_mailbox_doesnt_have_now_or_the_one_it_is_in_changes_nothin
     assert pick(client, act, folder).status_code == 409
     assert unfiled(client, "thread") and kept(client) is None
     assert client.get(f"/api/acts/{act['id']}").json()["pick_folder"] is not None  # another can still be picked
+
+
+def test_a_password_in_the_mailboxs_own_name_waits_for_its_tick_and_the_pick_changes_nothing_without_it(client):
+    act = refused(client)
+    keep(client, "the wifi password", MAILBOX)
+    (code,) = client.get(f"/api/acts/{act['id']}").json()["codes"]
+    got = pick(client, act, "Projects")
+    assert got.status_code == 409 and code["name"] in got.json()["detail"]
+    assert unfiled(client, "thread") and kept(client) is None
+    body = {"folder": "Projects", "fingerprint": act["fingerprint"], "acknowledged": [code["key"]]}
+    done = client.post(f"/api/acts/{act['id']}/archive-folder", json=body)
+    assert done.status_code == 200 and done.json()["status"] == "sent", done.text
+    assert client.mail.ids("Projects") == ["<thread@example.com>"]
 
 
 def test_with_the_mailbox_offline_the_pick_changes_nothing_and_says_why(client, monkeypatch):

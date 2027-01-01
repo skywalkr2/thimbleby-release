@@ -161,6 +161,8 @@ def answer(request: str, stable: str) -> dict[str, Any]:
 
 #: A subject that only says something is ready to view, with no figure in it: a notice, whatever its words suggest.
 _READY_TO_VIEW = re.compile(r"\b(?:is|are)\s+(?:now\s+)?(?:available|ready)\b|\bready to (?:view|download)\b", re.I)
+#: What a header names that is paid: its statement is a bill, also when it only says that it is ready.
+_TO_BE_PAID = re.compile(r"\b(?:cards?|loan|mortgage|bill)\b", re.I)
 
 
 #: A subject that is only a routine, standalone code: set aside.
@@ -203,7 +205,12 @@ def sort_mail(request: str) -> dict[str, Any]:
             word = "notice"  # a routine one-time code on its own
         elif _ACCOUNT_SECURITY.search(subject):
             word = "work"  # it may ask for an action or report a change, so it comes through
-        elif "automated notice" in hints and _READY_TO_VIEW.search(subject) and not re.search(r"\d", subject):
+        elif (
+            "automated notice" in hints
+            and _READY_TO_VIEW.search(subject)
+            and not re.search(r"\d", subject)
+            and not (kind == "bill" and _TO_BE_PAID.search(f"{subject} {row.get('from') or ''}"))
+        ):
             word = "notice"  # an automated "it is ready to view" with nothing owed in its header, whatever its kind
         elif suggested or "written to you alone" in hints:
             word = "work"
@@ -259,6 +266,12 @@ def guess_fit() -> dict[str, Any]:
     """A guess-fit run's answer: nothing is handed over, because a plain rule can't judge whether a to-do is a kind of
     work."""
     return {"summary": "Nothing here is that kind of work.", "ops": [], "by_kind": []}
+
+
+def tidy_facts() -> dict[str, Any]:
+    """The answer of the look at repeated facts: none is joined, because a plain rule can't judge whether two facts mean
+    the same."""
+    return {"summary": "Left the facts as they are.", "ops": []}
 
 
 _TALLY_LINE = re.compile(

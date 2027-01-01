@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from api.schemas import Applied, PromiseCorrection, PromiseView
+from api.schemas import Applied, NewsOff, PromiseCorrection, PromiseView
 from api.scoped import read_scoped
 from engine import promises
 from engine.applier import apply_as_person
@@ -73,7 +73,21 @@ def build_promise_router(ws: Workspace, cfg: Config, store: Store, events: Event
             "fields": fields,
             "read_version": body.read_version,
         }
-        cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Changed on screen"))
+        cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Changed"))
+        events.wrote()
+        return Applied(changeset=cs_id)
+
+    @r.post("/promises/{action_id}/news/off")
+    def news_off(action_id: str, body: NewsOff) -> Applied:
+        """Take one piece of news off a to-do because it is about something else, with Undo. The message it came from
+        stays where it came in, and the assistant learns from it."""
+        if store.read().get("action", action_id) is None:
+            raise HTTPException(
+                status_code=404, detail=said("routes.action_actionid_doesnt_exist", action_id=action_id)
+            )
+        cs_id = guard(
+            lambda: promises.not_about(store, cfg, action_id, body.place, body.read_version, now=worker.now())
+        )
         events.wrote()
         return Applied(changeset=cs_id)
 

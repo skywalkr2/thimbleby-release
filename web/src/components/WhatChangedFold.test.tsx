@@ -67,6 +67,7 @@ const promise = (id: string, over: Partial<S["PromiseView"]> = {}): S["PromiseVi
   owners: [{ id: "PER-2", name: "Robin Sample" }],
   mine: false,
   promised_to: [],
+  promised: false,
   due: "2026-10-16",
   due_words: null,
   due_check: false,
@@ -137,8 +138,8 @@ test("a to-do's owner, promise and day are one meta line, each part a button, wi
   show([change("A", "First thing")]);
   renderApp(<WhatChanged />);
   const line = (await screen.findByRole("button", { name: /^Robin Sample/ })).closest("[data-promise-line]") as HTMLElement;
-  expect(line).toHaveTextContent(`Robin Sample · due ${day("2026-10-16")} · promised to no one`);
-  expect(within(line).getAllByRole("button").map((b) => b.textContent)).toEqual(["Robin Sample", `due ${day("2026-10-16")}`, "promised to no one"]);
+  expect(line).toHaveTextContent(`Robin Sample · due ${day("2026-10-16")} · for no one in particular`);
+  expect(within(line).getAllByRole("button").map((b) => b.textContent)).toEqual(["Robin Sample", `due ${day("2026-10-16")}`, "for no one in particular"]);
   // Nothing is labeled Change, and the field names are not stacked as a list.
   expect(screen.queryByRole("button", { name: /^Change/ })).toBeNull();
   expect(screen.queryByText("Change")).toBeNull();
@@ -180,7 +181,7 @@ test("the day part opens a date picker, and Escape closes the popover without a 
 
 test("the meta line names who it was promised to, and how it is known when that is on file", async () => {
   show([change("A", "First thing")], {
-    "GET promises/ACT-A": () => promise("ACT-A", { promised_to: [{ id: "PER-1", name: "Ana Person" }], basis: "said", said_by: "Ana Person", due: null }),
+    "GET promises/ACT-A": () => promise("ACT-A", { promised_to: [{ id: "PER-1", name: "Ana Person" }], basis: "said", promised: true, said_by: "Ana Person", due: null }),
   });
   renderApp(<WhatChanged />);
   const line = (await screen.findByRole("button", { name: /^promised to Ana Person/ })).closest("[data-promise-line]") as HTMLElement;

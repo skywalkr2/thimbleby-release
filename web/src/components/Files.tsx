@@ -16,6 +16,7 @@ import { PANE_QUERY } from "../lib/widths";
 import { usePluginActions } from "../lib/plugin-actions";
 import { onSide, useSideFilter, useSideOf, useSides } from "../lib/sides";
 import { recordView, viewHref } from "../lib/views";
+import { cut, usePages } from "../lib/pages";
 import { useWords } from "../lib/wording";
 import { ListDetail } from "../ui/ListDetail";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
@@ -31,6 +32,7 @@ import { PageHeader } from "../ui/PageHeader";
 import { Pill } from "../ui/Pill";
 import { Button, ButtonLink } from "../ui/Button";
 import { Actions } from "../ui/Actions";
+import { Paged } from "../ui/Pager";
 import { RowList } from "../ui/RowList";
 import { Row, ExpandableRow } from "../ui/Row";
 import { DefinitionList, Definition } from "../ui/DefinitionList";
@@ -68,7 +70,9 @@ export function Files() {
   }, [everything.length]);
   const shown = everything.filter((f) => onSide(sideOf(f.project), side.choice));
   const beside = useMediaQuery(PANE_QUERY);
-  const choice = useListChoice({ keys: shown.map((f) => f.id), beside, reset: side.choice });
+  const ids = shown.map((f) => f.id);
+  const pages = usePages({ keys: ids, waiting: !files.data });
+  const choice = useListChoice({ keys: cut(ids, pages), beside, reset: side.choice });
   const selected = shown.find((f) => f.id === choice.chosen) ?? null;
 
   return (
@@ -108,11 +112,13 @@ export function Files() {
             ) : shown.length === 0 ? (
               <FilteredEmpty text={t("sides.empty.files", { side: side.named })} label={t("sides.empty.show_all")} onClear={() => side.set("all")} />
             ) : (
+              <Paged by={pages} label={t("files.title")}>
               <RowList>
-                {shown.map((file) => (
+                {cut(shown, pages).map((file) => (
                   <FileRow key={file.id} file={file} project={placeOf(file.project)} side={!!file.project && sides.has(file.project)} choice={choice} kinds={new Set(shown.map((f) => f.kind_label)).size > 1} everySide={side.choice !== "all" && !sideOf(file.project)} />
                 ))}
               </RowList>
+              </Paged>
             )
           }
         </ListState>

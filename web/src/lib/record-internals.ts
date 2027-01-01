@@ -12,7 +12,7 @@ export const HIDDEN_DETAILS: Record<string, ReadonlySet<string>> = {
 /** What the "Edit details" form never offers, by kind of record. */
 export const HIDDEN_IN_FORM: Record<string, ReadonlySet<string>> = {
   question: set("filed_by", "batch", "held_for", "sent_at", "followed_up", "answer", "source", "options", "resolves", "raised_by", "matters_for", "dropped_reason", "asker", "event", "series", "projects", "kind", "links", "status"),
-  fact: set("evidence", "filed_by", "trust", "key", "basis", "said_by", "event", "series", "supersedes", "source", "on_kind", "numbers", "reaches_children", "about", "other_sender", "on", "remind_at"),
+  fact: set("evidence", "more_evidence", "filed_by", "trust", "key", "basis", "said_by", "event", "series", "supersedes", "source", "on_kind", "on_asks", "on_line", "numbers", "reaches_children", "about", "other_sender", "on", "remind_at"),
   event: set("key", "source", "evidence", "trust", "exceptions", "delivery", "plain", "people", "proposed_guests", "reminder", "alarm_minutes", "captured_at", "captured_dates", "prep", "series", "response", "invitation", "organizer", "attendees", "cancelled", "free"),
   note: set("question", "source", "filed_by", "trust"),
   rule: set("origin", "trust", "check", "applies_to", "constrains", "source", "evidence", "learned_at", "kept_by", "kept_at", "reviewed_at", "more_evidence", "discard_reason", "status"),

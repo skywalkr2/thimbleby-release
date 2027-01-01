@@ -8,11 +8,12 @@ Nothing is refused for naming it."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from engine import ops as op_models
-from engine.applier import release
+from engine.applier import _on_trial, apply_as_person, release
 from engine.names import People
 from engine.next_steps import add_project
 from engine.storage import Store
@@ -136,7 +137,7 @@ def person_samples(open_action: str = "ACT-0") -> dict[str, dict]:
 
 #: Ops with a project or person reference that no answer to an input names a new record with, and why.
 NOT_FROM_AN_ANSWER = {
-    "act.draft": "a draft's recipient is read by its channel, which takes only people on file",
+    "act.draft": "its recipients are a list of their own, tried below",
     "person.same": "it is the person's own word on two people on file",
     "area.reader": "it is the person's own choice on the page of an area on file",
     "file.add": "a file is the person's own upload, never an answer's step",
@@ -280,3 +281,49 @@ def test_someone_not_added_leaves_one_question_that_fills_all_that_waits_for_the
     action = store.read().get("action", ops[1]["records"][0]["id"]).data
     assert [o["person"] for o in action["owners"]] == [who] and action["status"] == "open"
     assert store.read().get("question", asked[0].id).data["status"] != "open"
+
+
+def _sends(to: str) -> dict:
+    return {
+        "op": "act.draft",
+        "channel": "copy",
+        "target": {"kind": "message", "action": "send", "recipients": [{"person": to}]},
+        "parts": {"subject": "The stall plan", "body": "Here is the plan."},
+    }
+
+
+def test_a_message_to_somebody_the_same_change_adds_comes_in_with_what_names_it(env):
+    """S-3270: the trial run knows who an earlier step added, so a later step may name the message."""
+    ws, cfg, store = env
+    steps = [
+        NEW_PERSON,
+        _sends("$new:0"),
+        {"op": "act.edit", "id": "$new:1", "read_version": 1, "parts": {"subject": "The plan", "body": "Here it is."}},
+    ]
+    made = apply_as_person(store, cfg, steps, "Write to somebody new")
+    done = store.read().get("changeset", made).data["ops"]
+    assert [step["status"] for step in done] == ["applied"] * 3, [step.get("reason") for step in done]
+    (act,) = store.read().list("act")
+    (added,) = [p for p in store.read().list("person") if p.data["full_name"] == ROWAN]
+    assert [r["person"] for r in act.data["target"]["recipients"]] == [added.id]
+
+
+def test_a_step_refused_for_an_earlier_one_gives_that_ones_own_reason(env):
+    """S-3270"""
+    ws, cfg, store = env
+    twice = _sends("$new:0")
+    twice["target"]["recipients"] *= 2
+    edit = {"op": "act.edit", "id": "$new:1", "read_version": 1, "parts": {"body": "Hello."}}
+    made, done = apply(store, cfg, [NEW_PERSON, twice, edit], actor="pm", confirmed=True)
+    assert done[1:] == ["refused", "refused"]
+    assert "a recipient is listed twice" in store.read().get("changeset", made).data["ops"][2]["reason"]
+
+
+def test_who_a_trial_step_adds_is_known_to_that_trial_alone(env):
+    """S-3270: a trial is rolled back, so nothing outside it may know somebody it added."""
+    ws, cfg, store = env
+    people = People(store, cfg)
+    trial = _on_trial(SimpleNamespace(people=people), people)
+    trial.people.add("PER-999999", {"full_name": ROWAN})
+    assert trial.people.resolve(ROWAN).person == "PER-999999"
+    assert people.resolve(ROWAN).person is None and "PER-999999" not in people.records

@@ -460,6 +460,31 @@ test("the review of a mail names it and says each thing recorded from it, with a
   expect(before(mail, made) && before(made, question)).toBe(true);
 });
 
+test("a to-do made and told more about in one mail stands once, as its own row or in the list above (S-3207)", async () => {
+  const record = { kind: "action", id: "ACT-1" };
+  const ops = [op(0, { op: "action.add", title: "Send the cover files", record }), op(1, { op: "action.news", title: "Send the cover files", record }), op(2, { op: "glossary.add", status: "held", title: "Glossary: Tidemark" })];
+  fakeApi({ "GET changes/REQ-1": () => changeOf("REQ-1", "CS-1", ops) });
+  const shown = (items: Line[]) => renderApp(<BatchDetail line={{ ...batch, title: MAIL, changesets: [], items }} />);
+  const { unmount } = shown([waitingWord(2), { ...item, text: "Send the cover files", op: 0, record }]);
+  await waitFor(() => expect(document.querySelector("[data-recorded] [aria-busy]")).toBeNull());
+  expect(screen.getAllByText("Send the cover files")).toHaveLength(1);
+  expect(screen.queryByRole("list", { name: "Already recorded" })).toBeNull();
+  expect(screen.queryByText("Nothing was recorded from it yet.")).toBeNull();
+  unmount();
+  shown([waitingWord(2)]);
+  expect((await screen.findByRole("list", { name: "Already recorded" })).querySelectorAll("li")).toHaveLength(1);
+});
+
+test("news that couldn't be added to a to-do I have says why and opens it, and never offers a second one (S-3207)", () => {
+  fakeApi({});
+  const row = { ...item, key: "item:CS-1:3", what: "refused" as const, op: 3, text: "Add news to 'Send the cover files'", record: { kind: "action", id: "ACT-1" }, not_added: { why: "words" } };
+  renderApp(<BatchDetail line={{ ...batch, title: MAIL, changesets: [], items: [row as Line] }} />);
+  expect(screen.getByText("The words it rested on couldn't be found in what was read.")).toBeInTheDocument();
+  expect(screen.getByText("Nothing was changed. Open the to-do to change it yourself, or leave it.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Open the to-do/ })).toBeInTheDocument();
+  expect(screen.queryByText(/Add it as a to-do/)).toBeNull();
+});
+
 test("a mail nothing was recorded from says so before what waits, and a read that failed says nothing of it (S-2740)", async () => {
   fakeApi({ "GET changes/REQ-1": () => changeOf("REQ-1", "CS-1", [op(3, { op: "glossary.add", status: "held", title: "Glossary: Tidemark" })]) });
   const { unmount } = renderApp(<BatchDetail line={{ ...batch, title: MAIL, changesets: [], items: [waitingWord(3)] }} />);
@@ -627,4 +652,26 @@ test("a to-do that couldn't be saved leaves the row as it was, with the way on s
   expect(screen.queryByText("Added to your to-dos")).toBeNull();
   expect(screen.getByRole("button", { name: "Add as a to-do: Bring the signed form" })).toBeEnabled();
   expect(calls.some((c) => c.route === "POST changesets/dismiss")).toBe(false);
+});
+
+test("each row that couldn't be added says why in plain words, or in the app's own sentence (S-3230)", () => {
+  fakeApi({});
+  const missed: Line = { ...item, key: "item:CS-4:0", what: "refused", text: "Bring the signed form", not_added: { why: "words", said: null } };
+  const later: Line = { ...missed, key: "item:CS-4:1", op: 1, text: "Book the van", not_added: { why: "said", said: "A later try at the same request replaced this." } };
+  renderApp(<BatchDetail line={{ ...batch, items: [missed, later] }} />);
+  expect(screen.getByRole("listitem", { name: "Bring the signed form" })).toHaveTextContent("The words it rested on couldn't be found in what was read.");
+  expect(screen.getByRole("listitem", { name: "Book the van" })).toHaveTextContent("A later try at the same request replaced this.");
+});
+
+test.each([
+  ["applied", true],
+  ["refused", false],
+] as const)("sending a review back offers undoing first only when something was done: %s (S-3230)", async (status, offered) => {
+  fakeApi({ "GET changes/REQ-1": () => ({ id: "REQ-1", changeset: { id: "CS-1", ops: [{ op: "action.add", status }] } }) });
+  renderApp(<BatchDetail line={{ ...batch, request: "REQ-1", changeset: "CS-1" }} sendBack />);
+  await screen.findByRole("button", { name: "Send correction" });
+  if (offered) expect(await screen.findByRole("checkbox", { name: "Undo what it did first" })).toBeInTheDocument();
+  else {
+    await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Undo what it did first" })).toBeNull());
+  }
 });

@@ -77,6 +77,24 @@ describe.each(THEMES)("%s", (theme) => {
     }
   });
 
+  test("a block on the calendar reads in every color, at rest, under the pointer and chosen", () => {
+    const sheet = read("components/Schedule.module.css");
+    const tint = (selector: string) => {
+      const found = new RegExp(`\\n${selector.replace(/[.[\]-]/g, "\\$&")} \\{ background: color-mix\\(in srgb, var\\(--cal\\) (\\d+)%, var\\(--surface\\)\\)`).exec(sheet);
+      expect(found, selector).not.toBeNull();
+      return Number(found![1]) / 100;
+    };
+    const mixed = (mark: string, share: number) =>
+      "#" + [1, 3, 5].map((i) => Math.round(parseInt(c(mark).slice(i, i + 2), 16) * share + parseInt(c("--surface").slice(i, i + 2), 16) * (1 - share)).toString(16).padStart(2, "0")).join("");
+    expect(sheet).toMatch(/\n\.block:hover :is\(\.line, \.staleNote\) \{ color: var\(--text\); \}/);
+    for (const kind of [".block[data-color]", ".block[data-side-slot]"]) {
+      for (const mark of MARKS) {
+        expect(contrast(c("--text-muted"), mixed(mark, tint(kind))), `${mark} at rest`).toBeGreaterThanOrEqual(AA);
+        expect(contrast(c("--text"), mixed(mark, tint(`${kind}:hover`))), `${mark} under the pointer`).toBeGreaterThanOrEqual(AA);
+      }
+    }
+  });
+
   test("text on the accent and on a danger fill is AA, hover included", () => {
     expect(contrast(c("--text-on-accent"), c("--accent"))).toBeGreaterThanOrEqual(AA);
     expect(contrast(c("--text-on-accent"), c("--accent-hover"))).toBeGreaterThanOrEqual(AA);

@@ -74,7 +74,8 @@ from api.view_routes import build_view_router
 from api.waiting_routes import build_waiting_router
 from api.watch_routes import build_watch_router
 from api.week_ahead_routes import build_week_ahead_router
-from engine import __version__, build_info, outside_ledger, problems, report_send, slow_screens
+from api.whats_new_routes import build_whats_new_router
+from engine import __version__, build_info, id_words, outside_ledger, problems, report_send, slow_screens, whats_new
 from engine.ai.router import Router
 from engine.brand import LOGO_TYPES, logo_path
 from engine.config import Config
@@ -212,6 +213,9 @@ def create_app(
 
     move_memberships(store)  # a person's per-side values move onto their side memberships, once
     link_sides(store, cfg)  # a side from before the link gets its organization, once
+    from engine import companies
+
+    companies.move_stored(store, cfg)  # a company kept among the people for its mail is an organization, once
     from engine.intake import place_stored
     from engine.sender_rules import move_stored as move_sender_rules
 
@@ -325,6 +329,11 @@ def create_app(
         kept_files.clear_same(ws.private_dir, store.read())
     except Exception as err:  # never stops the app from starting
         log.warning("Couldn't clear the copies opened earlier: %s", err)
+    if cfg.server.mode != "hosted":
+        try:
+            whats_new.settle(ws)
+        except OSError as err:  # never stops the app from starting
+            log.warning("Couldn't keep which version's news was seen: %s", err)
     instance = uuid.uuid4().hex
     dist = ui_dist if ui_dist is not None else UI_DIST
 
@@ -357,7 +366,8 @@ def create_app(
     @inner.exception_handler(HTTPException)
     async def refuse_unfit_wording(request: Request, err: HTTPException) -> Any:
         """While the wording check is on, an error message the screen would show that names a file, a key or a command
-        fails the response with the problem found, so it is fixed where it was written. Otherwise the usual answer."""
+        fails the response with the problem found, so it is fixed where it was written. Otherwise the usual answer, with
+        no record's number in it: the message shows at the foot of the screen, where nobody can use one."""
         problem = refusal(err.detail) if isinstance(err.detail, str) else None
         if problem is not None:
             log.error("Refused to send an error message: %s", problem)
@@ -369,6 +379,9 @@ def create_app(
                 detail=err.detail,
                 headers={**(err.headers or {}), "X-Cockpit-Needs": "look-again"},
             )
+        elif isinstance(err.detail, str) and id_words.ID.search(err.detail):
+            plain = id_words.without_ids(err.detail, store.read(), id_words.prefixes(store.plugins.records))
+            err = HTTPException(status_code=err.status_code, detail=plain, headers=err.headers)
         return await http_exception_handler(request, err)
 
     @inner.exception_handler(RequestValidationError)
@@ -565,6 +578,7 @@ def create_app(
             heavy_day_from=cfg.ui.today.heavy_day_from,
             group_rows=cfg.ui.today.group_rows,
             twin_window_minutes=cfg.ui.twin_window_minutes,
+            list_rows=cfg.ui.list_rows,
             short_wait_minutes=cfg.ui.short_wait_minutes,
             time_format=cfg.ui.time_format,
             time_step=cfg.ui.time_step,
@@ -640,6 +654,7 @@ def create_app(
     inner.include_router(build_erase_router(ws, cfg, store, worker, on_erased, let_go))
     inner.include_router(build_desktop_router(ws, cfg))
     inner.include_router(build_update_router(ws, events, cfg, on_update))
+    inner.include_router(build_whats_new_router(ws, events, cfg))
     inner.state.worker = worker
     inner.state.store = store
     events.opened()

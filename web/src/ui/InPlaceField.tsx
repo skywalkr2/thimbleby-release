@@ -4,6 +4,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useWords } from "../lib/wording";
 import { Button } from "./Button";
+import { ChangeButton, ValueLine } from "./DefinitionList";
 import { Select } from "./Select";
 import styles from "./InPlaceField.module.css";
 
@@ -77,25 +78,25 @@ export function InPlaceField(props: {
 
   if (!open) {
     return (
-      <div className={styles.field} data-in-place="">
-        <div className={styles.shown}>{props.shown}</div>
-        <Button
-          ref={change}
-          variant="quiet"
-          size="sm"
-          className={styles.change}
-          disabled={props.disabled}
-          aria-label={t("in_place.change_named", { label: props.label })}
-          onClick={() => {
-            setDraft(props.value);
-            setBefore(props.value);
-            setTried(false);
-            props.onOpen?.();
-            setOpen(true);
-          }}
+      <div data-in-place="">
+        <ValueLine
+          after={
+            <ChangeButton
+              ref={change}
+              disabled={props.disabled}
+              label={t("in_place.change_named", { label: props.label })}
+              onClick={() => {
+                setDraft(props.value);
+                setBefore(props.value);
+                setTried(false);
+                props.onOpen?.();
+                setOpen(true);
+              }}
+            />
+          }
         >
-          {t("in_place.change")}
-        </Button>
+          {props.shown}
+        </ValueLine>
       </div>
     );
   }

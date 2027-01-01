@@ -49,7 +49,7 @@ test("what the assistant did is one menu entry and one title with three tabs, ea
 test("the Handled for you tab counts only the work taken care of: the items not read yet are their own line, never in the count (S-1683)", async ({ page }) => {
   const unread = Array.from({ length: 3 }, (_, n) => ({ id: `REQ-u${n}`, title: `Welcome mail ${n + 1}`, source: "Inbox", source_id: "m", side: null, at: "2026-10-11T08:30:00+00:00", reading: "not_read" }));
   await page.route(/\/api\/handled\/work\?/, (route) =>
-    route.fulfill({ json: { query: "", kept_days: 30, page_rows: 25, counts: { work: 0, set_aside: 0, read: 0, today: 0 }, days: [], unread } }),
+    route.fulfill({ json: { query: "", kept_days: 30, counts: { work: 0, set_aside: 0, read: 0, today: 0 }, days: [], unread } }),
   );
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("?token=e2e-token#work/handled");

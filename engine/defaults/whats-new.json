@@ -1,0 +1,78 @@
+[
+  {
+    "version": "0.1.1",
+    "date": "2027-01-01",
+    "highlights": [
+      {
+        "title": "Today answers in place",
+        "words": "Done finishes a to-do on its own line. Got it puts a payment reminder away, and the payment stays on your Timeline. Undo takes either back.",
+        "picture": null
+      },
+      {
+        "title": "A line for each to-do due today",
+        "words": "What is due today stands on Today in its own words, with Done beside it. When there are more than three, one line opens the rest.",
+        "picture": null
+      },
+      {
+        "title": "The same fact is kept once",
+        "words": "When a second message says what is already on file, it becomes one more source of that fact. Repeats from before are brought together, and Undo splits them again.",
+        "picture": null
+      },
+      {
+        "title": "Only words of your own are learned",
+        "words": "Big shops, state codes and everyday abbreviations no longer fill the list of words the assistant learned, and a word that never comes up again leaves it by itself, with Undo.",
+        "picture": null
+      },
+      {
+        "title": "Notices leave nothing behind",
+        "words": "An invitation to a tool you already use, a reward or a failed automatic check saves no fact. A day, an amount or a number to quote in one still does.",
+        "picture": null
+      },
+      {
+        "title": "Companies have a list of their own",
+        "words": "Companies you write to stand beside your people, each with what is open and when you were last in touch. Two entries for one company can be joined.",
+        "picture": null
+      },
+      {
+        "title": "A week always looks like a week",
+        "words": "Week and the work week show their days side by side, also when nothing has a set time. In a narrow window they are a list by day.",
+        "picture": null
+      },
+      {
+        "title": "A question can wait",
+        "words": "Answer \"not yet\", or say what has to happen first, and it is asked again in a few days or when there is news.",
+        "picture": null
+      },
+      {
+        "title": "Projects show the days they really have",
+        "words": "When your mail or notes say that a project began, was published or was finished, that day stands on its page and on the Timeline.",
+        "picture": null
+      },
+      {
+        "title": "Long lists come in pages",
+        "words": "Previous and Next stand at the foot of a long list, and the way back from a row opens the page you left. How many rows a page holds is under Settings, Appearance.",
+        "picture": null
+      },
+      {
+        "title": "A busy side stays readable on the Timeline",
+        "words": "It keeps its lane, with a count for each week that opens that week there. Details show beside the lanes, and a payment in two calendars shows once.",
+        "picture": null
+      },
+      {
+        "title": "Pasted words ask before they drop anything",
+        "words": "When words you paste into a hand-in would drop a to-do or end a project, it waits for your yes. What you type yourself still counts at once.",
+        "picture": null
+      },
+      {
+        "title": "A bill with an uncertain day stays in sight",
+        "words": "When a bill doesn't say when it is due, last month's day is shown to check, on Today and on the Schedule, until you keep or change it.",
+        "picture": null
+      },
+      {
+        "title": "An add-on's button can do less",
+        "words": "It can't change a permission, a spending limit or a message that is ready to go, and you still see each change before you press Apply.",
+        "picture": null
+      }
+    ]
+  }
+]

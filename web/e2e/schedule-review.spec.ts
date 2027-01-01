@@ -53,7 +53,7 @@ async function openView(page: Page, key: "1" | "2" | "3" | "4" | "5", day: strin
   if (key !== "5") await expect(page.locator("main [data-day]").first()).toBeAttached(LOAD);
   await expect(page.locator("main [data-skeleton]")).toHaveCount(0, LOAD);
   const here = key === "5" ? "main [data-timeline]" : key === "4" ? "main [data-month]" : "main [data-grid]";
-  // A week with nothing in it (the current one, on a day off) shows the list, not the grid: the grid is waited for on the week of the day.
+  // A week with nothing in it (the current one, on a day off) shows its days with no hours, not the grid: the grid is waited for on the week of the day.
   if (key === "4" || key === "5") await expect(page.locator(here).first()).toBeVisible(LOAD);
   // Forward by the view's unit until the day is on the screen (Day shows one day: go by day).
   for (let n = 0; n < 40 && key !== "5" && (await page.locator(`main [data-day="${day}"]`).count()) === 0; n += 1) {
@@ -768,7 +768,13 @@ test.describe("the Schedule, as the review used it", () => {
     await expect(page.getByRole("menuitem", { name: "Call it off" })).toHaveCount(0);
     await page.keyboard.press("Escape");
     // The Timeline's key names the app's own calendar, as the pane does, and not only "Calendar entry".
+    // The tests before this one filled the week, so it shows as a count: the key names what is in it once it is open.
     await openView(page, "5", day);
+    const weeks = page.locator("main [data-week-count]");
+    await expect(weeks.first()).toBeVisible(LOAD);
+    const first = (await weeks.evaluateAll((all) => all.map((w) => w.getAttribute("data-week-count")!))).filter((start) => start <= day).sort().at(-1)!;
+    await page.locator(`main [data-week-count="${first}"]`).first().click();
+    await expect(page.locator(`main [data-week-open="${first}"]`)).toContainText("Shed clear-out");
     await expect(page.locator('main [aria-label="Key"]')).toContainText("The app's own calendar", LOAD);
   });
   test("S-0368: the reviewer's steps: a one-time meeting already past today, on a business side, opened from the Weekdays view and called off from its pane", async ({ page }) => {

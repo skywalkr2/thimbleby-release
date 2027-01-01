@@ -4,12 +4,13 @@
 // opens the entry's details, as a block of the grid does.
 import { foldIdentical, minutesOf, SHORT } from "../lib/calendar";
 import { dayLong, wallTime, weekdayLong } from "../lib/dates";
+import { entryFoldKey } from "../lib/entry-fold";
 import { useWords } from "../lib/wording";
 import { GroupLabel } from "../ui/GroupLabel";
 import { Icon } from "../ui/Icon";
 import { MarkDot, type CalendarColor } from "../ui/MarkDot";
 import { SideMark } from "../ui/SideMark";
-import { calendarsOf, calendarWords, copiesWords, entryKey, entryTitle, type Calendars, type Entry } from "./ScheduleEntry";
+import { calendarsOf, calendarWords, copiesWords, entryKey, entryLink, entryTitle, ofNoCalendar, opensSource, type Calendars, type Entry } from "./ScheduleEntry";
 import { clashCards, clashName, clashReason, type DayEntries } from "./ScheduleGrid";
 import styles from "./Schedule.module.css";
 
@@ -37,40 +38,52 @@ export function ScheduleList(props: {
   const { t, tn } = useWords();
   const slotOf = (side: string | null | undefined) => props.calendars.side?.(side)?.slot ?? null;
   // With several sides a row's mark and its words say its side (never an account's address); with one, its calendar.
-  const colorOf = (entry: Entry): CalendarColor | null => (props.calendars.bySide || entry.own || entry.kind === "due" ? null : ((props.calendars.color(entry.source) as CalendarColor | undefined) ?? null));
+  const colorOf = (entry: Entry): CalendarColor | null => (props.calendars.bySide || entry.own || ofNoCalendar(entry) ? null : ((props.calendars.color(entry.source) as CalendarColor | undefined) ?? null));
   // An entry of a calendar that needs signing in again says it may be out of date, as the grid's entries do.
-  const stale = (entry: Entry) => !entry.own && entry.kind !== "due" && !!props.calendars.stale?.(entry.source);
-  const open = (entry: Entry, date: string, count = 1, heldIn = count) => (
-    <button
-      type="button"
-      className={styles.listButton}
-      data-entry-key={entryKey(entry, date)}
-      data-kind={entry.kind}
-      data-selected={props.selected === entryKey(entry, date) ? "" : undefined}
-      data-stale={stale(entry) ? "" : undefined}
-      onClick={() => props.onOpen(entry, date)}
-    >
-      <span className={styles.listLead} aria-hidden="true">
-        {slotOf(entry.side) !== null ? <MarkDot kind="side" slot={slotOf(entry.side) as number} /> : <MarkDot kind="calendar" color={colorOf(entry)} />}
-      </span>
-      <span className={styles.listMain}>
-        <span className={entry.cancelled ? `${styles.listTitle} ${styles.struck}` : styles.listTitle}>
-          {entryTitle(entry, t)}
-          {count > 1 && (
-            <>
-              {" "}
-              <span className={styles.times}>· {copiesWords(count, heldIn, t)}</span>
-            </>
-          )}
+  const stale = (entry: Entry) => !entry.own && !ofNoCalendar(entry) && !!props.calendars.stale?.(entry.source);
+  const open = (entry: Entry, date: string, count = 1, heldIn = count) => {
+    const attrs = {
+      className: styles.listButton,
+      "data-entry-key": entryKey(entry, date),
+      "data-kind": entry.kind,
+      "data-state": entry.kind === "due" ? entry.state : undefined,
+      "data-selected": props.selected === entryKey(entry, date) ? "" : undefined,
+      "data-stale": stale(entry) ? "" : undefined,
+    };
+    const inner = (
+      <>
+        <span className={styles.listLead} aria-hidden="true">
+          {slotOf(entry.side) !== null ? <MarkDot kind="side" slot={slotOf(entry.side) as number} /> : <MarkDot kind="calendar" color={colorOf(entry)} />}
         </span>
-        <span className={styles.listMeta}>
-          <span>{[rangeWords(entry, t), entry.where ?? "", slotOf(entry.side) !== null ? "" : calendarWords(entry, props.calendars, t)].filter(Boolean).join(" · ")}</span>
-          {slotOf(entry.side) !== null && <SideMark side={entry.side} />}
-          {stale(entry) && <span className={styles.staleNote} data-stale-note="">{t("schedule.entry.stale_short")}</span>}
+        <span className={styles.listMain}>
+          <span className={entry.cancelled ? `${styles.listTitle} ${styles.struck}` : styles.listTitle}>
+            {entryTitle(entry, t)}
+            {count > 1 && (
+              <>
+                {" "}
+                <span className={styles.times}>· {copiesWords(count, heldIn, t)}</span>
+              </>
+            )}
+          </span>
+          <span className={styles.listMeta}>
+            <span>{[rangeWords(entry, t), entry.where ?? "", slotOf(entry.side) !== null ? "" : calendarWords(entry, props.calendars, t)].filter(Boolean).join(" · ")}</span>
+            {slotOf(entry.side) !== null && <SideMark side={entry.side} />}
+            {stale(entry) && <span className={styles.staleNote} data-stale-note="">{t("schedule.entry.stale_short")}</span>}
+          </span>
         </span>
-      </span>
-    </button>
-  );
+      </>
+    );
+    const link = entryLink(entry);
+    return link ? (
+      <a {...attrs} href={link}>
+        {inner}
+      </a>
+    ) : (
+      <button type="button" {...attrs} aria-haspopup={opensSource(entry) ? "dialog" : undefined} onClick={() => props.onOpen(entry, date)}>
+        {inner}
+      </button>
+    );
+  };
   // Each day's rows in order, a clash being one row; days with nothing on them are not rows, they are one line at the end.
   const days = props.days.map((d) => {
     const spans = d.timed.map((e) => {
@@ -80,7 +93,7 @@ export function ScheduleList(props: {
     const clashes = clashCards(d, spans);
     const clashing = new Set(clashes.flatMap((c) => c.items));
     const rows: Row[] = [
-      ...foldIdentical(d.all_day, (e) => [e.kind, e.title, e.own, e.source, e.cancelled].join("|")).map(({ item, count, items }): Row => ({ type: "entry", entry: item, at: -1, count, heldIn: calendarsOf(items) })),
+      ...foldIdentical(d.all_day, (e) => `${entryFoldKey(e)}|${e.source}`).map(({ item, count, items }): Row => ({ type: "entry", entry: item, at: -1, count, heldIn: calendarsOf(items) })),
       ...spans.filter((s) => !clashing.has(s.item)).map((s): Row => ({ type: "entry", entry: s.item, at: s.start })),
       ...clashes.map((c): Row => ({ type: "clash", entries: c.items, heading: clashReason(c, t), name: clashName(c, t, tn), at: c.start })),
     ].sort((a, b) => a.at - b.at);

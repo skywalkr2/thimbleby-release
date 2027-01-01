@@ -15,6 +15,7 @@ invariants:
       - file.forget
       - person.forget
       - person.same
+      - organization.same
       - area.reader
       - person.keep_offer
       - person.facts_side
@@ -114,11 +115,18 @@ invariants:
   reply-not-owed:
     ops:
       - action.add
-    line: A reply owed is the person's own, and none is owed to automatic mail, mail the person sent or a message that says no reply is needed.
+    line: A reply owed is the person's own, one for each message, and none is owed to automatic mail, mail the person sent or a message that says no reply is needed.
     seed: >-
       Mark an action as a reply owed only for a message that asks the person something and is for them. Automatic
-      mail, mail the person sent and a message that says no reply is needed owe nothing, and a reply owed is never
-      owned by someone else. Leave the action out, or record what the message says as a fact.
+      mail, mail the person sent and a message that says no reply is needed owe no reply: what they give the person to
+      do is a plain action. A reply owed is never owned by someone else, and one message is owed one reply.
+  reply-settled:
+    ops:
+      - action.add
+    line: A reply owed that the person's own sent message ended, and that someone has changed since, isn't added again from that message.
+    seed: >-
+      The message being read is one the person sent, and it already ended the reply they owed. Somebody has changed
+      that to-do since, so leave it as it is: don't add the same reply again because of what was sent.
   from-deleted-mail:
     ops:
       - action.add
@@ -166,6 +174,7 @@ invariants:
     ops:
       - note
       - fact
+      - fact.join
       - event.add
       - event.set
       - event.guests
@@ -234,7 +243,7 @@ invariants:
       creates it before the op that names it. If the op it names is refused, or waits for the person, or doesn't
       create a record, the op that names it is refused too, so leave the dependent op out then.
   record-changed:
-    ops: [text.accept, text.discard, record.delete]
+    ops: [text.accept, text.discard, record.delete, fact.join]
     line: A record that changed since it was read is refused; the op must rest on its current version.
     seed: >-
       An op that names a record or a version must rest on the state you were shown. If it has changed or gone since,

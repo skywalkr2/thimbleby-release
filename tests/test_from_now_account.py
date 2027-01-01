@@ -340,6 +340,35 @@ def test_start_leaves_out_a_folder_that_is_turned_off(account):
     assert _states(store, inbox.id) == {"queued"} and _states(store, other.id) == {"needs_you"}
 
 
+def test_a_folder_turned_off_has_no_line_of_its_own_beside_its_accounts(account):
+    """S-3166: two folders hold mail and one is off: the line counts the one that is on, and there is one line."""
+    ws, cfg, store, inbox, other = _held_for_the_account(account)
+    with store.transaction() as tx:
+        for source in (inbox, other):
+            for r in _taken(store, source.id):
+                tx.update("request", r.id, {"awaits_reach": False}, source_intake._GO, read_version=r.version)
+    for off, on in ((inbox, other), (other, inbox)):
+        off.enabled, on.enabled = False, True
+        (line,) = _lines(ws, cfg, store)
+        assert line.sources == [on.id] and line.count == len(_taken(store, on.id))
+
+
+def test_a_late_message_never_starts_what_a_folder_holds_for_its_own_start(account):
+    """S-3166: mail dated inside the folder's first two weeks that only a later read delivers joins what is held."""
+    from tests.test_first_sign_in import from_person
+
+    ws, cfg, store = account
+    inbox, other = cfg.watch.sources
+    cfg.ai.budgets.confirm_above_usd = 1000.0
+    refresh(ws, store, cfg, inbox.id, NOW)
+    source_intake.start_account(ws, store, cfg, inbox.id, by="the-person")
+    refresh(ws, store, cfg, other.id, NOW)
+    held = _taken(store, other.id)
+    other.settings["items"].append(from_person("late", 2, 0, now=NOW))
+    refresh(ws, store, cfg, other.id, NOW + timedelta(hours=1))
+    assert _states(store, other.id) == {"needs_you"} and len(_taken(store, other.id)) == len(held) + 1
+
+
 def test_one_start_covers_a_mailbox_connected_by_its_password_and_the_folders_read_beside_it(account):
     ws, cfg, store, inbox, sent = _held_for_the_account(account)
     inbox.account = sent.account = None
@@ -362,3 +391,27 @@ def test_what_a_folder_still_holds_once_its_account_was_started_has_its_own_star
     source_intake.start_account(ws, store, cfg, line.source, by="the-person")
     assert _states(store, other.id) == {"queued"} and _lines(ws, cfg, store) == []
     assert not source_intake.reach_unanswered(cfg, store, other)
+
+
+def _told(ws, store, cfg, now):
+    """How today stands with the account's folders: what the brief lacks, and what the header says is behind."""
+    from engine import acquisition, brief_coverage
+
+    found = acquisition.snapshot(store, cfg, now)
+    day = brief_coverage.of_snapshot(store, cfg, found, now)
+    return {s.source: s.why for s in day.sources if s.source in day.gaps}, found.standing.behind
+
+
+def test_older_mail_waiting_for_the_choice_is_the_briefs_one_gap_and_nothing_once_it_is_put_off(account):
+    """S-3120"""
+    ws, cfg, store = account
+    inbox, other = cfg.watch.sources
+    for source in (inbox, other):
+        refresh(ws, store, cfg, source.id, NOW)
+    gaps, behind = _told(ws, store, cfg, NOW)
+    assert set(gaps.values()) == {"choice"} and len(behind) == len(gaps)
+    for source in (inbox, other):
+        source_intake.answer_full_read(ws, store, cfg, source.id, 0, NOW, by="the-person")
+        assert source_intake.full_read_later(cfg, store, source)
+    assert _told(ws, store, cfg, NOW) == ({}, [])
+    assert _states(store, inbox.id) == {"needs_you"}, "the mail still waits, for when they choose"

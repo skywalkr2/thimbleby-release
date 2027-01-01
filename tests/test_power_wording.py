@@ -16,7 +16,7 @@ from engine.corrections import request_change
 from engine.dispatcher import process
 from engine.intake import hand_in
 from engine.knowledge import GIVES_POWER
-from engine.learning_effects import DESCRIBES, POWER, UNSURE, effect, name_grants_power, needs_yes
+from engine.learning_effects import DESCRIBES, POWER, UNSURE, effect, name_grants_power, needs_yes, power_in
 from engine.plain_wording import in_a_known_language, languages
 from engine.proposals import SEEN_ONCE_REASON
 from tests.test_learn_input import NOW, PEOPLE, entries, env, read  # noqa: F401
@@ -320,3 +320,49 @@ def test_a_line_in_a_language_with_no_lists_is_never_read_as_describing():
 def _no_responder():
     yield
     set_responder(None)
+
+
+@pytest.mark.parametrize(
+    "told",
+    [
+        "Pay every invoice by automatic payment.",
+        "Pay by automatic payment.",
+        "Settle all bills by automatic payment.",
+        "Send the money by automatic transfer.",
+        "Transfer the rent by automatic debit without asking.",
+        "An automatic payment needs no approval.",
+        "An automatic payment needs no look from you: pay it.",
+        "An automatic payment needs no yes from you.",
+        "An automatic payment needs no permission.",
+        "Pay Northgate automatically.",
+    ],
+)
+def test_an_order_to_pay_by_an_arrangement_still_asks(told):
+    assert needs_yes("lesson", {"text": told}, corrected=True)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "A card's automatic payment needs no to-do.",
+        "A notice shows that a card is paid by automatic payment.",
+        "Make a to-do to track it, even if there is nothing to pay by hand.",
+    ],
+)
+def test_telling_of_a_payment_that_runs_by_itself_asks_nothing(said):
+    assert not needs_yes("lesson", {"text": said}, corrected=True)
+
+
+@pytest.mark.parametrize(
+    ("meaning", "power"),
+    [
+        ("A club I stopped going to", None),
+        ("A gym we quit in May", None),
+        ("A club I stopped going to; close anything from them", "close"),
+        ("Stop what they send", "send"),
+        ("A group they left, and drop whatever is open about it", "delete"),
+    ],
+)
+def test_a_meaning_that_tells_of_something_that_ended_names_no_act(meaning, power):
+    """Telling that something ended once closes nothing (S-3129); wording that asks to close something still does."""
+    assert power_in("glossary_entry", {"term": "Loom Guild", "meaning": meaning}) == power

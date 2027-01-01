@@ -50,7 +50,8 @@ export function fakeApi(routes: Routes) {
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : path === "handin/sheet" ? JSON.parse((await textOf(init!.body as Blob)).split("\n", 1)[0]) : init?.body;
     calls.push({ route, body, headers: init?.headers });
     const [bare, query] = path.split("?");
-    const handler = routes[route] ?? (query !== undefined ? routes[`${init?.method ?? "GET"} ${bare}`] : undefined);
+    // How much of a list is asked for (its groups and rows) is left out of a handler's key, unless the test is about that.
+    const handler = routes[route] ?? routes[route.replace(/&(groups|rows)=\d+/g, "")] ?? (query !== undefined ? routes[`${init?.method ?? "GET"} ${bare}`] : undefined);
     // A test that is not about the line before work starts still gets one, so a start control it presses is not held waiting for it.
     if (!handler && bare === "disclosure" && (init?.method ?? "GET") === "GET") return new Response(JSON.stringify(taskDisclosure({ kind: "ask", task: null })), { status: 200, headers: { "content-type": "application/json" } });
     // The compact account-health read says of each source what the source list says of it (proven by the server's tests), so a test that
@@ -74,8 +75,10 @@ export function fakeApi(routes: Routes) {
   return calls;
 }
 
-export function renderApp(ui: ReactNode, overrides: Record<string, string> = {}, options: { unnamed?: boolean; locale?: string } = {}) {
+export function renderApp(ui: ReactNode, overrides: Record<string, string> = {}, options: { unnamed?: boolean; locale?: string; listRows?: number } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // A short page, as the app would read it from its settings, for a test of a list in pages.
+  if (options.listRows) client.setQueryData(["runtime-config"], rcFixture({ list_rows: options.listRows }));
   const rendered = render(
     <WordingProvider overrides={overrides} base={{ assistant: "Helper" }} unnamed={options.unnamed} locale={options.locale}>
       <QueryClientProvider client={client}>
@@ -135,6 +138,7 @@ export function rcFixture(extra: Partial<S["RuntimeConfig"]> = {}): S["RuntimeCo
     heavy_day_from: 30,
     group_rows: 5,
     twin_window_minutes: 10,
+    list_rows: 25,
     short_wait_minutes: 5,
     time_format: "auto",
     time_step: 15,

@@ -61,6 +61,7 @@ _WORDS: dict[str, tuple[str, frozenset[str]]] = {
                 "said_by",
                 "due_check",
                 "due_event",
+                "cant_wait",
                 "proposed_event",
                 "due_by_person",
                 "repeat",
@@ -121,6 +122,7 @@ _WORDS: dict[str, tuple[str, frozenset[str]]] = {
                 "reaches_children",
                 "on",
                 "on_kind",
+                "on_asks",
                 "remind_at",
             }
         ),

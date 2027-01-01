@@ -54,6 +54,12 @@ def key_of(outcome: dict[str, Any]) -> str | None:
     return step_key(op)
 
 
+def ends_a_todo(outcome: dict[str, Any]) -> bool:
+    """Whether a step of a change ends a to-do, whatever became of it."""
+    op = outcome.get("op") or {}
+    return op.get("op") in _ENDINGS and bool(op.get("id"))
+
+
 def endings_asked(view: Any) -> set[str]:
     """The to-dos whose ending already waits for the person's yes, so no later message has it asked again."""
     asked = set()

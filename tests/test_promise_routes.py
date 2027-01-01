@@ -168,3 +168,37 @@ def test_someone_who_already_owes_it_takes_over_the_other_part_and_is_listed_onc
     body = {"read_version": version, "owner": second["person"], "part": first["person"]}
     assert api.post(f"/api/promises/{action}/correct", json=body).status_code == 200
     assert [o["person"] for o in stored(api, action)["owners"]] == [second["person"]]
+
+
+def test_a_piece_of_news_that_is_about_something_else_comes_off_with_undo_and_is_learned_from(api):
+    """S-2996: the line goes, the message it came from stays, and the correction names both."""
+    action = made_by_the_assistant(api)
+    source = stored(api, action)["source"]
+    heard = [
+        {"on": "2026-10-10", "text": "The lamp was sent", "quote": "Your lamp is on its way", "source": source},
+        {"on": "2026-10-11", "text": "Replied with no date"},
+        {"on": "2026-10-12", "text": "Sent the draft", "delivered": True},
+    ]
+    write = WriteContext(actor="pm", trust="trusted", op="test.promise-routes")
+    with api.app_store.transaction() as tx:
+        tx.update("action", action, {"news": heard}, write, read_version=tx.get("action", action).version)
+    view = api.get(f"/api/promises/{action}").json()
+    path = f"/api/promises/{action}/news/off"
+    lamp = next(n for n in view["news"] if n["text"] == "The lamp was sent")
+    delivered = next(n for n in view["news"] if n["delivered"])
+    read = {"read_version": view["version"]}
+    # A delivered part changed the to-do's words too, and a place that isn't there names nothing.
+    for place in (delivered["place"], 7):
+        assert api.post(path, json={"place": place, **read}).status_code == 409
+    assert api.post("/api/promises/ACT-NOPE/news/off", json={"place": 0, **read}).status_code == 404
+    done = api.post(path, json={"place": lamp["place"], **read})
+    assert done.status_code == 200, done.text
+    assert [n["text"] for n in stored(api, action)["news"]] == ["Replied with no date", "Sent the draft"]
+    assert api.app_store.read().get("source", source) is not None
+    (signal,) = [s for s in api.app_store.read().list("signal") if s.data["kind"] == "edited"]
+    assert signal.data["refs"] == [action, source] and "The lamp was sent" in signal.data["note"]
+    # Pressed again on what was shown before, it takes nothing else off.
+    assert api.post(path, json={"place": lamp["place"], **read}).status_code == 409
+    assert len(stored(api, action)["news"]) == 2
+    assert api.post(f"/api/changesets/{done.json()['changeset']}/undo", json={"ops": None}).status_code == 200
+    assert [n["text"] for n in stored(api, action)["news"]] == [n["text"] for n in heard]

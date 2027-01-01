@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderApp } from "../test-utils";
-import { MoreButton, RailFolds, RailPanel, useOpenPanel } from "./RailPanel";
+import { MoreButton, RailPanel } from "./RailPanel";
 
 // A panel of Today's rail that is one line at every width: its name and what is in it, or what is wrong, and the rest in place.
 
@@ -57,30 +57,6 @@ test("a panel that isn't folded is open, and folds on the phone alone", () => {
   renderApp(panel);
   expect(screen.getByRole("button", { name: "Plan · nothing today" })).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByText("First thing")).toBeNull();
-});
-
-test("something that points to a folded panel opens it, and never closes one that is open", async () => {
-  const user = userEvent.setup();
-  function Point() {
-    const open = useOpenPanel();
-    return (
-      <button type="button" onClick={() => open("notes")}>
-        2 new
-      </button>
-    );
-  }
-  renderApp(
-    <RailFolds>
-      <Point />
-      <RailPanel id="notes" title="Notes" folded>
-        <p>First note</p>
-      </RailPanel>
-    </RailFolds>,
-  );
-  await user.click(screen.getByRole("button", { name: "2 new" }));
-  expect(screen.getByText("First note")).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "2 new" }));
-  expect(screen.getByText("First note")).toBeInTheDocument();
 });
 
 test("the words that open the rest of a card's lines say whether they are open", async () => {

@@ -85,6 +85,15 @@ test("news of a parcel on the schedule asks what would change, never to add it, 
   expect(heldEffect(held as never, t, tn)).toMatch(/^'Corner shop delivery' gets the tracking number ending in 654321 in place of the one ending in 123456\. .* moves from .*29 to .*28\. .* is out for delivery\.$/);
 });
 
+test("a number or a carrier the parcel has none of is said to be added, never changed (S-2974)", () => {
+  const about = { ask: "step", item: "Corner shop delivery", record: "EVT-1", record_kind: "event" } as const;
+  const held = { ...about, step: "delivery_out", comes_with: [{ ...about, step: "delivery_tracking", value: "654321" }, { ...about, step: "delivery_carrier", value: "Example Freight" }] };
+  expect(heldEffect(held as never, t, tn)).toBe(
+    "'Corner shop delivery' is out for delivery. 'Corner shop delivery' gets the tracking number ending in 654321. It has none now. 'Corner shop delivery' is carried by Example Freight. Nobody is named now.",
+  );
+  expect(heldTitle({ ...about, step: "delivery_tracking", value: "654321" } as never, t)).toBe("Give 'Corner shop delivery' the tracking number ending in 654321?");
+});
+
 test("a parcel with no day yet is asked about without naming one (S-2908)", () => {
   const held = { ask: "step", step: "event_add", item: "Corner shop delivery", value: null, from_value: null } as const;
   expect(heldTitle(held as never, t)).toBe("Add 'Corner shop delivery' to your calendar?");
@@ -202,6 +211,14 @@ test("a new value for a field says what it is now and what it would be, and the 
   expect(heldAnswers(held, t)).toEqual({ primary: "Change it to high", other: "Leave it as it is" });
 });
 
+test("a lesson that would say something else is one question by its new words, whole, with the old ones and what it checks under it (S-3255)", () => {
+  const words = "A card's automatic payment needs no to-do: put the day the money comes out on the calendar, and nothing before that day is known.";
+  const held = step({ step: "relearn", item: words, from_value: "Make a to-do for it.", comes_with: [step({ step: "relearn_check", item: "Look for the day first.", from_value: "Look for a to-do." })] });
+  expect(heldTitle(held, t)).toBe(`Use this from now on: '${words}'?`);
+  expect(heldEffect(held, t, tn)).toBe("It takes the place of “Make a to-do for it.”. What is checked each time: “Look for the day first.” Before, it was “Look for a to-do.”");
+  expect(heldAnswers(held, t)).toEqual({ primary: "Use the new one", other: "Keep the old one" });
+});
+
 test("a long value is shown whole where the question says what yes does, not in the question or on a button", () => {
   const long = "Call the hall first, then the caterer, and ask both about the side door.";
   const held = step({ step: "set", field: "notes", value: long, from_value: "Call first." });
@@ -221,4 +238,14 @@ test("the item a question is about can be opened when it has a page, and a rule 
   expect(heldItem(step({ step: "event_move", record: "EVT-1", record_kind: "event" }))).toEqual({ kind: "event", id: "EVT-1" });
   expect(heldItem(step({ step: "rule_retire", record: "RUL-1", record_kind: "rule" }))).toBeNull();
   expect(heldItem(step({ step: "note" }))).toBeNull();
+});
+
+test("a proposed project says which side it would go on, or that it would be on none; with one side it says neither (S-3237)", () => {
+  const held = { ask: "step", step: "project_add", item: "Harvest Fair" } as const;
+  expect(heldTitle({ ...held, side_name: "Work" } as never, t)).toBe("Add 'Harvest Fair' as a project on Work?");
+  expect(heldEffect({ ...held, side_name: "Work" } as never, t, tn)).toBe("'Harvest Fair' is a project of yours on Work, and this work goes under it.");
+  expect(heldTitle({ ...held, side_name: "" } as never, t)).toBe("Add 'Harvest Fair' as a project?");
+  expect(heldEffect({ ...held, side_name: "" } as never, t, tn)).toMatch(/It is on none of your sides until you say which\.$/);
+  expect(heldTitle(held as never, t)).toBe("Add 'Harvest Fair' as a project?");
+  expect(heldEffect(held as never, t, tn)).toBe("'Harvest Fair' is a project of yours, and this work goes under it.");
 });

@@ -1,7 +1,9 @@
 /* The Timeline view: names on the left, a track for each lane, a header of days or weeks. Every position inside a track is set in
    pixels by the component (it measures the room), so nothing here is wider than its frame; the frame itself never scrolls sideways. */
-.frame { display: grid; gap: var(--space-3); min-width: 0; max-width: 100%; }
-.none { margin: var(--space-3) 0 0; color: var(--text-muted); font-size: var(--text-sm); }
+.frame { display: grid; gap: var(--space-3) var(--panel-gap); align-items: start; position: relative; min-width: 0; max-width: 100%; }
+/* The panel has its column from the start, so nothing moves as details come and go. */
+.frame[data-beside] { grid-template-columns: minmax(0, 1fr) var(--panel); }
+.chart { display: grid; gap: var(--space-3); min-width: 0; }
 .lanes { display: grid; min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 
 .head { display: grid; grid-template-columns: var(--label) minmax(0, 1fr); border-bottom: 1px solid var(--border); }
@@ -56,33 +58,53 @@
 .mark[data-selected], .row[data-selected] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 
 .shape { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 16px; height: 16px; box-sizing: border-box; color: var(--text); }
-.shape[data-shape="circle"], .key[data-shape="circle"] { border-radius: var(--radius-full); background: var(--accent); }
-/* A to-do or a promise with a day is an open ring: the mark itself is not a control (the item opens the to-do's page), so it has no check
-   inside that would read as a box to tick. A calendar entry is a filled circle. */
-.shape[data-shape="square"], .key[data-shape="square"] { position: relative; border: 1.5px solid var(--text); background: var(--surface); border-radius: var(--radius-full); }
-.shape[data-shape="diamond"], .key[data-shape="diamond"] { width: 13px; height: 13px; transform: rotate(45deg); border: 2px solid var(--text); background: var(--surface); }
-.shape[data-shape="diamond"] svg { transform: rotate(-45deg); }
+/* Each kind has a shape of its own: a calendar entry a filled block in its calendar's or its side's color, a to-do an open ring (the mark is
+   not a control, so nothing inside it reads as a box to tick), a promise a speech bubble, a target day a diamond, a saved day a bookmark.
+   What is late is a triangle with its point and what is done or has arrived a check, whatever kind it is. */
+.shape[data-shape="entry"], .key[data-shape="entry"] { border-radius: var(--radius-sm); transform: scale(0.875); background: var(--accent); }
+.shape[data-shape="todo"], .key[data-shape="todo"] { border: 1.5px solid var(--text); background: var(--surface); border-radius: var(--radius-full); }
+.shape[data-shape="target"], .key[data-shape="target"] { transform: rotate(45deg) scale(0.72); border: 2px solid var(--text); background: var(--surface); }
+.shape[data-shape="late"], .key[data-shape="late"] { color: var(--danger); }
+.shape[data-shape="done"], .key[data-shape="done"] { border: 1.5px solid var(--ok); border-radius: var(--radius-full); background: var(--ok-soft); color: var(--ok); }
 .mark[data-color="blue"] { --cal: var(--cal-1); } .mark[data-color="teal"] { --cal: var(--cal-2); } .mark[data-color="green"] { --cal: var(--cal-3); } .mark[data-color="orange"] { --cal: var(--cal-4); }
 .mark[data-color="red"] { --cal: var(--cal-5); } .mark[data-color="pink"] { --cal: var(--cal-6); } .mark[data-color="purple"] { --cal: var(--cal-7); } .mark[data-color="gray"] { --cal: var(--cal-8); }
-.mark[data-color] .shape[data-shape="circle"] { background: var(--cal); }
+.mark[data-color] .shape[data-shape="entry"] { background: var(--cal); }
 .mark[data-color][data-bar]:not([data-stub]) { background: color-mix(in srgb, var(--cal) 14%, var(--surface)); box-shadow: inset 3px 0 0 var(--cal), inset 0 0 0 1px var(--border-strong); }
 .mark[data-color][data-selected] { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
-.shape[data-state="overdue"], .key[data-state="overdue"] { border-color: var(--danger); color: var(--danger); }
-.shape[data-state="done"], .key[data-state="done"] { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+/* A busy lane's track: a button over the days of each week that holds something, and the week that is open under them, in the lane. The days
+   off and the today line stay drawn behind; the words have the page's own surface under them, as a mark's label does. */
+.counts { display: grid; align-items: stretch; min-width: 0; }
+.count { grid-row: 1; position: relative; z-index: 2; display: flex; flex-direction: column; align-items: stretch; min-width: 0; min-height: 2.75rem; width: calc(100% - 4px); justify-self: center; margin: var(--space-1) 0; padding: var(--space-1) 0; font: inherit; color: var(--text); text-align: start; background: transparent; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); cursor: pointer; overflow: hidden; }
+.count:hover { background: var(--surface-hover); }
+.count:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.count[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.countN, .countOne, .countName { min-width: 0; padding: 0 var(--space-1); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--surface) 92%, transparent); }
+.count[aria-expanded="true"] .countN, .count[aria-expanded="true"] .countOne, .count[aria-expanded="true"] .countName { background: var(--accent-soft); }
+.countN { font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
+.countOne { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; overflow-wrap: break-word; hyphens: manual; font-size: var(--text-xs); line-height: var(--lh-xs); }
+.countName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); line-height: var(--lh-xs); }
+.opened { grid-row: 2; grid-column: 1 / -1; position: relative; z-index: 2; display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-2); background: var(--surface); border-top: 1px solid var(--border); }
+.openedHead { margin: 0; font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-semibold); }
 
-/* Details of the item the cursor is on or over, under the lanes. */
-.details { display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-3); background: var(--surface-sunk); border-radius: var(--radius-lg); }
+/* The panel beside the lanes: what is chosen, or the item the cursor is on or over. It stays in view as the page scrolls, never taller than
+   the window under the header, with a scroll of its own for what is longer. */
+.panel { position: sticky; top: calc(var(--header-h) + var(--space-4)); display: flex; flex-direction: column; min-width: 0; min-height: 12rem; max-height: calc(100dvh - var(--header-h) - var(--space-8)); background: var(--surface); border: 1px solid var(--pane-border); box-shadow: var(--pane-edge); border-radius: var(--radius-lg); --btn-px: var(--btn-px-sm); --actions-gap: var(--space-1); }
+.panelHead { flex: none; display: flex; align-items: start; gap: var(--space-2); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+.panelHead .detailTitle { flex: 1; min-width: 0; padding-top: var(--space-1); }
+.panelBody { display: grid; align-content: start; gap: var(--space-3); min-width: 0; min-height: 0; padding: var(--space-3); overflow-y: auto; }
+/* The same details as a card beside the item, where the window has no room for the panel. */
+.card { position: absolute; z-index: 5; width: min(var(--panel), 100%); padding: var(--space-3); background: var(--surface); border: 1px solid var(--pane-border); box-shadow: var(--elev-3); border-radius: var(--radius-lg); }
+.details { display: grid; gap: var(--space-2); min-width: 0; }
 .detailTitle { margin: 0; font-size: var(--text-section); line-height: var(--lh-section); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; padding: 0; font-size: var(--text-meta); line-height: var(--lh-meta); color: var(--text-muted); }
 .legend li { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .key { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 16px; height: 16px; box-sizing: border-box; }
 .key[data-shape="bar"] { width: 28px; height: 12px; background: var(--surface-sunk); box-shadow: inset 0 0 0 1px var(--border-strong); border-radius: var(--radius-sm); }
+.key[data-shape="clash"] { border: 2px solid var(--danger); border-radius: var(--radius-sm); }
 .key[data-shape="off"] { width: 20px; height: 12px; background: repeating-linear-gradient(45deg, transparent 0 3px, var(--border-strong) 3px 4px); box-shadow: inset 0 0 0 1px var(--border-strong); }
 
 /* The list by week, for a window too narrow for the weeks. */
-.grouped { min-width: 0; padding: var(--space-3) var(--space-2) var(--space-2); border-top: 1px solid var(--border); display: grid; gap: var(--space-2); }
-.byWeekHead { margin: 0; font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-semibold); }
 .weeks { display: grid; gap: var(--space-4); min-width: 0; }
 .week { display: grid; gap: var(--space-1); min-width: 0; }
 .weekHead { margin: 0; font-size: var(--text-section); line-height: var(--lh-section); font-weight: var(--weight-semibold); }
@@ -95,31 +117,31 @@
 .row .shape { grid-row: 1 / 3; }
 
 /* A calendar entry's key is the calendar colors drawn on the chart, so the key matches what it explains. */
-.keyColors { display: inline-flex; gap: var(--space-1); }
-.key[data-shape="circle"][data-color="blue"] { background: var(--cal-1); } .key[data-shape="circle"][data-color="teal"] { background: var(--cal-2); }
-.key[data-shape="circle"][data-color="green"] { background: var(--cal-3); } .key[data-shape="circle"][data-color="orange"] { background: var(--cal-4); }
-.key[data-shape="circle"][data-color="red"] { background: var(--cal-5); } .key[data-shape="circle"][data-color="pink"] { background: var(--cal-6); }
-.key[data-shape="circle"][data-color="purple"] { background: var(--cal-7); } .key[data-shape="circle"][data-color="gray"] { background: var(--cal-8); }
+.key[data-shape="entry"][data-color="blue"] { background: var(--cal-1); } .key[data-shape="entry"][data-color="teal"] { background: var(--cal-2); }
+.key[data-shape="entry"][data-color="green"] { background: var(--cal-3); } .key[data-shape="entry"][data-color="orange"] { background: var(--cal-4); }
+.key[data-shape="entry"][data-color="red"] { background: var(--cal-5); } .key[data-shape="entry"][data-color="pink"] { background: var(--cal-6); }
+.key[data-shape="entry"][data-color="purple"] { background: var(--cal-7); } .key[data-shape="entry"][data-color="gray"] { background: var(--cal-8); }
 
 .row[data-color="blue"] { --cal: var(--cal-1); } .row[data-color="teal"] { --cal: var(--cal-2); } .row[data-color="green"] { --cal: var(--cal-3); } .row[data-color="orange"] { --cal: var(--cal-4); }
 .row[data-color="red"] { --cal: var(--cal-5); } .row[data-color="pink"] { --cal: var(--cal-6); } .row[data-color="purple"] { --cal: var(--cal-7); } .row[data-color="gray"] { --cal: var(--cal-8); }
-.row[data-color] .shape[data-shape="circle"] { background: var(--cal); }
+.row[data-color] .shape[data-shape="entry"] { background: var(--cal); }
 
 /* With several sides an entry is drawn in its side's color, as on every other view of the Schedule. */
 .mark[data-side-slot="1"], .row[data-side-slot="1"] { --cal: var(--side-1); } .mark[data-side-slot="2"], .row[data-side-slot="2"] { --cal: var(--side-2); }
 .mark[data-side-slot="3"], .row[data-side-slot="3"] { --cal: var(--side-3); } .mark[data-side-slot="4"], .row[data-side-slot="4"] { --cal: var(--side-4); }
 .mark[data-side-slot="5"], .row[data-side-slot="5"] { --cal: var(--side-5); } .mark[data-side-slot="6"], .row[data-side-slot="6"] { --cal: var(--side-6); }
 .mark[data-side-slot="7"], .row[data-side-slot="7"] { --cal: var(--side-7); } .mark[data-side-slot="8"], .row[data-side-slot="8"] { --cal: var(--side-8); }
-.mark[data-side-slot] .shape[data-shape="circle"], .row[data-side-slot] .shape[data-shape="circle"] { background: var(--cal); }
+.mark[data-side-slot] .shape[data-shape="entry"], .row[data-side-slot] .shape[data-shape="entry"] { background: var(--cal); }
 .mark[data-side-slot] .stub { background: color-mix(in srgb, var(--cal) 14%, var(--surface)); box-shadow: inset 3px 0 0 var(--cal), inset 0 0 0 1px var(--border-strong); }
 .mark[data-side-slot][data-bar]:not([data-stub]) { background: color-mix(in srgb, var(--cal) 14%, var(--surface)); box-shadow: inset 3px 0 0 var(--cal), inset 0 0 0 1px var(--border-strong); }
 .mark[data-side-slot][data-selected] { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
-.key[data-shape="circle"][data-side-slot="1"] { background: var(--side-1); } .key[data-shape="circle"][data-side-slot="2"] { background: var(--side-2); }
-.key[data-shape="circle"][data-side-slot="3"] { background: var(--side-3); } .key[data-shape="circle"][data-side-slot="4"] { background: var(--side-4); }
-.key[data-shape="circle"][data-side-slot="5"] { background: var(--side-5); } .key[data-shape="circle"][data-side-slot="6"] { background: var(--side-6); }
-.key[data-shape="circle"][data-side-slot="7"] { background: var(--side-7); } .key[data-shape="circle"][data-side-slot="8"] { background: var(--side-8); }
+.key[data-shape="entry"][data-side-slot="1"] { background: var(--side-1); } .key[data-shape="entry"][data-side-slot="2"] { background: var(--side-2); }
+.key[data-shape="entry"][data-side-slot="3"] { background: var(--side-3); } .key[data-shape="entry"][data-side-slot="4"] { background: var(--side-4); }
+.key[data-shape="entry"][data-side-slot="5"] { background: var(--side-5); } .key[data-shape="entry"][data-side-slot="6"] { background: var(--side-6); }
+.key[data-shape="entry"][data-side-slot="7"] { background: var(--side-7); } .key[data-shape="entry"][data-side-slot="8"] { background: var(--side-8); }
 .quiet a { color: var(--accent); }
 
 /* An entry in a clash: the word and the icon on a list row; a ring in the danger color on a lane's mark (never the color alone: its name says Clash). */
 .rowClash { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; color: var(--danger); font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); }
 .mark[data-clash] { outline: 2px solid var(--danger); outline-offset: 1px; border-radius: var(--radius-sm); }
+.struck { text-decoration: line-through; }

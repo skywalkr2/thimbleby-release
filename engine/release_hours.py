@@ -32,6 +32,7 @@ HELD_KINDS = frozenset(
         "owner",
         "moved",
         "held",
+        "endings",
         "go",
         "refused",
         "review",
@@ -39,6 +40,7 @@ HELD_KINDS = frozenset(
         "learned",
         "unfiled",
         "since_yesterday",
+        "todo_now",  # only one shown for a message's words that it can't wait; one due today is never given a cause
     }
 )
 

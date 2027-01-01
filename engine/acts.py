@@ -31,6 +31,7 @@ from engine import (
     act_accounts,
     act_codes,
     act_sides,
+    act_twins,
     audience,
     notice_template,
     outward,
@@ -1357,6 +1358,16 @@ def _withdraw(tx: Tx, op: ActWithdrawOp, ctx: Any, w: WriteContext) -> list[dict
     return [{"kind": "act", "id": found.id}]
 
 
+def _twins_taken_back(tx: Tx, sent: Any, w: WriteContext) -> list[dict[str, Any]]:
+    """One message goes out once: what still waited to send the same thing to the same people again is taken back in the
+    write that says it went."""
+    twins = act_twins.left_behind(tx, sent)
+    for twin in twins:
+        changes = {"status": "withdrawn", "approved": None, "was_approved": None}
+        tx.update("act", twin.id, changes, w, read_version=twin.version)
+    return [{"kind": "act", "id": twin.id} for twin in twins]
+
+
 def _codes_seen(ctx: Any, data: Mapping[str, Any]) -> None:
     """Refuse to carry out an act that holds a password or a code its yes didn't tick."""
     unseen = act_codes.unseen(ctx.store, ctx.cfg, data)
@@ -1385,7 +1396,7 @@ def _confirm_sent(tx: Tx, op: ActConfirmSentOp, ctx: Any, w: WriteContext) -> li
         w,
         read_version=found.version,
     )
-    return [{"kind": "act", "id": found.id}]
+    return [{"kind": "act", "id": found.id}, *_twins_taken_back(tx, found, w)]
 
 
 def _resend(tx: Tx, op: ActResendOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:
@@ -1454,7 +1465,7 @@ def _sent(tx: Tx, op: ActSentOp, ctx: Any, w: WriteContext) -> list[dict[str, An
         w,
         read_version=found.version,
     )
-    return [{"kind": "act", "id": found.id}]
+    return [{"kind": "act", "id": found.id}, *_twins_taken_back(tx, found, w)]
 
 
 def _failed(tx: Tx, op: ActFailedOp, ctx: Any, w: WriteContext) -> list[dict[str, Any]]:

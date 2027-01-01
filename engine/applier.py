@@ -25,12 +25,18 @@ from engine import (
     action_work,
     acts,
     added_settles,
+    answer_effect,
     answer_pointed,
+    ask_steps,
     audience,
+    bill_days,
     called_off,
+    cant_wait,
     cite_places,
+    companies,
     correspondents,
     cross_side,
+    dated_facts,
     dated_scan,
     decision_lines,
     deleted_reminders,
@@ -42,6 +48,7 @@ from engine import (
     draft_offer,
     ended_questions,
     endings,
+    fact_join,
     fact_pause,
     fact_use,
     fact_wording,
@@ -58,12 +65,15 @@ from engine import (
     meeting_prep,
     merged_todo,
     message_copies,
+    not_added,
     older_news,
     order_numbers,
     outward,
+    own_conversations,
     own_repeats,
     person_facts,
     project_news,
+    project_side,
     project_stop,
     proposals,
     provenance,
@@ -71,6 +81,7 @@ from engine import (
     receipts,
     redactions,
     reminder_entries,
+    reply_ended,
     reply_lines,
     rule_contradiction,
     same_order,
@@ -96,14 +107,16 @@ from engine import agenda as agenda_module
 from engine import facts as facts_module
 from engine import search as workspace_search
 from engine import series as series_module
-from engine.blocked import blocker_problem, hold_ends, standing_hold
+from engine.automatic_mail import AUTOMATIC_KINDS
+from engine.blocked import blocker_problem, ends_on_its_day, hold_ends, standing_hold
 from engine.check_text import asked_questions, quoted_passages, without_links, words_of
 from engine.cleaning import normalize
 from engine.config import Config, ConfigError, load_config
 from engine.config.yaml_edit import set_key
 from engine.contacts import all_values, reach_lists, waits_for_a_name, with_value
+from engine.dated_facts import PROJECT_DAYS
 from engine.dates import MonthDay, is_month_day, is_month_day_maybe_timed, parse_month_day, resolve_range, with_year
-from engine.entry_origin import cancel_match, not_from_mail_problem
+from engine.entry_origin import cancel_match, not_from_mail_problem, same_sender
 from engine.held_lapse import DECLINED_REASON
 from engine.intake import NOTE_KIND, holds_mail_headers, is_reported, source_text
 from engine.language_words import language_words
@@ -152,6 +165,7 @@ from engine.ops import (
     EventGuestsOp,
     EventSetOp,
     EvidenceIn,
+    FactJoinOp,
     FactOp,
     FileAddOp,
     FileForgetOp,
@@ -159,6 +173,7 @@ from engine.ops import (
     MailRestoreOp,
     NoteOp,
     OpModel,
+    OrganizationSameOp,
     PersonAddOp,
     PersonAwayOp,
     PersonContactOp,
@@ -226,6 +241,7 @@ from engine.plugin_api import NeedsPerson
 from engine.quoted_below import only_below, quoted_history
 from engine.quoted_words import brief_answer, in_whole_words, proves, says, shares_nothing
 from engine.records import REGISTRY, entry_problem, model_for
+from engine.redo import SENT_BACK
 from engine.replies_owed import questions_in
 from engine.reply_split import handed_in, split_message
 from engine.review_batches import applied_payload
@@ -235,7 +251,7 @@ from engine.storage.store import ConflictError, Tx
 from engine.text_shape import error_problem, items_problem, text_problem
 from engine.titles import title_for
 from engine.today import local_day, zone
-from engine.who_is import held_on, may_change, waits_on_nothing
+from engine.who_is import held_on, may_change, only_the_person_closes, waits_on_nothing
 from engine.workspace import Workspace
 
 Severity = Literal["refuse", "return", "hold", "warn"]
@@ -290,6 +306,10 @@ class Inputs:
     def asked(self, quote: str) -> bool:
         """Whether a quote is in what the person wrote."""
         return proves(quote, self.note, self.plain_words)
+
+    def beyond_the_question(self, quote: str) -> bool:
+        """Whether a quote is in something other than what the person just asked."""
+        return not self.asked(quote) or any(proves(quote, words, self.plain_words) for _, words in self.parts)
 
     def only_found(self, quote: str) -> bool:
         """Whether a quote is outside words a search brought beside the request, and not in what the person wrote."""
@@ -362,6 +382,8 @@ class Context:
     merged_in: str | None = None
     # The questions the change itself answers, drops or changes: a to-do it ends leaves them to that step.
     asked_here: frozenset[str] = frozenset()
+    # The dated to-dos an earlier bill's is among (`bill_days.dated`), read by the check before the store is locked.
+    earlier_dated: list[Any] | None = None
     # The ops an add-on's project-ending or drop hook added to this change, by `endings.hook_key`, with what each is for
     # (`endings.ENDING_HOOK` or `endings.DROP_HOOK`); and what each hook returned, so it is asked once for a change.
     hook_ops: dict[str, str] = field(default_factory=dict)
@@ -615,6 +637,12 @@ def restatements(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
         ops += sender_link.proposals(
             ctx.inputs.raw_input, view, ctx.cfg, ctx.people, contact_kind(ctx.cfg, "email"), ops
         )
+    forged = whose.forged(view, ctx.inputs.source)
+    if ctx.actor != "pm" and not ctx.confirmed_by_pm and "record.set" in ctx.allowed_ops and not forged:
+        ops += companies.signed_steps(ctx.inputs.raw_input, view, ctx.cfg, ctx.people, ops)
+    if ctx.actor != "pm" and not ctx.confirmed_by_pm and forged:
+        # A message that isn't from who it says tells nothing of where anybody works.
+        ops = [op.model_copy(update={"org": None}) if isinstance(op, PersonAddOp) and op.org else op for op in ops]
     if ctx.actor != "pm" and not ctx.confirmed_by_pm:
         ops = [kept for op in ops if (kept := sender_link.without_their_id(op, ctx.people)) is not None]
     if ctx.actor != "pm" and not ctx.confirmed_by_pm:
@@ -642,7 +670,7 @@ def restatements(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
             settled=settled,
             source=ctx.inputs.source,
             mail_kind=sorted_kind,
-            forged=whose.forged(view, ctx.inputs.source),
+            forged=forged,
             ruled=whose.ruled(view, ctx.cfg, ctx.inputs.source),
             thread=lambda: whose.conversation_side(view, ctx.cfg, ctx.inputs.source),
         )
@@ -658,6 +686,7 @@ def restatements(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
         if settled is None:
             project = mail_project.about(view, ctx.cfg, ctx.people, ctx.inputs.source, ctx.inputs.raw_input)
             ops = mail_project.place(ops, project, view, ctx.cfg, ctx.people, _filing_sender(ctx))
+            ops = project_side.suggested(ops, view, ctx)
     else:
         # Only the filing above says why an item was filed; a reason arriving any other way is not kept.
         ops = sides.without_filed_by(ops)
@@ -665,17 +694,17 @@ def restatements(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
 
 
 def _as_people_are_now(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
-    """The changeset with the id of an entry that was joined into another (`person.same`) read as the person it is now:
-    what a run wrote, or what waited, from before the join still finds them."""
+    """The changeset with the id of an entry that was joined into another (`person.same`, `organization.same`) read as
+    the person or the company it is now: what a run wrote, or what waited, from before the join still finds them."""
     from engine import person_same
 
     view = ctx.store.read()
-    if not person_same.joined(view):
+    if not any(person_same.joined(view, kind) for kind in person_same.JOINED_KINDS):
         return cs
     ops = list(cs.ops)
     for i, op in enumerate(ops):
         given = op.model_dump(mode="json", exclude_unset=True)
-        now = given if isinstance(op, PersonSameOp) else person_same.followed(view, given)
+        now = given if isinstance(op, PersonSameOp | OrganizationSameOp) else person_same.followed(view, given)
         if now is not given:
             ops[i] = type(op).model_validate(now)
     return cs if ops == list(cs.ops) else cs.model_copy(update={"ops": ops})
@@ -697,14 +726,16 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     from engine import person_look
 
     person_look.count(ctx, cs.ops)
-    cs = _as_people_are_now(cs, ctx)
+    cs = _without_a_reply_to_nobody(_as_people_are_now(cs, ctx), ctx)
     leap = _leap_day_without_year(cs, ctx) + _away_span_too_long(cs, ctx)
     cs = endings.wind_down(restatements(with_years(cs, ctx), ctx), ctx)
     given = cs
+    ctx.earlier_dated = bill_days.dated(ctx.store.read(), cs.ops)
     problems, cs, made, changed, waiting = _validate_in_order(cs, ctx)
     ctx.made = made
     problems += _required_ops(cs, ctx)
     problems += _question_unanswered(cs, ctx)
+    problems += _sender_not_confirmed(cs, ctx)
     problems += _too_many_ops(cs, ctx)
     problems += _learning_reach(cs, ctx)
     problems += _learning_evidence(cs, ctx)
@@ -721,6 +752,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     problems += _promise_as_fact(cs, ctx)
     problems += _due_move_missed(cs, ctx)
     problems += _due_reading_differs(cs, ctx)
+    problems += _held_gets_a_day(cs, ctx)
     problems += _undated_todo(cs, ctx)
     problems += _message_as_todo(cs, ctx)
     problems += _senders_own_project(cs, ctx)
@@ -997,6 +1029,25 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 problems.append(Problem("stage-confirm", "hold", i, "; ".join(messages)))
         if isinstance(op, FactOp) and (why := _fact_problem(op, ctx)) is not None:
             refuse(i, "targets", why)
+        if isinstance(op, FactOp) and op.repeats and (why := _repeats_problem(op, ctx, view)) is not None:
+            refuse(i, "targets", why)
+        if (
+            isinstance(op, FactOp)
+            and ctx.actor != "pm"
+            and not ctx.confirmed_by_pm
+            and not op.repeats
+            and not op.supersedes
+            and (known := same_order.likely_repeat(view, ctx.cfg, op.model_dump(mode="json"))) is not None
+            and known.id not in fact_join.secret_ids(ctx.store, ctx.cfg)  # its words would stand in this run
+        ):
+            # Whether two facts are one is the assistant's to say: it is asked once, and its answer stands.
+            lint(
+                i,
+                "fact-repeated",
+                f"{known.id} on file says: {known.data['text']} If this only says it again, give {known.id} in "
+                f"repeats. If it says more, write the whole fact and give {known.id} in supersedes. If it is about "
+                "something else (another thing, edition or day), leave it as it is.",
+            )
         if isinstance(op, FactOp) and (sender := _notice_sender(ctx)) is not None:
             # The words of a code or security notice only hint that nothing here is worth keeping: the assistant is
             # asked once and its answer stands (design 6.33).
@@ -1047,7 +1098,9 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         # Evidence backs claims taken from inputs; the person's own change (actor pm) isn't one.
         if needs and evidence is None and ctx.actor != "pm":
             refuse(i, "evidence", f"{name} needs evidence: the exact words from the input that justify it")
-        if evidence is not None and ctx.inputs.evidence_source(evidence.quote) is None:
+        if (unsaid := _unsaid_urgency(op, ctx)) is not None:
+            refuse(i, "evidence", unsaid)
+        if evidence is not None and _cited(view, ctx, op, evidence.quote) is None:
             refuse(i, "evidence", _quote_problem(evidence.quote, ctx, "input"))
         elif evidence is not None and _unasked(ctx) and ctx.inputs.only_found(evidence.quote):
             refuse(
@@ -1069,11 +1122,18 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 "evidence-fit",
                 "the quote shares no word with this fact: quote the words that say it, or leave the fact out",
             )
+        if (unasked := _not_asked_for(view, ctx, op, evidence)) is not None:
+            said = sides.word(ctx.cfg, unasked)
+            problems.append(Problem(ask_steps.CHECK, "return", i, said, guidance=ask_steps.GUIDANCE[unasked]))
+        if ctx.actor != "pm" and (why := correspondents.wait_problem(ctx, op)) is not None:
+            problems.append(Problem(correspondents.ANSWER_IS_HERE, "return", i, why))
         if isinstance(op, AnswerOp):
             nowhere = [c for c in op.cites if ctx.inputs.evidence_source(c.quote) is None]
+            # Beside words that stand nowhere, the question's own words back nothing: they only ask.
+            backed = any(c not in nowhere and ctx.inputs.beyond_the_question(c.quote) for c in op.cites)
             for cite in nowhere:
                 why = _quote_problem(cite.quote, ctx, "material")
-                if len(nowhere) == len(op.cites):
+                if not backed:
                     refuse(i, "evidence", why)  # an answer rests on words that are there
                 else:
                     lint(i, "answer-part-unbacked", f"{why}, or leave out what only it says")
@@ -1174,18 +1234,29 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                     f"the number {number} stands nowhere in the input, not in its words and not in a link address: "
                     "copy it digit for digit, or leave it out",
                 )
-        on_a_todo = isinstance(op, (ActionCloseOp, ActionMoveOp, ActionPartOp, ActionNewsOp))
+        on_a_todo = isinstance(op, (ActionCloseOp, ActionMoveOp, ActionPartOp, ActionNewsOp, ActionHoldOp)) or (
+            isinstance(op, RecordSetOp) and op.kind == "action" and op.field in ("text", "notes")
+        )
         if on_a_todo and not _persons_own(view, ctx, op):
             about = view.get("action", op.id)
             step = [*_texts(op), evidence.quote if evidence is not None else None]
-            apart = order_numbers.another_order(about.data["text"], step) if about is not None else None
-            if apart is not None and (known := _another_companys_references(view, ctx, about)):
-                apart = order_numbers.another_order(about.data["text"], step, known)
+            others = language_words(ctx.cfg.language, "other_number_words")
+            given = _orders_given(ctx, others)
+            if not order_numbers.orders(step, others) and len(given) > 1 and evidence is not None:
+                # A message that names several orders is about the one beside the words quoted from it.
+                given = order_numbers.nearest(ctx.inputs.texts(), evidence.quote, given)
+                step += given.values()
+            judged = {"others": others, "message": given}
+            apart = order_numbers.another_order(about.data["text"], step, **judged) if about is not None else None
+            if apart is not None and (
+                known := _another_companys_references(view, ctx, about) & _ties(view, ctx, about)
+            ):
+                apart = order_numbers.another_order(about.data["text"], step, known, **judged)
             if (
                 apart is not None
                 and not _names_its_order(view, ctx, about, step)
                 and not _its_carriers_parcel(view, ctx, about)
-            ):
+            ) or (apart is None and (apart := _ends_another_matter(view, ctx, op, about, step)) is not None):
                 said = sides.word(ctx.cfg, "hold.another_order")
                 lint(i, ANOTHER_ORDER, said.format(theirs=apart[0], mine=apart[1]))
         if isinstance(op, SCHEDULE_OPS) and ctx.actor != "pm" and _request_data(ctx).get("source_invitation"):
@@ -1237,6 +1308,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 view.get("event", op.id),
                 op.evidence.quote,
                 day_of(view.get("event", op.id).data["start"], zone(ctx.cfg)),
+                over=held_lapse.day_over(view, ctx.cfg, op.model_dump(exclude_none=True), datetime.now(UTC)),
             )
             if found is not None and found[0] == "refuse":
                 refuse(i, "targets", found[1])
@@ -1329,7 +1401,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 problems.append(Problem(endings.PROJECT_ENDING_CHECK, "hold", i, endings.PROJECT_ENDING_WAITS))
             else:
                 problems.append(Problem("ending-confirm", "hold", i, ENDING_WAITS))
-        since = _heard_since(view, ctx, op)
+        since, unsure = _heard_since(view, ctx, op), _order_unknown(view, ctx, op)
         if (
             isinstance(op, ENDING_OPS)
             and i not in said_endings
@@ -1337,14 +1409,17 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             and not _persons_own(view, ctx, op)
             and not _own_note_op(view, ctx, op)
             and not _resumes_what_it_corrects(view, ctx, op)
-            and (since or not _words_say(view, ctx, op))
+            and not _splits_what_it_corrects(view, ctx, cs, op)
+            and (since or unsure or not _words_say(view, ctx, op))
         ):
             # An ending or a move is asked about when only a match suggests it (design 6.33), and an ending also when
-            # the same correspondent wrote about the to-do again later.
+            # the same correspondent wrote about the to-do again later, or which message is newer can't be told.
             why = sides.word(ctx.cfg, "hold.heard_since") if since else ENDING_WAITS
             problems.append(Problem("ending-heard-since" if since else "ending-confirm", "hold", i, why))
         elif not ctx.confirmed_by_pm and _pasted_ends_another(view, ctx, op):
             problems.append(Problem("pasted-ending", "hold", i, PASTED_ENDING_WAITS))
+        elif not ctx.confirmed_by_pm and _handed_in_drop(view, ctx, op):
+            problems.append(Problem("pasted-ending", "hold", i, PASTED_DROP_WAITS))
         if (said_not := _note_says_not_to(view, ctx, op)) is not None:
             # The person's own "not" beside the ending word: nothing is ended, and what could mean either is asked.
             part, either = said_not
@@ -1352,6 +1427,8 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 problems.append(Problem("either-way", "hold", i, EITHER_WAY_WAITS))
             else:
                 refuse(i, "said-not-to", SAID_NOT_TO.format(part=part))
+        if isinstance(op, ENDING_OPS) and ctx.actor != "pm" and not ctx.confirmed_by_pm and op.id in _taken_back(ctx):
+            refuse(i, "said-not-to", TAKEN_BACK.format(id=op.id))
         if isinstance(op, (ActionHoldOp, ActionDropOp)):
             why = action_hold_problem(view, op)
             if not why and isinstance(op, ActionHoldOp) and op.on:
@@ -1405,6 +1482,8 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                 )
             if target is None:
                 refuse(i, "targets", f"there is no question {op.id}")
+            elif ctx.actor != "pm" and only_the_person_closes(target):
+                refuse(i, "targets", ONLY_THE_PERSON_CLOSES)
             elif document_author.is_about_author(target.data):
                 # Whose words a document holds is the person's press on that question, never read from any words.
                 refuse(i, "targets", f"question {op.id} is answered only by the person, with its own buttons")
@@ -1415,7 +1494,12 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             elif (why := answer_pointed.unread_problem(view, ctx.inputs.request, op.id, cs.ops)) is not None:
                 # A reference in the answer that wasn't read keeps the question open, whatever else the answer says.
                 refuse(i, "targets", why)
-            elif evidence is not None and not _shares_words(evidence.quote, target.data["title"] + " " + op.answer):
+            elif (
+                evidence is not None
+                and not _shares_words(evidence.quote, f"{target.data['title']} {op.answer}")
+                # "No" and "Yes, go ahead" share no word with the question, which holds what they are about.
+                and not any(brief_answer(evidence.quote, text) for text in ctx.inputs.texts())
+            ):
                 lint(i, "evidence-fit", f"the quote doesn't seem to answer question {op.id}")
         if isinstance(op, QuestionKeepOpenOp):
             said = answer_pointed.check(ctx, view, op)
@@ -1563,6 +1647,12 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             if said:
                 refuse(i, "targets", "; ".join(said))
                 continue
+        if isinstance(op, FactJoinOp):
+            from engine import facts_tidy
+
+            if (why := facts_tidy.check(ctx, op)) is not None:
+                refuse(i, *why)
+                continue
         if isinstance(op, AreaOfferOp):
             from engine import area_offers
 
@@ -1694,6 +1784,8 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
         if isinstance(op, QuestionAddOp):
             resolved = ctx.people.resolve(op.to)
             to_pm = resolved.person == ctx.people.pm
+            if to_pm and ctx.actor != "pm" and answer_effect.reads_again(view, _request_data(ctx)):
+                refuse(i, "question-asked-before", ASKED_ALREADY)
             if not to_pm:
                 if not op.links:
                     refuse(i, "question-links", "a question to someone else needs a link to what it is about")
@@ -1788,12 +1880,15 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
                     refuse(
                         i, "asked-by-mail", "one message asks one reader once: put all it asks of them in one action"
                     )
-            if op.reply_owed and (why := _reply_owed_problem(view, ctx, op)) is not None:
+            if op.reply_owed and _owed_again(view, ctx) is None and (theirs := _taken_back(ctx)):
+                refuse(i, "reply-settled", TAKEN_BACK.format(id=min(theirs)))
+            elif op.reply_owed and (why := _reply_owed_problem(view, ctx, op, cs.ops[:i])) is not None:
                 refuse(i, "reply-not-owed", why)
             elif (
                 op.reply_owed
                 and ctx.actor != "pm"
                 and not ctx.confirmed_by_pm
+                and _owed_again(view, ctx) is None
                 and (said := reply_lines.waiver(ctx.inputs.raw_input)) is not None
             ):
                 lint(i, "reply-not-needed", f"The ask says '{said}': if no reply is needed, leave the reply owed out.")
@@ -1982,11 +2077,15 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             and ctx.actor != "pm"
             and not ctx.confirmed_by_pm
             and older_news.front_of(view, op.supersedes, ctx.inputs.source) is None
-            and facts_module.outside_replaces_trusted(
-                view,
-                op.supersedes,
-                _from_pm(view, ctx) and not _note_brought(view, ctx) and _op_trust(ctx, op) == "trusted",
-                brought=_note_brought(view, ctx),
+            and (
+                facts_module.outside_replaces_trusted(
+                    view,
+                    # A repeat in words they pasted as their own takes the older one's place too.
+                    op.supersedes or (op.repeats if _note_brought(view, ctx) else None),
+                    _from_pm(view, ctx) and not _note_brought(view, ctx) and _op_trust(ctx, op) == "trusted",
+                    brought=_note_brought(view, ctx),
+                )
+                or _ends_anothers_day(view, ctx, op)
             )
         ):
             problems.append(Problem("outside-replaces", "hold", i, FACT_REPLACE_WAITS))
@@ -2027,6 +2126,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
             problems.append(Problem("tier", "hold", i, ACT_WAITS))
     problems += _inference_holds(cs, ctx, view)
     problems += _made_record_holds(cs, ctx, view, problems, changed, waiting)
+    problems += _whole_endings(cs, ctx, view, problems)
     # An ending held for a more particular reason says that reason alone.
     asked = ("ending-confirm", "ending-heard-since")
     held_else = {p.op for p in problems if p.severity == "hold" and p.check not in asked}
@@ -2151,6 +2251,52 @@ def _asker_of_input(ctx: Context) -> str | None:
     return reply_lines.asker_of(ctx.people, text)
 
 
+def _unsaid_urgency(op: OpModel, ctx: Context) -> str | None:
+    """Why the words said to show that a to-do can't wait show nothing: they aren't in the input. None when they are,
+    when there are none, and for what the person wrote or confirmed."""
+    if not isinstance(op, ActionAddOp) or op.cant_wait is None or ctx.actor == "pm" or ctx.confirmed_by_pm:
+        return None
+    if ctx.inputs.evidence_source(op.cant_wait) is not None:
+        return None
+    return f"cant_wait: {_quote_problem(op.cant_wait, ctx, 'input')}, or leave cant_wait out"
+
+
+def without_unsaid_urgency(cs: ChangesetIn, ctx: Context) -> tuple[ChangesetIn, set[tuple[int, str]]]:
+    """A to-do said to be urgent in words the input doesn't have is kept, without those words. Called when the answer
+    is applied, after the assistant has had its round to copy them. Returns the changeset and the (op index, message)
+    of each refusal this settles."""
+    ops = list(cs.ops)
+    settled: set[tuple[int, str]] = set()
+    for i, op in enumerate(ops):
+        if (why := _unsaid_urgency(op, ctx)) is not None:
+            ops[i] = op.model_copy(update={"cant_wait": None})
+            settled.add((i, why))
+    return (cs.model_copy(update={"ops": ops}) if settled else cs), settled
+
+
+def _cant_wait(
+    tx: Tx, ctx: Context, op: ActionAddOp, owners: list[dict[str, Any]], source: str | None, said_by: str | None
+) -> dict[str, Any] | None:
+    """What a to-do keeps of the words that say it can't wait, or None: with no words, on a to-do that is somebody
+    else's, from a message sent by a program or to a list, and with words only an older message in it has
+    (`engine/cant_wait.py`)."""
+    words = " ".join((op.cant_wait or "").split())
+    if not words or (owners and ctx.people.pm not in {o["person"] for o in owners}):
+        return None
+    record = tx.get("source", source) if source else None
+    text = ctx.inputs.raw_input
+    if not text and source:
+        text = source_text(Workspace(ctx.store.path.parent), ctx.store, source)
+    if cant_wait.from_no_person(tx, text, record.data.get("watched") if record is not None else None):
+        return None
+    where = ctx.inputs.evidence_source(words) or source or "note"
+    own = where == "note" or _from_pm(tx, ctx)
+    if not own and cant_wait.only_quoted(tx, ctx.cfg, text, words):
+        return None
+    by, sender = cant_wait.who_says(tx, ctx.cfg, ctx.people, text, words, said_by=said_by, own_note=own)
+    return {"source": where, "quote": words, "by": by, "sender": sender}
+
+
 def without_unstated_days(cs: ChangesetIn, ctx: Context) -> tuple[ChangesetIn, set[tuple[int, str]]]:
     """A fact whose day the quote doesn't state is kept without the day, not lost: the day is the only thing refused
     about it, so the rest of what the input says is recorded and the day is left out. Called when the answer is
@@ -2160,7 +2306,7 @@ def without_unstated_days(cs: ChangesetIn, ctx: Context) -> tuple[ChangesetIn, s
     settled: set[tuple[int, str]] = set()
     for i, op in enumerate(ops):
         if isinstance(op, FactOp) and (why := unstated_day_problem(op, ctx)) is not None:
-            ops[i] = op.model_copy(update={"on": None, "on_kind": None})
+            ops[i] = op.model_copy(update={"on": None, "on_kind": None, "on_asks": None, "on_line": None})
             settled.add((i, why))
     return (cs.model_copy(update={"ops": ops}) if settled else cs), settled
 
@@ -2171,6 +2317,10 @@ def _fact_problem(op: FactOp, ctx: Context) -> str | None:
         return "a fact that reaches the projects inside one needs the project it is about"
     if (op.on is None) != (op.on_kind is None):
         return "a dated fact needs both on (the day) and on_kind (what kind of day it is)"
+    if op.on_kind in PROJECT_DAYS and (not op.project or op.about):
+        return (
+            "the day a project started or was finished is a fact about that project: name it in project, not in about"
+        )
     if (why := unstated_day_problem(op, ctx)) is not None:
         return why
     if op.said_by is None:
@@ -2232,6 +2382,47 @@ def _about_problem(about: str, ctx: Context, view: Any) -> str | None:
     if kind is None or view.get(kind, about) is None:
         return f"{about} isn't the id of a record, so a fact can't be about it"
     return None
+
+
+def _repeats_problem(op: FactOp, ctx: Context, view: Any) -> str | None:
+    """Why the fact an op says it repeats can't take its words as one more source, or None."""
+    from engine import facts
+
+    known = view.get("fact", op.repeats)
+    if known is None:
+        return f"there is no fact {op.repeats} for this to repeat"
+    if op.supersedes:
+        return "a fact repeats another or takes its place, never both"
+    if (newer := facts.superseded_by(view, known.id)) is not None:
+        return f"{known.id} was replaced by {newer}; compare this with that one"
+    home = known.data.get("project")
+    if home != op.project and sides.side_of_project(view, ctx.cfg, home) != sides.side_of_project(
+        view, ctx.cfg, op.project
+    ):
+        return f"{known.id} belongs to another side, so words from here are never kept with it"
+    if op.project and known.data.get("project") and op.project != known.data["project"]:
+        return f"{known.id} is filed under another project: leave this as a fact of its own"
+    if fact_join.says_otherwise(known.data["text"], op.text, ctx.cfg):
+        return (
+            f"this gives a day, a number, an amount or an address that {known.id} doesn't: if it says more or "
+            f"is newer, give {known.id} in supersedes; if it is about something else, leave it as a fact of its own"
+        )
+    return None
+
+
+def _ends_anothers_day(view: Any, ctx: Context, op: FactOp) -> bool:
+    """Whether mail would take the place of a day still to come that was read in somebody else's mail. Who sent each is
+    the mail service's own record, so a stranger's "your offer has expired" asks before the day leaves Today."""
+    older = view.get("fact", op.supersedes) if op.supersedes else None
+    if older is None or not older.data.get("on"):
+        return False
+    today = local_day(datetime.fromisoformat(ctx.store.clock()), zone(ctx.cfg))
+    if str(older.data["on"]) < (today - timedelta(days=1)).isoformat():
+        return False
+    theirs, mine = older.data.get("source"), ctx.inputs.source
+    heard = view.get("source", mine) if mine else None
+    from_mail = heard is not None and bool(heard.data.get("watched"))
+    return from_mail and theirs != mine and not same_sender(ctx, view, theirs, mine)
 
 
 def fact_basis(op: FactOp, ctx: Context, view: Any) -> tuple[str, str | None]:
@@ -2359,6 +2550,10 @@ def _made_record_holds(
     # it changes the saved record exactly as the first would, so it is judged by the first one's fields.
     earlier: dict[tuple[str, str], set[str]] = {}
     for i, op in enumerate(cs.ops):
+        if isinstance(op, FactJoinOp):
+            # It keeps the person's own word itself (`fact_join.problem`), and what of theirs named a repeat names the
+            # same fact after it.
+            continue
         targets = dict(changed.get(i) or {})
         named = _changed_record(op) or _named_record(op)
         if named is not None and named not in targets:
@@ -2390,11 +2585,14 @@ def _made_record_holds(
             continue
         reason = None
         if own_mail is not None and _persons_own(view, ctx, op):
-            # The person's own mail changes what is theirs, except a field they set by hand after they sent it.
+            # The person's own mail changes what is theirs, except a field they set by hand after they sent it. That
+            # sending it ended a to-do is no answer of theirs about whether it was done.
+            sent = _owed_again(view, ctx) if isinstance(op, ActionAddOp) and op.reply_owed else None
+            by_sending = {("action", sent.id): _ENDED_BY_SENDING} if sent is not None else {}
             if any(
-                _set_since(view, kind, record_id, field, own_mail)
-                for (kind, record_id), fields in targets.items()
-                for field in fields - BOOKKEEPING_FIELDS
+                _set_since(view, *target, field, own_mail)
+                for target, fields in targets.items()
+                for field in fields - BOOKKEEPING_FIELDS - by_sending.get(target, set())
             ):
                 out.append(Problem("set-by-you", "hold", i, SET_BY_YOU_WAITS))
             continue
@@ -2429,10 +2627,10 @@ def _made_record_holds(
                 if not meant:
                     continue
             if (
-                isinstance(op, (ActionCloseOp, ActionPartOp, ActionNewsOp, ActionDropOp, ActionMoveOp))
+                isinstance(op, (ActionCloseOp, ActionPartOp, ActionNewsOp, ActionDropOp, ActionMoveOp, ActionUnholdOp))
                 and not theirs
                 and not any(_last_set_by_person(view, kind, record_id, field) for field in meant)
-                and correspondents.answers(ctx, found)
+                and (correspondents.answers(ctx, found) or _answers_the_wait(view, ctx, op, found))
             ):
                 continue  # what the person asked for by mail, answered by the one they asked: the words are read below
             if made_by_person(view, found) or (kind == "person" and record_id == ctx.cfg.workspace.user.person):
@@ -2604,7 +2802,11 @@ def _person_said_answered(view: Any, ctx: Context, question_id: str) -> bool:
     if request.data.get("about") != {"kind": "question", "id": question_id}:
         return False
     source = view.get("source", request.data.get("source")) if request.data.get("source") else None
-    return source is not None and source.data.get("kind") == "note:answered" and not source.data.get("reported")
+    if source is None:
+        return False
+    if answer_effect.reads_again(view, request.data):
+        return True
+    return source.data.get("kind") == "note:answered" and not source.data.get("reported")
 
 
 def _due_follows_its_entry(op: OpModel, found: Any, targets: dict[tuple[str, str], set[str]]) -> bool:
@@ -2701,27 +2903,58 @@ def _heard_since(view: Any, ctx: Context, op: OpModel) -> bool:
     return ends and older_news.heard_since(view, str(op.id), ctx.inputs.source)
 
 
+def _order_unknown(view: Any, ctx: Context, op: OpModel) -> bool:
+    """Whether a step would end a to-do that an input without a day may have changed since."""
+    ends = isinstance(op, (ActionCloseOp, ActionDropOp))
+    return ends and older_news.order_unknown(view, str(op.id), ctx.inputs.source)
+
+
+def _ends_another_matter(
+    view: Any, ctx: Context, op: OpModel, todo: Any, step: list[str | None]
+) -> tuple[str, str] | None:
+    """What a message that would close a to-do names and what the to-do names, when they are two things by any number
+    either gives, short ones too; None for another step, or when something ties the two."""
+    from engine.intake import source_text
+
+    if todo is None:
+        return None
+    language = ctx.cfg.language
+    words = [*language_words(language, "code_lead_words"), *language_words(language, "case_lead_words")]
+    if not isinstance(op, ActionCloseOp):
+        # News, a day or a pause is less than an ending: only another number of the same kind speaks against it.
+        apart = order_numbers.another_of_its_kind(todo.data["text"], step, words, ctx.inputs.texts())
+        return None if apart is not None and _its_carriers_parcel(view, ctx, todo) else apart
+    made_from = source_text(Workspace(ctx.store.path.parent), ctx.store, todo.data.get("source"))
+    found = order_numbers.another_matter(todo.data["text"], step, words, made_from, ctx.inputs.texts())
+    return None if found is not None and _its_carriers_parcel(view, ctx, todo) else found
+
+
+def _orders_given(ctx: Context, others: list[str]) -> dict[str, str]:
+    """The numbers the message gives right after a word for an order, each by its key with the way it is written:
+    what a step that names no number of its own is judged by. A company's own request or case number isn't one."""
+    texts = ctx.inputs.texts()
+    tickets = language_words(ctx.cfg.language, "case_lead_words")
+    leads = [w for w in language_words(ctx.cfg.language, "code_lead_words") if w not in tickets]
+    second = language_words(ctx.cfg.language, "second_number_words")
+    led = order_numbers.given_as(texts, leads, second) - order_numbers.own_references(texts, tickets)
+    first = order_numbers.given_as(texts, [w for w in leads if w not in second], second)
+    # A refund's or an invoice's number names the order only where the message gives no order's own.
+    led = led & first or led
+    return {k: v for k, v in order_numbers.orders(texts, others).items() if k in led}
+
+
 def _names_its_order(view: Any, ctx: Context, todo: Any, step: list[str | None]) -> bool:
-    """Whether the input names an order, parcel or case number that stood in the very message the to-do was made from:
+    """Whether the input names an order, parcel or case number the to-do names or the very message it was made from did:
     a help desk's own ticket number beside it is no other order. One of the two must give it as one: a customer number
     or a phone number at the foot of a shop's every mail ties nothing. A step that itself names an order nobody tied to
     the to-do is about that order, whatever else the message lists. An order and its tracking number are one parcel when
-    the calendar's delivery holds both. A message heard since vouches for a number only when it also gives the to-do's
-    own: news that landed there by mistake doesn't."""
-    from engine.intake import source_text
-
-    ws, made_from = Workspace(ctx.store.path.parent), todo.data.get("source")
+    the calendar's delivery holds both."""
     own = order_numbers.named(todo.data["text"]).keys()
-    vouching = [source_text(ws, ctx.store, made_from)]
-    heard = {n.get("source") for n in todo.data.get("news") or []}
-    for source in sorted(s for s in heard if s and s not in (made_from, ctx.inputs.source)):
-        said = source_text(ws, ctx.store, source)
-        if order_numbers.named(said).keys() & own:
-            vouching.append(said)
     tickets = language_words(ctx.cfg.language, "case_lead_words")
     orders = [w for w in language_words(ctx.cfg.language, "code_lead_words") if w not in tickets]
+    vouching = _vouch_for_its_numbers(ctx, todo, orders, tickets)
     texts = ctx.inputs.texts()
-    given, known = set(order_numbers.named(*texts)), set(order_numbers.named(*vouching))
+    given, known = set(order_numbers.named(*texts)), own | order_numbers.named(*vouching).keys()
     real = own | order_numbers.given_as([*texts, *vouching], [*orders, *tickets])
     for entry in deliveries.named_in(view, texts):
         pair = order_numbers.named(entry.data["delivery"].get("order"), entry.data["delivery"].get("tracking")).keys()
@@ -2730,16 +2963,61 @@ def _names_its_order(view: Any, ctx: Context, todo: Any, step: list[str | None])
     if not given & known & real:
         return False
     said = {k: v for k, v in order_numbers.named(*step).items() if k not in own | known}
-    others = order_numbers.given_as(texts, orders) | order_numbers.made_like(
+    second = language_words(ctx.cfg.language, "second_number_words")
+    only_orders = order_numbers.given_as(texts, [w for w in orders if w not in second], second)
+    beside = set() if only_orders - known else order_numbers.own_references(texts, second)
+    others = (order_numbers.given_as(texts, orders, second) - beside) | order_numbers.made_like(
         said, order_numbers.named(todo.data["text"], *vouching), real
     )
     return not said.keys() & (others - order_numbers.own_references(texts, tickets))
 
 
+def _vouch_for_its_numbers(ctx: Context, todo: Any, orders: list[str], tickets: list[str]) -> list[str]:
+    """The words whose numbers are the to-do's too: those of the message it was made from, and of each one heard since
+    that also gives a number of its own, as news that landed there by mistake doesn't. One that names a second order,
+    built the way the to-do's own is, vouches for nothing: which of its numbers go with which order isn't known."""
+    from engine.intake import source_text
+
+    ws, made_from, text = Workspace(ctx.store.path.parent), todo.data.get("source"), todo.data["text"]
+    first, own = source_text(ws, ctx.store, made_from), order_numbers.named(text)
+    its_orders = own.keys() - order_numbers.own_references([text, first], tickets)
+
+    def one_order(said: str, among: dict[str, str]) -> bool:
+        return not order_numbers.made_like(order_numbers.named(said), among, its_orders) - among.keys()
+
+    vouching = [first] if one_order(first, own) else []
+    its_orders |= order_numbers.given_as(vouching, orders)
+    known = own | order_numbers.named(*vouching)
+    heard = {n.get("source") for n in todo.data.get("news") or []}
+    for source in sorted(s for s in heard if s and s not in (made_from, ctx.inputs.source)):
+        said = source_text(ws, ctx.store, source)
+        if order_numbers.named(said).keys() & own.keys() and one_order(said, known):
+            vouching.append(said)
+    return vouching
+
+
 def _its_carriers_parcel(view: Any, ctx: Context, todo: Any) -> bool:
-    """Whether the to-do stands for a carrier's own case and the input names a parcel this same carrier brought: the
-    shop's report on the parcel is then news on the case, not another order."""
-    return _a_carriers_case(ctx, todo, deliveries.carriers_of(view, ctx.inputs.texts()))
+    """Whether the to-do stands for a carrier's own case and the input names the parcel it is about: the shop's report
+    on the parcel is then news on the case, not another order. It is the parcel the to-do's own words, or a message
+    heard on it, name; where none names one, the only one this carrier has brought."""
+    named = deliveries.named_in(view, ctx.inputs.texts())
+    carriers = {c for e in named if (c := deliveries.carrier_of(e))}
+    if not _a_carriers_case(ctx, todo, carriers):
+        return False
+    text = todo.data["text"].casefold()
+    brought = [e for e in view.list("event") if (c := deliveries.carrier_of(e)) and c.casefold() in text]
+    tied = {e.id for e in deliveries.named_in(view, _matter(ctx, todo))} & {e.id for e in brought}
+    theirs = {e.id for e in named} & {e.id for e in brought}
+    return theirs <= tied if tied else len(brought) == 1
+
+
+def _matter(ctx: Context, todo: Any) -> list[str]:
+    """Everything that was said about a to-do: its own words, the message it was made from and each one heard since."""
+    from engine.intake import source_text
+
+    ws, news = Workspace(ctx.store.path.parent), todo.data.get("news") or []
+    sources = {s for s in (todo.data.get("source"), *(n.get("source") for n in news)) if s} - {ctx.inputs.source}
+    return [todo.data["text"], *(n["text"] for n in news), *(source_text(ws, ctx.store, s) for s in sorted(sources))]
 
 
 def _a_carriers_case(ctx: Context, todo: Any, carriers: set[str]) -> bool:
@@ -2790,6 +3068,23 @@ def _another_companys_references(view: Any, ctx: Context, todo: Any) -> set[str]
     if here is None or there is None or here == there:
         return set()
     return order_numbers.own_references(ctx.inputs.texts(), language_words(ctx.cfg.language, "case_lead_words"))
+
+
+def _ties(view: Any, ctx: Context, todo: Any) -> set[str]:
+    """The numbers of an input from another company that may be its own name for the to-do's matter: all of them when it
+    is the carrier of the very parcel, or gives an amount that was given about the to-do; else only those already heard
+    on it. Without any of these a payment service's claim may be about another purchase, so it is asked about."""
+    matter, texts = _matter(ctx, todo), ctx.inputs.texts()
+    source = view.get("source", ctx.inputs.source) if ctx.inputs.source else None
+    sender = str((source.data.get("watched") or {}).get("author") or "") if source is not None else ""
+    said = " ".join([sender, *texts]).casefold()
+    given = order_numbers.named(*texts).keys()
+    if any(c.casefold() in said for c in deliveries.carriers_of(view, matter)):
+        return set(given)
+    paid = [{re.sub(r"\s|\.00$", "", a) for a in receipts.amounts(" ".join(words))} for words in (matter, texts)]
+    if any(re.search(r"[1-9]", amount) for amount in paid[0] & paid[1]):
+        return set(given)
+    return set(given) & order_numbers.named(*matter).keys()
 
 
 def _delivery_kept(view: Any, ctx: Context, op: EventAddOp) -> Any | None:
@@ -2871,7 +3166,7 @@ def _persons_write(view: Any, row: dict[str, Any]) -> bool:
     """Whether a ledger row is the person's own change: made on a screen, an Undo, or read from a note they typed. Their
     Keep of a change held from outside is not: it is what came in, which they agreed to."""
     if row.get("actor") == "pm":
-        if str(row.get("op") or "").startswith("person.same#"):
+        if str(row.get("op") or "").startswith(("person.same#", "organization.same#")):
             return False  # two entries became one: the item only names the same person by the id that stayed
         if row.get("op") == "undo" or not row.get("changeset"):
             return True
@@ -2916,8 +3211,6 @@ def contact_kind(cfg: Config, kind: str) -> str | None:
 
 def _judging_answer(view: Any, ctx: Context, question_id: str) -> bool:
     """Whether the run is the one deciding if the person's answer to this question settles it (`answer_effect`)."""
-    from engine import answer_effect
-
     return answer_effect.judging_answer(view, ctx.inputs.request, question_id)
 
 
@@ -2971,7 +3264,7 @@ def _asked_by_pm(view: Any, ctx: Context) -> bool:
 
 def _source_data(view: Any, request: Any) -> dict[str, Any] | None:
     """The source a request was made from, if it has one."""
-    source = view.get("source", request.data["source"]) if request.data.get("source") else None
+    source = view.get("source", request.data["source"]) if request is not None and request.data.get("source") else None
     return source.data if source is not None else None
 
 
@@ -3375,9 +3668,18 @@ def _shares_words(a: str, b: str) -> bool:
 ENDING_OPS = (ActionCloseOp, ActionDropOp, ActionMoveOp, ActionPartOp, ActionUnholdOp)
 ENDING_WAITS = "Something that came in says this ended or moved."
 REPEAT_WAITS = "Something that came in says this repeats."
-PASTED_ENDING_WAITS = "Your correction was about another item, and words you pasted into it would end this one."
+PASTED_ENDING_WAITS = "Your note was about another item, and words you pasted into it would end this one."
+#: Why a drop, or the end of a project, waits that rests on a hand-in with pasted words in it.
+PASTED_DROP_WAITS = "Part of what you handed in was pasted, so ending this waits for your yes."
 #: Why an item stays as it is when the person's own note says not to end it, and why one waits that says both.
 SAID_NOT_TO = "Your note says not to: “{part}”."
+ASKED_ALREADY = (
+    "the user answered a question about this input already, and is asked nothing more about it: handle it with their "
+    "answer, or leave it"
+)
+TAKEN_BACK = (
+    "sending this message ended {id} and the person has changed it, or answered again, since: it stays as they left it"
+)
 EITHER_WAY_WAITS = "Your note could mean this either way, so it waits for your yes."
 
 
@@ -3467,22 +3769,30 @@ def _words_say(view: Any, ctx: Context, op: OpModel) -> bool:
         return False
     if isinstance(op, ActionCloseOp) and _answers_an_ask(view, ctx, op) and correspondents.answers(ctx, found):
         return True
-    if made_by_person(view, found) and not correspondents.answers(ctx, found):
-        return False
-    if not _sender_has_a_say(view, ctx, found):
-        return False
+    # The answer to what they asked by mail ends the wait for it, whoever's to-do it is and whether or not the one they
+    # asked is on file: it only puts the to-do back on their list.
+    if not _answers_the_wait(view, ctx, op, found):
+        if made_by_person(view, found) and not correspondents.answers(ctx, found):
+            return False
+        if not _sender_has_a_say(view, ctx, found):
+            return False
     said = _reader(view, ctx, evidence.quote, target)
     if isinstance(op, ActionCloseOp):
         return said.happened(*target) and said.whole(str(found.data["text"]))
     if isinstance(op, ActionDropOp):
-        return said.called_off(*target) and said.on_quote.gives_values(op, target)
+        alone = said.of_it_alone(*target, str(found.data["text"]))
+        return said.called_off(*target) and alone and said.on_quote.gives_values(op, target)
     if isinstance(op, QuestionDropOp):
-        return said.called_off(*target)
+        return said.called_off(*target) and said.of_it_alone(*target, str(found.data["text"]))
     if isinstance(op, ActionPartOp):
         return said.happened(*target) and said.tells(op.delivered) and said.tells(op.left, str(found.data["text"]))
     if isinstance(op, ActionUnholdOp):
-        waited = str((found.data.get("on_hold") or {}).get("waiting_for") or "")
+        hold = found.data.get("on_hold") or {}
+        waited = str(hold.get("waiting_for") or "")
         came = said.happened(*target) or (bool(waited) and said.tells(waited) and said.came())
+        # Whoever's words put it on hold may give it a day instead: that day is said as plainly as a move's.
+        given = bool(op.due or op.due_words) and said.settled() and said.names(*target)
+        came = came or (given and same_sender(ctx, view, hold.get("source"), ctx.inputs.source))
         return came and _gives_new_day(view, ctx, op, said, target)
     if isinstance(op, ActionMoveOp):
         return said.settled() and said.names(*target) and _gives_new_day(view, ctx, op, said, target)
@@ -3678,6 +3988,29 @@ def _handed_for(view: Any, ctx: Context) -> set[str]:
     return {str(_request_data(ctx).get("project") or ""), noted[1] if noted and noted[0] == "project" else ""} - {""}
 
 
+def _brought_along(cs: ChangesetIn, ctx: Context, i: int, op: OpModel) -> dict[int, OpModel]:
+    """What an add-on closes with a to-do that is called off, by position; empty for any other step."""
+    if not op.group or not isinstance(op, ActionDropOp) or op.reason == endings.PROJECT_ENDED:
+        return {}
+    return {
+        j: other
+        for j, other in enumerate(cs.ops)
+        if j != i and other.group == op.group and ctx.hook_ops.get(endings.hook_key(other)) == endings.DROP_HOOK
+    }
+
+
+def _whole_endings(cs: ChangesetIn, ctx: Context, view: Any, problems: list[Problem]) -> list[Problem]:
+    """A question for each step of a called-off to-do that would go through while another step of the same ending
+    waits: a to-do and what an add-on closes with it end together or not at all."""
+    held = {p.op for p in problems if p.severity == "hold"}
+    out = []
+    for i, op in enumerate(cs.ops):
+        brought = _brought_along(cs, ctx, i, op)
+        if brought and not _persons_own(view, ctx, op) and held & {i, *brought}:
+            out += [Problem("ending-confirm", "hold", j, ENDING_WAITS) for j in (i, *brought) if j not in held]
+    return out
+
+
 def _said_endings(cs: ChangesetIn, ctx: Context, view: Any) -> frozenset[int]:
     """The steps, by position, of each to-do an input's words plainly call off, with the add-ons' records that go with
     it. One record the person made among them, or one someone was told about and wouldn't know had ended, makes the
@@ -3685,15 +4018,11 @@ def _said_endings(cs: ChangesetIn, ctx: Context, view: Any) -> frozenset[int]:
     person's to say (`_project_news_waits`)."""
     found: set[int] = set()
     for i, op in enumerate(cs.ops):
-        if not op.group or not isinstance(op, ActionDropOp) or op.reason == endings.PROJECT_ENDED:
-            continue
-        brought = {
-            j: other
-            for j, other in enumerate(cs.ops)
-            if j != i and other.group == op.group and ctx.hook_ops.get(endings.hook_key(other)) == endings.DROP_HOOK
-        }
+        brought = _brought_along(cs, ctx, i, op)
         if not brought or not _words_say(view, ctx, op):
             continue
+        if _heard_since(view, ctx, op) or _order_unknown(view, ctx, op):
+            continue  # an ending read late is asked about, with what an add-on would close along with it
         found_for = [view.get(*key) for other in brought.values() if (key := _own_target(other)) is not None]
         records = [record for record in found_for if record is not None]
         items = [record for record in records if record.kind in ("action", "question")]
@@ -3733,8 +4062,6 @@ def _sender_has_a_say(view: Any, ctx: Context, found: Any) -> bool:
     or from the sender of the mail the record was made from (the same address, or the same domain where that isn't one
     anyone can sign up on), and the receiving service didn't find the sender forged. What the person handed in, and a
     page or a file they have read, has no sender to doubt."""
-    from engine.entry_origin import same_sender
-
     source = view.get("source", ctx.inputs.source) if ctx.inputs.source else None
     watched = (source.data.get("watched") if source is not None else None) or {}
     if watched.get("sender_verified") is False:
@@ -3745,6 +4072,24 @@ def _sender_has_a_say(view: Any, ctx: Context, found: Any) -> bool:
     if author and ctx.people.match_entries([author]):
         return True
     return same_sender(ctx, view, found.data.get("source"), ctx.inputs.source)
+
+
+def _answers_the_wait(view: Any, ctx: Context, op: OpModel, todo: Any) -> bool:
+    """Whether a step takes a to-do off hold on a mail that answers the very message of the person's own the to-do was
+    made from, sent by the address they wrote to: its word that the wait is over ends the wait. Never when the receiving
+    service found the sender forged."""
+    if not isinstance(op, ActionUnholdOp) or todo.kind != "action":
+        return False
+    first, now = (view.get("source", s) if s else None for s in (todo.data.get("source"), ctx.inputs.source))
+    asked, given = ((s.data.get("watched") or {}) if s is not None else {} for s in (first, now))
+    if given.get("automatic") in AUTOMATIC_KINDS:
+        return False  # a receipt, somebody's absence or a failed delivery: a program's words end no wait by themselves
+    if not asked.get("by_you") or given.get("by_you") or not given or given.get("sender_verified") is False:
+        return False
+    held = [
+        next(iter(view.find("snapshot", {"source": w["source"], "key": w.get("key")})), None) for w in (asked, given)
+    ]
+    return None not in held and own_conversations.answers(held[0].data, held[1].data)
 
 
 REPEAT_UNCLEAR = "the repeat in the input isn't clear"
@@ -4071,24 +4416,78 @@ def _asked_already(cs: ChangesetIn, index: int, ctx: Context) -> bool:
     return this is not None and any(correspondents.reader(ctx, list(o.owners)) == this for o in earlier)
 
 
-def _reply_owed_problem(view: Any, ctx: Context, op: ActionAddOp) -> str | None:
-    """Why an action marked as a reply owed can't be one, or None: it is the person's own to do, the rules (design 6.35)
-    find no reply owed for the message it answers (automatic mail, mail the person sent; a list or bulk mark is only a
-    hint in the packet; a message whose headers can't be read is the model's reading, and so is a message that says no
-    reply is needed: the `reply-not-needed` lint), and no open reply owed already answers that message."""
+def _owed_to_nobody(view: Any, ctx: Context) -> bool:
+    """Whether the rules (design 6.35) find that nobody waits for a reply to the input: automatic mail, or mail the
+    person sent. A list or bulk mark is only a hint in the packet; a message whose headers can't be read is the
+    assistant's reading, and so is one that says no reply is needed (the `reply-not-needed` lint)."""
+    source = view.get("source", ctx.inputs.source) if ctx.inputs.source else None
+    if reply_ended.act_of(view, source) is not None:
+        return True
+    received = (source.data.get("sent_at") or source.data["received_at"]) if source is not None else None
+    when = datetime.fromisoformat(str(received)) if received else None
+    watched = source.data.get("watched") if source is not None else None
+    return reply_lines.refusal(view, ctx.cfg, ctx.inputs.raw_input, when, watched) is not None
+
+
+def _owed_again(view: Any, ctx: Context) -> Any | None:
+    """The reply owed that the message being read, sent from here, may only have held off (`reply_ended.owed_again`)."""
+    source = view.get("source", ctx.inputs.source) if ctx.inputs.source else None
+    return reply_ended.owed_again(view, source, _request_data(ctx).get("may_answer") or [])
+
+
+def _cited(view: Any, ctx: Context, op: OpModel, quote: str) -> str | None:
+    """What a step's quote is cited as: the input that holds the words. A reply still owed after the person's own
+    message only held the asker off may quote the ask instead, which the assistant was shown beside that message."""
+    if (source := ctx.inputs.evidence_source(quote)) is not None:
+        return source
+    if not isinstance(op, ActionAddOp) or not op.reply_owed or (again := _owed_again(view, ctx)) is None:
+        return None
+    ask = again.data["replies_to"]
+    text = source_text(Workspace(ctx.store.path.parent), ctx.store, ask)
+    return ask if proves(quote, text, ctx.inputs.plain_words) else None
+
+
+#: What sending a reply writes on the to-do that asked for it (`engine/reply_sent.py`).
+_ENDED_BY_SENDING = {"status", "done_by", "reported_by"}
+
+
+def _taken_back(ctx: Context) -> frozenset[str]:
+    """The replies owed that sending the message being read ended and that someone has changed since."""
+    view = ctx.store.read()
+    source = view.get("source", ctx.inputs.source) if ctx.inputs.source else None
+    return reply_ended.by_replies(view, reply_ended.act_of(view, source)).theirs
+
+
+def _without_a_reply_to_nobody(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
+    """The answer with each reply owed that nobody waits for kept as a plain to-do: what there is to do is real, so only
+    the reply, who it was to and the message it answered are left out."""
+    if not any(isinstance(op, ActionAddOp) and op.reply_owed for op in cs.ops):
+        return cs
+    view = ctx.store.read()
+    if _owed_again(view, ctx) is not None or _taken_back(ctx) or not _owed_to_nobody(view, ctx):
+        return cs
+    plain = {"reply_owed": False, "reply": None, "reply_from": [], "reply_needs": None}
+    ops = [op.model_copy(update=plain) if isinstance(op, ActionAddOp) and op.reply_owed else op for op in cs.ops]
+    return cs.model_copy(update={"ops": ops})
+
+
+def _reply_owed_problem(view: Any, ctx: Context, op: ActionAddOp, earlier: Sequence[Any]) -> str | None:
+    """Why an action marked as a reply owed can't be one, or None: it is the person's own to do, and neither an open
+    reply owed nor an `earlier` step of the same answer already answers that message. One that nobody waits for was
+    made a plain to-do before (`_without_a_reply_to_nobody`)."""
     for name in op.owners:
         found = ctx.people.resolve(name)
         if found.status == "ok" and found.person != ctx.people.pm:
             return "a reply owed is the person's own to do: it can't be owned by someone else"
-    source = view.get("source", ctx.inputs.source) if ctx.inputs.source else None
-    if source is not None:
-        for other in view.find("action", {"replies_to": source.id}):
+    if any(isinstance(o, ActionAddOp) and o.reply_owed for o in earlier):
+        return "one message is owed one reply: an earlier step of this answer adds it already"
+    again = _owed_again(view, ctx)
+    message = again.data["replies_to"] if again is not None else ctx.inputs.source
+    if message:
+        for other in view.find("action", {"replies_to": message}):
             if other.data.get("reply_owed") and other.data["status"] in ("open", "held"):
                 return f"{other.id} is already the reply owed for this message"
-    received = (source.data.get("sent_at") or source.data["received_at"]) if source is not None else None
-    when = datetime.fromisoformat(str(received)) if received else None
-    watched = source.data.get("watched") if source is not None else None
-    return reply_lines.refusal(view, ctx.cfg, ctx.inputs.raw_input, when, watched)
+    return None
 
 
 def _named_records(view: Any, op: OpModel) -> list[dict[str, Any]]:
@@ -4351,6 +4750,8 @@ def question_correction_problem(ctx: Context, view: Any, op: OpModel) -> str | N
     )
     if found.data["status"] not in ("open", "sent") and not reopens:
         return f"question {qid} is already closed"
+    if ctx.actor != "pm" and only_the_person_closes(found):
+        return ONLY_THE_PERSON_CLOSES
     ended = isinstance(op, QuestionDropOp) and op.reason == endings.PROJECT_ENDED
     if found.data.get("resolves") and not (
         isinstance(op, QuestionDropOp)
@@ -4736,6 +5137,17 @@ def _needed_by_problem(op: RecordSetOp, target: Any, ctx: Context) -> str | None
     return None
 
 
+def _yes_written(current: Any, op: Any) -> str | None:
+    """Why an edit may not touch a yes: an outward act's approval, state, target and account, and a standing yes, change
+    only by their own ops, which check what the person was shown. An edit reaches the words of an act still a draft and
+    nothing else, so no edit, whoever proposed it, can write a yes the person never gave."""
+    if op.record.kind == "standing_yes":
+        return "a standing yes changes only where you gave it"
+    if op.record.kind != "act" or (current.data["status"] == "draft" and set(op.fields) == {"parts"}):
+        return None
+    return "only the words of a draft can be changed this way; its own buttons approve it, send it or take it back"
+
+
 def edit_problem(store: Store, view: Any, op: Any) -> str | None:
     """Why a record.edit can't apply, or None: the fields must exist, be ordinary fields, and leave the record valid,
     its unique groups unique and its references pointing at records that exist."""
@@ -4748,6 +5160,8 @@ def edit_problem(store: Store, view: Any, op: Any) -> str | None:
         return f"there is no {op.record.kind} {op.record.id}"
     if not op.fields:
         return "nothing to change"
+    if (why := _yes_written(current, op)) is not None:
+        return why
     closed = {"id", "stage", "ext"} | set(long_text_fields(model)) | set(getattr(model, "fixed_fields", ()))
     if knowledge.is_keep(op.record.kind, current.data, dict(op.fields)):
         closed -= {"trust"}  # keeping a proposal makes the person its author, so its content is theirs
@@ -4931,12 +5345,16 @@ def _merge_promise(
     ev: dict,
     today: date,
     source: str | None,
+    urgent: dict[str, Any] | None = None,
 ) -> None:
     """Fold an identical repeat of an input into the open promise it already made (design 6.33): the same source, words
     and quote, so there is nothing to decide. A date that still differs (inside the window) is shown on the promise as
-    news, never dropped silently; the person's own date stays."""
+    news, never dropped silently; the person's own date stays. `urgent` is what the repeat says about it not waiting,
+    when the promise kept none."""
     data = cur.data
     changes: dict[str, Any] = {"also_said": [*data.get("also_said", []), ev]}
+    if urgent:
+        changes["cant_wait"] = urgent
     own = _day_is_theirs(tx, ctx, op)
     words = " ".join(op.due_words.split()) if op.due_words else None
     if due is not None and due.isoformat() != data.get("due"):
@@ -4952,6 +5370,40 @@ def _merge_promise(
             entry = {"on": today.isoformat(), "text": note, "quote": ev["quote"], "source": source, "delivered": False}
             changes["news"] = [*data.get("news", []), entry]
     tx.update("action", cur.id, changes, w, read_version=cur.version)
+
+
+def _bring_back(tx: Tx, cur: Any, op: ActionAddOp, ctx: Context, w: WriteContext, due: Any, check: bool) -> None:
+    """Put back the reply owed that the person's own reply only held off, saying what is still owed: the same to-do,
+    still tied to its message and its asker, so there is never a second one. The reply that went out is no longer its
+    draft."""
+    changes: dict[str, Any] = {
+        "status": "open",
+        "done_by": [],
+        "reported_by": None,
+        "text": op.text,
+        "secret_left_out": False,
+        **_drafted(tx, op),
+    }
+    if to := [p for n in op.promised_to if (p := ctx.people.resolve(n).person) is not None]:
+        changes["promised_to"] = to
+    if due is not None:
+        words = " ".join(op.due_words.split()) if op.due_words else None
+        day = {"due": due.isoformat(), "due_words": words, "due_check": check, "due_event": None}
+        changes |= day | {"due_by_person": _day_is_theirs(tx, ctx, op)}
+    tx.update("action", cur.id, changes, w, read_version=cur.version)
+    ended_questions.bring_back(tx, cur.id, w)
+
+
+def _drafted(tx: Tx, op: ActionAddOp) -> dict[str, Any]:
+    """The drafted reply of a to-do as it is kept. Where the answer comes from and what it lacks are said beside the
+    draft, to the person alone."""
+    needs = " ".join((op.reply_needs or "").split()).rstrip(".") or None
+    return {
+        "reply": op.reply,  # a draft: it stays unreviewed until the person approves or rewords it
+        "reply_reviewed": False,
+        "reply_from": [f for f in dict.fromkeys(op.reply_from) if tx.get("fact", f)] if op.reply else [],
+        "reply_needs": needs if not op.reply else None,
+    }
 
 
 def moved_with(problems: list[Problem], before: Sequence[Any], after: Sequence[Any]) -> list[Problem]:
@@ -4983,7 +5435,7 @@ def apply_changeset(
     transaction that records the change, so what marks the work done is kept or lost with the change itself."""
     now = now or datetime.now(UTC)
     ctx.run = run
-    cs = _owed_by_the_writer(_as_people_are_now(cs, ctx), ctx)
+    cs = _owed_by_the_writer(_without_a_reply_to_nobody(_as_people_are_now(cs, ctx), ctx), ctx)
     cs = endings.wind_down(restatements(with_years(cs, ctx, now), ctx), ctx)
     ctx.asked_here = _questions_named(cs)
     # A value still written down after the return is left out here, before anything is kept or logged; what was said
@@ -4992,7 +5444,8 @@ def apply_changeset(
     problems = [p for p in problems if p.check != secrets_kept.CHECK and p.op not in no_secret]
     problems += [secrets_kept.left_out(i) for i in no_secret]
     cs, undated = without_unstated_days(cs, ctx)
-    problems = [p for p in problems if (p.op, p.message) not in undated]
+    cs, unsaid = without_unsaid_urgency(cs, ctx)
+    problems = [p for p in problems if (p.op, p.message) not in undated | unsaid]
     # Recheck at the write boundary: callers cannot bypass plugin validators or tiers.
     problems = list(dict.fromkeys([*problems, *check(cs, ctx)]))
     # The day an op is written under is the person's own day, not the server's: a to-do's news, log line or hold is
@@ -5051,6 +5504,12 @@ def apply_changeset(
                         mine = [p for p in mine if p.check != "new-reference" and "$new:" not in p.message]
                     elif not any(p.check == "new-reference" for p in mine):
                         mine.append(Problem("new-reference", "refuse", i, str(err)))
+                if _splits_what_it_corrects(tx, ctx, cs, op) and any(
+                    isinstance(other, _TAKES_ITS_PLACE) and any(p.severity == "refuse" for p in by_op.get(n, []))
+                    for n, other in enumerate(cs.ops)
+                ):
+                    # One of those that take its place couldn't be added: the one that holds them all stays meanwhile.
+                    mine.append(Problem("split-incomplete", "hold", i, sides.word(ctx.cfg, "hold.split_incomplete")))
                 known = {p.message for p in mine if p.check == "plugin-validator"}
                 mine += [
                     Problem("plugin-validator", "refuse", i, message)
@@ -5091,9 +5550,11 @@ def apply_changeset(
                     outcome.status, outcome.waits_for, outcome.reason = "held", waits_for, outcomes[waits_for].reason
                 elif any(p.severity == "hold" for p in mine) or _held_after_return(op, mine, ctx):
                     outcome.status = "held"
+                    if isinstance(op, ProjectAddOp):
+                        outcome.asks = project_side.asks(cs.ops, i, tx, ctx)
                     if isinstance(op, RuleAddOp) and any(p.check == typed_rule.CHECK for p in mine):
                         outcome.asks = typed_rule.asks(op.text, _typed_words(tx, ctx)[0])
-                    outcome.reason = "; ".join(p.message for p in mine if p.severity in ("hold", "return"))
+                    outcome.reason = "; ".join(p.message for p in _for_the_person(mine))
                     if isinstance(op, EventAddOp) and op.delivery is not None:
                         about = _delivery_kept(tx, ctx, op)
                         if about is not None and not about.data.get("cancelled"):
@@ -5197,6 +5658,7 @@ def apply_changeset(
                         tx.sql("ROLLBACK TO plugin_op")
                         del tx.pending[pending:]
                         outcome.status, outcome.reason = "refused", str(err)
+                        outcome.problems.append(asdict(Problem(not_added.NOT_SAVED, "refuse", i, str(err))))
                     finally:
                         tx.sql("RELEASE plugin_op")
                     if outcome.status == "applied" and gone is not None:
@@ -5222,6 +5684,14 @@ def apply_changeset(
                     # Nobody is asked about someone the person never wrote to; a to-do that names them asks who it is.
                     outcome.lapsed = {"at": now.isoformat(), "reason": NEW_PERSON_WAITS, "with": None, "again": True}
                     outcome.status = "undone"
+                elif (
+                    outcome.status == "held"
+                    and ctx.actor == "assistant"
+                    and not _typed_note_evidence(ctx, op)
+                    and held_lapse.day_over(tx, ctx.cfg, outcome.op, now)
+                ):
+                    outcome.lapsed = {"at": now.isoformat(), "reason": outcome.reason, "with": None, "again": True}
+                    outcome.status, outcome.reason, outcome.asks = "undone", held_lapse.DAY_OVER, None
                 elif outcome.status == "held":
                     _not_asked_again(
                         tx, outcome, outcomes, now, ctx.inputs.request, typed=bool(_typed_note_evidence(ctx, op))
@@ -5399,6 +5869,8 @@ def _record_changeset(
 
 
 WORDING_LINTS = frozenset({"blocked-wording", "run-on-list"})
+#: A day given to a to-do that stays on hold.
+HELD_GETS_A_DAY = "held-gets-a-day"
 #: Lints that ask the assistant to decide something only it can (is this the same promise, which reading is right). They
 #: are put once: whatever the assistant answers on the return round stands, and never costs another round or a stronger
 #: tier.
@@ -5421,6 +5893,7 @@ JUDGMENT_LINTS = frozenset(
         "ending-reading",
         "reply-not-needed",
         "fact-from-notice",
+        "fact-repeated",
         "project-unfiled",
         "vague-question",
         "question-reworded-before",
@@ -5431,7 +5904,11 @@ JUDGMENT_LINTS = frozenset(
         "goes-with-it",
         "number-as-written",
         "question-unanswered",
+        "sender-not-confirmed",
         "answer-part-unbacked",
+        ask_steps.CHECK,
+        correspondents.ANSWER_IS_HERE,
+        HELD_GETS_A_DAY,
     }
 )
 #: Wording lints on an action, which reach whoever owns it: they are told it, in a message worded from its text.
@@ -5516,15 +5993,22 @@ def _not_asked_again(
     against before it is asked, and the steps that name the sender would be lost with it."""
     if sender_link.is_offer(asdict(outcome)):
         return
-    if outcome.waits_for is not None:
+    dropped = [o for o in earlier if outcome.group and o.group == outcome.group and o.op.get("op") == "action.drop"]
+    if len(dropped) == 1 and dropped[0].lapsed is not None and dropped[0].op.get("reason") != endings.PROJECT_ENDED:
+        # What an add-on closes with a to-do is not asked about on its own once the to-do's ending is settled.
+        with_step: int | None = dropped[0].index
+        reason = dropped[0].reason
+    elif outcome.waits_for is not None:
         if outcome.waits_for >= len(earlier):
             return  # the sender question, which comes after the steps that wait for it
         if (before := earlier[outcome.waits_for]).lapsed is None:
             return
-        with_step: int | None = before.index
+        with_step = before.index
         reason = before.reason
     else:
         reason = held_lapse.settled_before(tx, asdict(outcome), request, typed=typed)
+        if reason is None and not typed:
+            reason = held_lapse.old_ending_declined(tx, asdict(outcome), request)
         with_step = None
         if reason is None:
             return
@@ -5574,7 +6058,6 @@ def _proposed_reminder(
     stored = tx.get(records[0]["kind"], records[0]["id"])
     if deleted_reminders.refused(_request_data(ctx), stored.data if stored is not None else None):
         return None
-    from engine import dated_facts
 
     made = records[0]["id"]
     found: dict[str, Any] | None = None
@@ -5648,6 +6131,8 @@ def _changed_meanwhile(ctx: Context) -> str:
     return word(ctx.cfg, key).format(assistant=name)
 
 
+#: Why no step of the assistant's closes the question about items that couldn't be read.
+ONLY_THE_PERSON_CLOSES = "this one says what couldn't be read, so it stays until the person puts it away themselves"
 #: The check on a question the person said not to ask, asked again in other words.
 REJECTED_ASK = "rejected-ask"
 #: A step on a to-do that names other order, parcel or case numbers than the to-do's: asked about, never added.
@@ -5662,16 +6147,30 @@ def _left_out_after_return(mine: list[Problem]) -> bool:
 
 def _held_after_return(op: OpModel, mine: list[Problem], ctx: Context) -> bool:
     """Whether a lint still returned after the fix round holds the op: one of the scope checks, a rule's check, an ask
-    the person said not to make, a step that names another order than its to-do's, or any on a message to someone else,
-    which waits for the person's yes on its exact words as it is. The wording of what stays in the workspace (a question
-    to someone, a to-do they own) never stops it: it is made, and the person reads the words before any go out."""
-    returned = [
-        p for p in mine if p.severity == "return" and (p.check not in JUDGMENT_LINTS or p.check == ANOTHER_ORDER)
-    ]
+    the person said not to make, a step that names another order than its to-do's, one a question didn't ask for, or any
+    on a message to someone else, which waits for the person's yes on its exact words as it is. The wording of what
+    stays in the workspace (a question to someone, a to-do they own) never stops it: it is made, and the person reads
+    the words before any go out."""
+    returned = _returned(mine)
     goes_out = isinstance(op, ActDraftOp) and _reaches_someone_else(op, ctx)
     return bool(returned) and (
-        goes_out or any(p.check in scope.HELD_LINTS | {RULE_CHECK, REJECTED_ASK, ANOTHER_ORDER} for p in returned)
+        goes_out or any(p.check in scope.HELD_LINTS | {RULE_CHECK, REJECTED_ASK} | ASKED_ABOUT for p in returned)
     )
+
+
+#: The judgment lints whose message is a question to the person, which a step waits under.
+ASKED_ABOUT = frozenset({ANOTHER_ORDER, ask_steps.CHECK})
+
+
+def _returned(mine: list[Problem]) -> list[Problem]:
+    """The lints still returned after the fix round that can hold a step: not those that only put something to the
+    assistant's judgment."""
+    return [p for p in mine if p.severity == "return" and p.check not in JUDGMENT_LINTS - ASKED_ABOUT]
+
+
+def _for_the_person(mine: list[Problem]) -> list[Problem]:
+    """What a step that waits says it waits for: what holds it, without what was only put to the assistant."""
+    return [p for p in mine if p.severity == "hold" or p in _returned(mine)]
 
 
 def _as_written(person: str | None, ctx: Context) -> tuple[str, tuple[str, ...]] | None:
@@ -5721,7 +6220,7 @@ def _needs_person_choice(op: OpModel, ctx: Context) -> str | None:
             return f"who-is:{form}:{','.join(candidates)}"
     if sender_link.is_about(op, ctx.people.unsure_sender):
         return SENDER_WAITS
-    if isinstance(op, PersonAddOp) and _named_by_outside(ctx):
+    if isinstance(op, PersonAddOp) and _named_by_outside(ctx) and not _vouches_for_sender(ctx, op.full_name):
         from engine import contact_tally, organizations, person_look
 
         if organizations.find(ctx.store.read(), op.full_name) is not None:
@@ -5732,6 +6231,11 @@ def _needs_person_choice(op: OpModel, ctx: Context) -> str | None:
         words = {w.strip().lower() for w in ctx.cfg.ui.walkthrough.not_people_names if w.strip()}
         if contact_tally.is_a_business(op.full_name, known.address, words):
             return held_lapse.A_BUSINESS
+    if companies.puts_under(op) and ctx.actor != "pm" and not ctx.confirmed_by_pm:
+        if whose.forged(ctx.store.read(), ctx.inputs.source):
+            return sides.word(ctx.cfg, "companies.forged")
+        if companies.unsure(ctx.store.read(), ctx.cfg, op):
+            return companies.UNSURE
     if _unasked(ctx) and _borrowed_from_found(ctx, op):
         return sides.word(ctx.cfg, "ask.from_found")
     outside = ctx.actor != "pm" and ctx.inputs.trust != "trusted" and not ctx.confirmed_by_pm
@@ -5774,12 +6278,14 @@ def _owed_by_the_writer(cs: ChangesetIn, ctx: Context) -> ChangesetIn:
     return cs.model_copy(update={"ops": ops})
 
 
-def _keep_correspondents(tx: Tx, op: ActionAddOp, ctx: Context, w: WriteContext) -> tuple[ActionAddOp, list[str]]:
-    """The to-do with each owner the message's addresses say named by their id, and the people kept for it: somebody
-    the person has written to who isn't on file yet."""
-    from engine import person_look
+def _keep_correspondents(
+    tx: Tx, op: ActionAddOp, ctx: Context, w: WriteContext
+) -> tuple[ActionAddOp, list[tuple[str, str]]]:
+    """The to-do with each owner the message's addresses say named by their id, and what was kept for it, as (kind,
+    id): somebody the person has written to who isn't on file yet, and the organization a company is."""
+    from engine import companies, person_look
 
-    kept: list[str] = []
+    kept: list[tuple[str, str]] = []
     owners: list[str] = []
     for name in op.owners:
         found = None
@@ -5795,20 +6301,30 @@ def _keep_correspondents(tx: Tx, op: ActionAddOp, ctx: Context, w: WriteContext)
             named = {"full_name": found.name, "unlisted": False}
             tx.update("person", entry.id, named, w, read_version=entry.version)
             ctx.people.add(entry.id, tx.get("person", entry.id).data)
-            kept.append(entry.id)
+            kept.append(("person", entry.id))
+        kind = contact_kind(ctx.cfg, "email")
+        away = found.address in person_look.taken_back(tx)
+        if person is None and found.company and kind and not away:
+            there = companies.entry_at(tx, ctx.cfg, found.address, _item_sides(tx, ctx, op))
+            if there is not None:  # another desk of a company there is: one entry, with both addresses
+                companies.join_address(tx, there.id, kind, found.address, w)
+                person = there.id
         if person is None:
-            kind = contact_kind(ctx.cfg, "email")
             data: dict[str, Any] = {
                 "full_name": found.name or found.address,
                 "how_to_reach": {kind: [found.address]} if kind else {},
-                "unlisted": not found.listed or found.address in person_look.taken_back(tx),
+                "unlisted": not found.listed or away,
                 "added_after": _written_by_person(ctx, found.address),
             }
             if (side := _single_side(_item_sides(tx, ctx, op))) is not None:
                 data |= sides.person_write(tx, ctx.cfg, {"sides": [side]})[0]
             person = tx.create("person", data, w).id
-            ctx.people.add(person, tx.get("person", person).data)
-            kept.append(person)
+            kept.append(("person", person))
+        if found.company and not found.listed and not away and tx.get("person", person).data.get("unlisted"):
+            org = companies.place(tx, ctx.cfg, person, w)
+            if org is not None:
+                kept.append(("organization", org))
+        ctx.people.add(person, tx.get("person", person).data)
         owners.append(person)
     return op.model_copy(update={"owners": owners}), kept
 
@@ -5845,6 +6361,38 @@ def _unasked(ctx: Context) -> bool:
     return ctx.actor == "assistant" and not ctx.confirmed_by_pm and bool(ctx.inputs.found)
 
 
+def _not_asked_for(view: Any, ctx: Context, op: OpModel, evidence: EvidenceIn | None) -> str | None:
+    """Why a step beside the answer to a question waits, as the wording that says it, or None when the person asked for
+    it. They didn't when it rests on words that are saved here or that a search brought, or, for a to-do or a question,
+    on words of theirs that only ask, or on ones from an earlier message that this one doesn't complete. A value set
+    with no quote is theirs when they typed it, for a to-do or a question in words that do more than ask. The step goes
+    back once and then waits for them (design 6.25)."""
+    if ctx.actor != "assistant" or ctx.confirmed_by_pm or origin_of(ctx).get("task") != "ask":
+        return None
+    language, theirs = ctx.cfg.language, ask_steps.on_their_work(op)
+    if evidence is None:
+        if not isinstance(op, RecordSetOp) or view.get(op.kind, op.id) is None:
+            return None
+        if not _typed_note(view, ctx).gives_values(op, (op.kind, op.id)):
+            return ask_steps.NOT_ASKED
+        wanted = ask_steps.asks_for(ctx.inputs.note, language) if theirs else ctx.inputs.note
+        said = _reading_of(view, ctx, wanted, about=_noted_record(view, ctx)).gives_values(op, (op.kind, op.id))
+        return None if said else ask_steps.ONLY_ASKED
+    if ctx.inputs.evidence_source(evidence.quote) is None:
+        return None  # refused already
+    request = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
+    from engine import conversation
+
+    completed, others = conversation.typed_before(view, request) if request is not None else ([], [])
+    for words, is_now in [(w, True) for w in (ctx.inputs.note, *completed)] + [(w, False) for w in others]:
+        if not proves(evidence.quote, words, ctx.inputs.plain_words):
+            continue
+        if theirs and ask_steps.only_asks(evidence.quote, words, language):
+            return ask_steps.ONLY_ASKED
+        return None if is_now else ask_steps.ASKED_EARLIER
+    return ask_steps.NOT_ASKED
+
+
 def _borrowed_from_found(ctx: Context, op: Any) -> bool:
     """Whether what a step would write is worded from outside words a search brought: two or more of its words are
     theirs and none of the person's. Such a step waits for the person, whatever words of theirs it quotes."""
@@ -5875,6 +6423,51 @@ def _required_ops(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     return [Problem("required-ops", "refuse", None, f"the answer must include at least one of these ops: {names}")]
 
 
+def _vouches_for_sender(ctx: Context, name: str) -> bool:
+    """Whether the person's answer about a message says who this is: they typed the name, or plainly said yes to the
+    one the message came under. An answer that says no, doubts it or says neither ("Spam", "Maybe") vouches for
+    nobody, so who it is gets asked."""
+    request = _request_data(ctx)
+    if not answer_effect.reads_again(ctx.store.read(), request):
+        return False
+    said = str(request.get("note") or "")
+    unsure = language_words(ctx.cfg.language, "unsure_words")
+    if typed_note.says_no(said, ctx.cfg.language) or any(in_whole_words(w, said) for w in unsure):
+        return False
+    yes = any(in_whole_words(w, said) for w in language_words(ctx.cfg.language, "yes_words"))
+    return in_whole_words(name, said) or (yes and _named_sender(ctx, name) is not None)
+
+
+def _sender_not_confirmed(cs: ChangesetIn, ctx: Context) -> list[Problem]:
+    """Something recorded from a message read again with the person's answer about who sent it, when nothing in that
+    answer plainly says yes ("spam", "I don't know", "not mine"): put to the assistant once. What the answer means is
+    its to say, and its answer then stands (`JUDGMENT_LINTS`)."""
+    name = "sender-not-confirmed"
+    level = ctx.cfg.checks.lints.get(name, "off")
+    if level == "off" or ctx.actor == "pm" or ctx.confirmed_by_pm:
+        return []
+    if all(isinstance(op, (NoteOp, QuestionUpdateOp)) for op in cs.ops):
+        return []
+    request = _request_data(ctx)
+    question = answer_effect.answered_sender(ctx.store.read(), request)
+    if question is None:
+        return []
+    said = str(request.get("note") or "")
+    yes = language_words(ctx.cfg.language, "yes_words")
+    if any(in_whole_words(w, said) for w in yes) and not typed_note.says_no(said, ctx.cfg.language):
+        return []
+    return [
+        Problem(
+            name,
+            level,
+            None,
+            f"the user was asked {question.data['title']!r} and answered {said!r}. If that says the message isn't from "
+            "them, isn't wanted or is something they can't tell, record nothing from it. If it says who the message is "
+            "from and that it is wanted, give the same answer again.",
+        )
+    ]
+
+
 def _question_unanswered(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     """A run on the person's question that gives no answer goes back once: they asked, and would be left with nothing
     to read. What the assistant gives then stands (`JUDGMENT_LINTS`)."""
@@ -5882,8 +6475,8 @@ def _question_unanswered(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     level = ctx.cfg.checks.lints.get(name, "off")
     if level == "off" or ctx.actor == "pm" or ctx.confirmed_by_pm or origin_of(ctx).get("task") != "ask":
         return []
-    if any(isinstance(op, AnswerOp) for op in cs.ops):
-        return []
+    if any(isinstance(op, (AnswerOp, ReportDraftOp, SettingProposeOp)) for op in cs.ops):
+        return []  # a report and a suggested setting are shown under the question: there is something to read
     return [
         Problem(
             name,
@@ -6747,7 +7340,10 @@ def _due_differs(tx: Tx, ctx: Context, op: Any) -> str | None:
     kind, entry = _condition(tx, ctx, source, words, reading.received, own)
     found = tx.get("event", entry) if entry else None
     if kind == "hold":
-        reads = "as waiting for something to happen, which is a promise on hold (waiting_for)"
+        reads = (
+            "as waiting for something to happen, which is a promise on hold (waiting_for), unless all it waits for is "
+            "the user's own work"
+        )
     elif kind == "event" and found is not None:
         on = day_text(found.data["start"], zone(ctx.cfg))
         reads = f"as maybe tied to the calendar entry {found.data['title']!r} on {on}"
@@ -6811,6 +7407,47 @@ def _input_dates(view: Any, ctx: Context) -> list[tuple[str, date]]:
         if reading is not None and reading.day is not None:
             found.append((phrase, reading.day))
     return found
+
+
+def _day_on_a_hold(view: Any, ctx: Context, op: OpModel) -> bool:
+    """Whether a step read from an input gives a day to a to-do on hold, where the person didn't put it on hold
+    themselves."""
+    sets_it = isinstance(op, RecordSetOp) and (op.kind, op.field) == ("action", "due") and op.value
+    if not (isinstance(op, ActionMoveOp) or sets_it) or ctx.actor == "pm" or _persons_own(view, ctx):
+        return False
+    found = view.get("action", op.id)
+    return (
+        found is not None
+        and standing_hold(view, found.data, ctx.people, now=datetime.fromisoformat(ctx.store.clock())) is not None
+        and not _last_set_by_person(view, "action", op.id, "on_hold")
+    )
+
+
+def _hold_to_its_day(
+    view: Any, ctx: Context, op: OpModel, data: dict[str, Any], changes: dict[str, Any], day: date | None
+) -> dict[str, Any]:
+    """The changes of a day given to a to-do, its hold ending on that day when it stays on one."""
+    hold = ends_on_its_day(data, day, zone(ctx.cfg)) if _day_on_a_hold(view, ctx, op) else None
+    return changes if hold is None else {**changes, "on_hold": hold}
+
+
+def _held_gets_a_day(cs: ChangesetIn, ctx: Context) -> list[Problem]:
+    """A day given to a to-do that stays on hold goes back once: a day on a hold reminds nobody, and whether the work is
+    now the person's to do is the assistant's to say (`JUDGMENT_LINTS`). When the hold stands, it ends on that day."""
+    if ctx.actor == "pm" or ctx.confirmed_by_pm:
+        return []
+    view, freed = ctx.store.read(), {op.id for op in cs.ops if isinstance(op, ActionUnholdOp)}
+    problems = []
+    for i, op in enumerate(cs.ops):
+        if isinstance(op, (ActionMoveOp, RecordSetOp)) and op.id not in freed and _day_on_a_hold(view, ctx, op):
+            waits = view.get("action", op.id).data["on_hold"]["waiting_for"]
+            said = (
+                f"{op.id} gets a day but stays on hold, waiting for {waits!r}. When only the user's own work is left, "
+                'answer with "action.unhold" and the day in its place. Leave the hold when it still waits for somebody '
+                "else."
+            )
+            problems.append(Problem(HELD_GETS_A_DAY, "return", i, said))
+    return problems
 
 
 def _undated_todo(cs: ChangesetIn, ctx: Context) -> list[Problem]:
@@ -7796,6 +8433,8 @@ def _own_request_level(op: ActionAddOp, ctx: Context, view: Any) -> str:
     evidence = _evidence(op)
     if level == "off" or evidence is None or ctx.actor == "pm" or ctx.confirmed_by_pm or not ctx.people.pm:
         return "off"
+    if ctx.inputs.evidence_source(evidence.quote) is None:
+        return "off"  # words of the ask the message answers, not of the person's own message
     if not op.owners or {ctx.people.resolve(owner).person for owner in op.owners} != {ctx.people.pm}:
         return "off"
     head = reply_lines.leading_headers(ctx.inputs.raw_input)
@@ -7918,6 +8557,14 @@ def _questions_named(cs: ChangesetIn) -> frozenset[str]:
     )
 
 
+def _on_trial(ctx: Context, people: People) -> Context:
+    """The context for one step of a trial run, with `people` and whoever the step adds known to it alone: a trial is
+    rolled back, and nothing outside it may know somebody it added."""
+    trial = copy.copy(ctx)
+    trial.people = people.for_trial()
+    return trial
+
+
 def _validate_in_order(
     cs: ChangesetIn, ctx: Context
 ) -> tuple[list[Problem], ChangesetIn, dict[tuple[str, str], Any], ChangedFields, frozenset[int]]:
@@ -7934,6 +8581,7 @@ def _validate_in_order(
     waiting: set[int] = set()
     news = NewRefs()
     resolved = list(cs.ops)
+    people = ctx.people  # who the trial run adds is known in it alone: they are gone after it
     with ctx.store.tried() as tx:
         earlier: list[tuple[str, list[dict[str, Any]]]] = []
         for i, op in ctx.steps(cs.ops):
@@ -7961,7 +8609,9 @@ def _validate_in_order(
                         found.append(Problem("targets", "refuse", i, str(err)))
                         news.failed(i, op.op, f"was refused: {err}")
                         continue
-                written, _ = _apply_op(tx, op, ctx, _wctx(ctx, "dry-run", i, op), datetime.now(UTC).date())
+                trial = _on_trial(ctx, people)
+                written, _ = _apply_op(tx, op, trial, _wctx(ctx, "dry-run", i, op), datetime.now(UTC).date())
+                people = trial.people  # the steps after this one know who it added; one that failed added nobody
                 changed[i] = _changed_in_dry_run(tx.pending, start)
                 found += _rule_problems(tx, ctx, i, op, written)
                 news.made(i, op.op, created_in(tx.pending[start:], op.op), tx)
@@ -7970,10 +8620,10 @@ def _validate_in_order(
                 written = []
                 waiting.add(i)
                 news.failed(i, op.op, "is waiting for you")
-            except (Exception, SystemExit):  # the real apply meets the same failure and reports it
+            except (Exception, SystemExit) as err:  # the real apply meets the same failure and reports it
                 tx.sql("ROLLBACK TO dry_op")
                 written = []
-                news.failed(i, op.op, "was refused")
+                news.failed(i, op.op, f"was refused: {err}" if isinstance(err, StoreError) else "was refused")
             finally:
                 tx.sql("RELEASE dry_op")
                 earlier.append((op.op, written))
@@ -8026,6 +8676,7 @@ def refusals(cs: ChangesetIn, ctx: Context) -> dict[int, str]:
     today = datetime.now(UTC).date()
     news = NewRefs()
     with ctx.store.tried() as tx:
+        people = ctx.people
         earlier: list[tuple[str, list[dict[str, Any]]]] = []
         for i, op in ctx.steps(cs.ops):
             written: list[dict[str, Any]] = []
@@ -8043,13 +8694,15 @@ def refusals(cs: ChangesetIn, ctx: Context) -> dict[int, str]:
             tx.sql("SAVEPOINT trial_op")
             start = len(tx.pending)
             try:
+                trial = _on_trial(ctx, people)
                 written, _ = _apply_op(
                     tx,
                     _resolved_repeat(tx, op, ctx, earlier) if isinstance(op, ActionRepeatOp) else op,
-                    ctx,
+                    trial,
                     _wctx(ctx, "dry-run", i, op),
                     today,
                 )
+                people = trial.people
                 news.made(i, op.op, created_in(tx.pending[start:], op.op))
             except (NeedsPerson, knowledge.WaitsForYes):  # held for the person, so nothing is refused
                 tx.sql("ROLLBACK TO trial_op")
@@ -8076,7 +8729,7 @@ def _wctx(ctx: Context, cs_id: str, index: int, op: OpModel) -> WriteContext:
     evidence = _evidence(op)
     ev = None
     if evidence is not None:
-        ev = {"source": ctx.inputs.evidence_source(evidence.quote), "quote": evidence.quote}
+        ev = {"source": _cited(ctx.store.read(), ctx, op, evidence.quote), "quote": evidence.quote}
     return WriteContext(
         # The ledger records an approval under the standing yes as the person's, and the act names the yes.
         actor="pm" if ctx.actor == "reminders" and isinstance(op, ActApproveOp) else ctx.actor,
@@ -8323,6 +8976,12 @@ def _apply_op(
         from engine import person_same
 
         return person_same.apply(tx, op, ctx.cfg, w, plugins=ctx.store.plugins), None
+    if isinstance(op, OrganizationSameOp):
+        from engine import organization_same
+
+        return organization_same.apply(tx, op, ctx.cfg, w, plugins=ctx.store.plugins), None
+    if isinstance(op, FactJoinOp):
+        return fact_join.apply(tx, op, ctx.store, ctx.cfg, w), None
     if isinstance(op, FileForgetOp):
         from engine.files import forget_record
 
@@ -8437,6 +9096,8 @@ def _apply_op(
             "reaches_children": op.reaches_children,
             "on": op.on.isoformat() if op.on else None,
             "on_kind": op.on_kind,
+            "on_asks": op.on_asks if op.on else None,
+            "on_line": dated_facts.plain_line(op.text, op.on_line) if op.on else None,
             "numbers": same_order.numbers_of(op.text, op.evidence.quote, ctx.inputs.raw_input, ctx.cfg, tx),
         }
         if op.supersedes is None and (twice := same_order.said_before(tx, ctx.cfg, data)) is not None:
@@ -8445,6 +9106,13 @@ def _apply_op(
                 made("fact", earlier.id)  # the same message already said it: one fact, not two
                 return touched, None
             data["supersedes"] = earlier.id
+        if op.repeats and (known := tx.get("fact", op.repeats)) is not None:
+            # The person's own word stands over somebody else's that says the same; otherwise one fact, one more source.
+            if basis != "person" or known.data.get("basis") == "person":
+                knowledge.merge_into(tx, "fact", known, {**ev, "request": ctx.inputs.request}, w)
+                made("fact", known.id)
+                return touched, None
+            data["supersedes"] = known.id
         kept = tx.create("fact", data, w)
         if front is not None:
             tx.update("fact", front.id, {"supersedes": kept.id}, w, read_version=front.version)
@@ -8495,8 +9163,12 @@ def _apply_op(
                         ctx.cfg, one, other, ctx.store.plugins.delivery_carriers()
                     ),
                 )
-                if changes.keys() & {"start", "end", "delivery"} and not older:
-                    # The entry's source stays its latest mail: an older one that only filled a gap never takes it.
+                confirms = bool(mine and theirs and mine > theirs) and deliveries.says_the_same_day(
+                    kept, op, zone(ctx.cfg)
+                )
+                if not older and (confirms or changes.keys() & {"start", "end", "delivery"}):
+                    # The entry's source stays its latest mail, also one that only said the same day again, so a mail
+                    # between the two that is read late changes nothing. An older one that filled a gap never takes it.
                     changes |= {"evidence": ev, "source": source}
                 tx.update("event", kept.id, changes, w, read_version=kept.version)
                 made("event", kept.id)
@@ -8577,6 +9249,8 @@ def _apply_op(
             changes = _without_guess(cur, changes)
             if op.field == "due" and value != cur.data.get("due"):
                 changes = called_off.own_day(cur.data, changes, _persons_own(tx, ctx))
+                given = date.fromisoformat(str(value)) if value else None
+                changes = _hold_to_its_day(tx, ctx, op, cur.data, changes, given)
         if op.kind == "person" and op.field in ("side", "sides"):
             changes = sides.person_write(tx, ctx.cfg, changes)[0]  # `side` and `sides` are kept in step
         if op.kind == "person":
@@ -8608,12 +9282,9 @@ def _apply_op(
         tx.update("project", op.project, {"log": log}, w, read_version=cur.version)
         made("project", op.project)
     elif isinstance(op, ActionAddOp):
-        if w.changeset == "dry-run":  # who a trial run adds is gone after it, so nobody else reads of them
-            ctx = copy.copy(ctx)
-            ctx.people = ctx.people.for_trial()
-        op, new_people = _keep_correspondents(tx, op, ctx, w)
-        for person in new_people:
-            made("person", person)
+        op, kept = _keep_correspondents(tx, op, ctx, w)
+        for kept_kind, kept_id in kept:
+            made(kept_kind, kept_id)
         # A name nobody could place is left out: the to-do is made with that part open, and a question asks who it is.
         owners = [{"person": p} for n in op.owners if (p := ctx.people.resolve(n).person) is not None]
         if (
@@ -8627,14 +9298,29 @@ def _apply_op(
         named = bool((op.waiting_for or "").strip()) or op.due_at_event
         due, check = _due(tx, ctx, source, op.due_words, op.due, settled=named)
         # A day nothing in the input says is the assistant's own reckoning: kept, and marked for the person to check.
-        check = check or (due is not None and due_unstated(op, ctx))
+        # One already past that the message doesn't give in any words is left out: it would make a new to-do late from
+        # the start. "Due yesterday" gives it, though the rules read no day in it, and stays to be checked.
+        own = due is not None and (due_unstated(op, ctx) or (check and not _words_give_a_day(tx, ctx, source, op)))
+        due, check = (None, False) if own and due < today and not _tells_of_the_day(op, ctx) else (due, check or own)
+        if due is None and not own and ctx.actor != "pm":
+            # The same bill's last day, for the person to check: the message only said that the bill is there.
+            due = bill_days.as_last_time(tx, ctx, op, source, _item_sides(tx, ctx, op), today)
+            check = due is not None or check
         placed = series_module.placement(tx, op.event, op.series, today, zone(ctx.cfg))
         due_event = placed if op.due_at_event and placed else None
         if due_event:
             due, check = _event_day(tx, due_event, ctx.cfg), False
+        again = _owed_again(tx, ctx) if op.reply_owed else None
+        if again is not None:
+            _bring_back(tx, again, op, ctx, w, due, check)
+            made("action", again.id)
+            return touched, None
+        if op.reply_owed and reply_ended.act_of(tx, tx.get("source", source) if source else None) is not None:
+            raise StoreError("the reply owed for that message is open already, or the person has settled it")
         same = _identical_open(tx, op, source, due, ctx)
         if same is not None:
-            _merge_promise(tx, same, op, ctx, w, due, check, ev, today, source)
+            urgent = _cant_wait(tx, ctx, op, owners, source, None) if not same.data.get("cant_wait") else None
+            _merge_promise(tx, same, op, ctx, w, due, check, ev, today, source, urgent)
             made("action", same.id)
             return touched, None
         said = ctx.people.resolve(op.said_by) if op.said_by else None
@@ -8648,6 +9334,7 @@ def _apply_op(
             "basis": op.basis,
             "said_by": said.person if said is not None and said.status == "ok" else None,
             "due_event": due_event,
+            "cant_wait": _cant_wait(tx, ctx, op, owners, source, said.person if said and said.status == "ok" else None),
             "due_by_person": due is not None and _day_is_theirs(tx, ctx, op),
             "on_hold": {
                 "waiting_for": " ".join(op.waiting_for.split()),
@@ -8664,11 +9351,7 @@ def _apply_op(
             "source": source,
             "evidence": ev,
             "status": "open" if owners else "held",
-            "reply": op.reply,  # a draft: it stays unreviewed until the person approves or rewords it
-            "reply_reviewed": False,
-            # Where the answer comes from and what it lacks are said beside the draft, to the person alone.
-            "reply_from": [f for f in dict.fromkeys(op.reply_from) if tx.get("fact", f)] if op.reply else [],
-            "reply_needs": (" ".join((op.reply_needs or "").split()).rstrip(".") or None) if not op.reply else None,
+            **_drafted(tx, op),
             "reply_owed": op.reply_owed,
             "replies_to": source if op.reply_owed else None,
             "asker": _asker_of_input(ctx) if op.reply_owed else None,
@@ -8777,6 +9460,7 @@ def _apply_op(
         words = " ".join(op.due_words.split()) if op.due_words else None
         changes = {"due": due.isoformat() if due else None, "due_words": words, "due_check": check}
         changes = called_off.own_day(cur.data, changes, _persons_own(tx, ctx))
+        changes = _hold_to_its_day(tx, ctx, op, cur.data, changes, due)
         tx.update("action", op.id, changes, w, read_version=cur.version)
         made("action", op.id)
     elif isinstance(op, ActionTieOp):
@@ -8894,9 +9578,8 @@ def _apply_op(
             new_person = waiting.id
             tx.update("person", waiting.id, {**data, "unlisted": False}, w, read_version=waiting.version)
         made("person", new_person)
-        if w.changeset != "dry-run":
-            # The steps after this one in the same answer name the person by name: the directory knows them now.
-            ctx.people.add(new_person, data)
+        # The steps after this one in the same answer name the person by name: the directory knows them now.
+        ctx.people.add(new_person, data)
     elif isinstance(op, PersonStanceOp):
         from engine import person_memberships
 
@@ -9196,12 +9879,41 @@ def _due(
     if reading is None:
         return given, False
     if reading.day is None:
+        if _vague(ctx, words):
+            return None, False  # "shortly" names no day, so none is made of it; the words stay on the to-do
         # Words the rules can't read as a day: a date the assistant gave is kept for the person to check, unless the
         # op itself names the condition the words wait for.
         return given, given is not None and not settled
     if given is None:
         return None, False
     return given, reading.doubtful or reading.day != given
+
+
+def _vague(ctx: Context, words: str | None) -> bool:
+    """Whether due words say no more than that it is some time from now ("shortly", "soon")."""
+    said = normalize(words or "").strip(" .,!;:").casefold()
+    return said in {normalize(w).casefold() for w in language_words(ctx.cfg.language, "due_vague_words")}
+
+
+def _tells_of_the_day(op: ActionAddOp, ctx: Context) -> bool:
+    """Whether the message says something of the day a to-do is due: with due words, any that don't just wait for
+    something to happen ("once the keys arrive") or say that it is some time from now; without, the day itself stands
+    somewhere in the message, not only in the words quoted."""
+    from engine.dated_facts import states_the_day
+    from engine.due_phrases import is_condition
+
+    if words := (op.due_words or "").strip():
+        return not (_vague(ctx, words) or is_condition(words, language_words(ctx.cfg.language, "due_hold_words")))
+    return any(
+        states_the_day(ctx.cfg, text, op.due) or _states_day_without_year(ctx, text, op.due)
+        for text in ctx.inputs.texts()
+    )
+
+
+def _words_give_a_day(tx: Tx, ctx: Context, source: str | None, op: ActionAddOp) -> bool:
+    """Whether a new to-do's due words name a day the rules can read."""
+    reading = _read_due(tx, ctx, source, op.due_words)
+    return reading is not None and reading.day is not None
 
 
 def _condition(
@@ -9661,7 +10373,10 @@ def _op_trust(ctx: Context, op: Any) -> Literal["trusted", "untrusted"]:
     theirs = (
         isinstance(op, _NEW_WORK_OPS)
         and saved is not None
-        and saved.data.get("trust") == "trusted"
+        and (
+            saved.data.get("trust") == "trusted"
+            or answer_effect.reads_again(ctx.store.read(), _request_data(ctx))  # a message and their answer about it
+        )
         and (_evidence(op) is None or _typed_note_evidence(ctx, op))
         and _worded_from_note(ctx, op)
     )
@@ -9703,13 +10418,57 @@ def _noted_record(view: Any, ctx: Context) -> tuple[str, str] | None:
 def _pasted_ends_another(view: Any, ctx: Context, op: Any) -> bool:
     """Whether an op finishes or drops another to-do than the one the person's correction is about, or ends a project
     with what is open in it, from words they pasted into that correction: left as their own, or a message somebody sent.
-    Pasted words may be somebody else's, and the person was looking at one item when they put them in."""
+    Pasted words may be somebody else's, and the person was looking at one item when they put them in. An answer is also
+    about the to-do its question was asked for, and notes of a meeting are about all that was said there."""
     about = _noted_record(view, ctx)
-    if about is None or not (_note_brought(view, ctx) or _message_in_a_correction(view, ctx)):
+    message = _message_in_a_correction(view, ctx) and not _typed_note_evidence(ctx, op)
+    if about is None or about[0] == "event" or not (_note_brought(view, ctx) or message):
+        return False
+    if _said_when_sent_back(view, ctx, op):
         return False
     if isinstance(op, (ActionCloseOp, ActionDropOp)):
-        return about != ("action", op.id)
+        return about != ("action", op.id) and not _asked_for(view, ctx, about, op.id)
     return endings.ends_project(view, op) and about != ("project", op.id)
+
+
+def _handed_in_drop(view: Any, ctx: Context, op: Any) -> bool:
+    """Whether an op drops a to-do, or ends a project with what is open in it, from words the person handed in and
+    didn't type: a message or a file somebody else wrote, or words they pasted and left as their own. One they say
+    themselves beside it is done at once, and so is a to-do those words finish."""
+    if not isinstance(op, ActionDropOp) and not endings.ends_project(view, op):
+        return False
+    request = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
+    if request is None or request.data["origin"] != "pm" or request.data.get("task") != "notes":
+        return False
+    if request.data.get("about") or _said_when_sent_back(view, ctx, op):
+        return False
+    return _note_brought(view, ctx) or not (_from_pm(view, ctx) or _typed_note_evidence(ctx, op))
+
+
+def _asked_for(view: Any, ctx: Context, about: tuple[str, str], action: str) -> bool:
+    """Whether the run answers a question that was asked for this to-do: its answer would change it, or the question's
+    words are about it and no other."""
+    question = view.get(*about) if about[0] == "question" else None
+    if question is None:
+        return False
+    data = question.data
+    if action in ((data.get("resolves") or {}).get("action"), (data.get("would_change") or {}).get("record")):
+        return True
+    target, said = ("action", action), (data["title"], data.get("text") or "")
+    return any(_reading_of(view, ctx, words, about=about).names(*target) for words in said if words)
+
+
+def _said_when_sent_back(view: Any, ctx: Context, op: Any) -> bool:
+    """Whether an op rests on what the person typed when they sent the work back, and not on the note they had pasted
+    words into before: they have said it themselves since, so they aren't asked once more."""
+    request = view.get("request", ctx.inputs.request) if ctx.inputs.request else None
+    typed = normalize((request.data.get("typed_since") or "") if request is not None else "")
+    quote = normalize(getattr(getattr(op, "evidence", None), "quote", None) or "")
+    if not quote or quote not in typed:
+        return False
+    # Work done again once more has other lines after theirs, so their passage is taken out wherever it stands.
+    before, _, after = normalize(str(request.data.get("note") or "")).rpartition(normalize(f"{SENT_BACK}{typed}"))
+    return quote not in before and quote not in after
 
 
 def _message_in_a_correction(view: Any, ctx: Context) -> bool:
@@ -9729,6 +10488,31 @@ def _resumes_what_it_corrects(view: Any, ctx: Context, op: Any) -> bool:
         _note_typed_by_person(view, ctx)
         and source.get("kind") == f"{NOTE_KIND}change_requested"
         and source.get("trust") == "trusted"
+    )
+
+
+#: The steps that put something in the place of a to-do that turns out to be several.
+_TAKES_ITS_PLACE = (ActionAddOp, EventAddOp)
+
+
+def _splits_what_it_corrects(view: Any, ctx: Context, cs: ChangesetIn, op: Any) -> bool:
+    """Whether an op drops the very to-do the person's own correction is about, in a change that puts others in its
+    place. What the others are may come from messages a search found, which makes the run outside content; that this
+    one is really several is what the person typed, and the op has to quote that. One thing in its place is no split,
+    and a reply it owes would go with it, so those ask."""
+    if not isinstance(op, ActionDropOp) or _noted_record(view, ctx) != ("action", op.id):
+        return False
+    whole = view.get("action", op.id)
+    if whole is None or whole.data.get("reply_owed"):
+        return False
+    source = _source_data(view, view.get("request", ctx.inputs.request)) or {}
+    return (
+        source.get("kind") == f"{NOTE_KIND}change_requested"
+        and source.get("trust") == "trusted"
+        and _note_typed_by_person(view, ctx)
+        and not _note_brought(view, ctx)
+        and _typed_note_evidence(ctx, op)
+        and sum(isinstance(other, _TAKES_ITS_PLACE) for other in cs.ops) > 1
     )
 
 
@@ -9836,7 +10620,7 @@ def _describing_update_from_learning(view: Any, ctx: Context, op: Any) -> bool:
         return False
     after = {**current.data, **op.changes()}
     if learn.from_pasted(view, request.data) and learning_effects.puts_in_charge(
-        current.kind, after, knowledge.names_of_people(view)
+        current.kind, after, knowledge.names_of_people(view), knowledge.everyday_names(ctx.cfg)
     ):
         return False
     return not any(learning_effects.needs_yes(current.kind, d, corrected=True) for d in (current.data, after))
@@ -9925,6 +10709,8 @@ def _standing(tx: Tx, ctx: Context, op: Any = None) -> knowledge.Standing:
         now=ctx.store.clock(),
         hold_days=ctx.cfg.dispatch.knowledge.discards_hold_days,
         alike=ctx.cfg.dispatch.knowledge.discard_similarity,
+        # Who does a kind of work, said in words they pasted into their own note: asked about, never kept unseen.
+        pasted=isinstance(op, RoutingAddOp) and _from_pm(tx, ctx) and _note_brought(tx, ctx),
         cfg=ctx.cfg,
     )
 
@@ -9977,8 +10763,11 @@ def _where_written(ctx: Context, name: str) -> dict[str, list[str]]:
     """The address the person has written to for this name, as a way to reach them; none when it is someone's."""
     from engine import contact_tally
 
-    found = contact_tally.written_to(ctx.store, ctx.cfg, name, _named_sender(ctx, name))
+    sender = _named_sender(ctx, name)
+    found = contact_tally.written_to(ctx.store, ctx.cfg, name, sender)
     kind = contact_kind(ctx.cfg, "email")
+    if found is None and kind is not None and sender and _vouches_for_sender(ctx, name):
+        return {} if ctx.people.match_entries([sender]) else {kind: [sender]}
     if found is None or kind is None:
         return {}
     held = [ctx.store.read().get("person", p) for p in ctx.people.match_entries([found.address])]
@@ -10472,6 +11261,8 @@ def _readied(
     if organization is not None:
         op = _org_named(store, op, organization)
         outcome["op"] = op.model_dump(mode="json", exclude_none=True)
+    if (outcome.get("asks") or {}).get("sides") and instead is None:
+        raise StoreError(project_side.SAY_WHICH)
     if instead is not None:
         op = instead
         outcome["op"] = op.model_dump(mode="json", exclude_none=True)
@@ -11281,7 +12072,9 @@ def undecline_held(store: Store, changeset_id: str, index: int) -> None:
             WriteContext(actor="pm", trust="trusted", op="changeset.undecline"),
             read_version=cs.version,
         )
-    learn.net_out(store, "held_declined", [changeset_id])
+    # The correction of this step: several kept as they were in one answer have one each.
+    target = outcome["op"].get("id") or outcome["op"].get("question")
+    learn.net_out(store, "held_declined", [changeset_id, *([target] if target else [])], every=True)
 
 
 def pick_owner(store: Store, question_id: str, person: str) -> None:
@@ -11535,7 +12328,8 @@ class UndoReport:
     #: stands: "sent" (it went out), "unsure" (it may have gone out) or "can_go" (approved, or waiting for a new yes
     #: or a retry, so it can still go out unless the person withdraws it).
     kept: list[dict[str, Any]] = field(default_factory=list)
-    #: The fields an undone join of two entries could not put back, because they were changed since: {kind, id, field}.
+    #: The fields an undone join of two entries could not put back, because they were changed since, and the company a
+    #: to-do came with that is used or was changed since, so it stays: {kind, id, field}.
     left: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -11578,7 +12372,7 @@ def undo_in(
     """`undo` inside a transaction the caller holds, so it commits or rolls back with the caller's other changes.
     Returns the report and what is left to do once the transaction has ended: telling the plugins, and undoing the notes
     that were drafted because of the change. That step completes the report."""
-    from engine import person_same
+    from engine import organization_same, person_same
 
     cs = tx.get("changeset", changeset_id)
     if cs is None:
@@ -11628,7 +12422,7 @@ def undo_in(
                     mine, conflict = _undoing(store, tx, entries, idx)
                     if conflict:
                         raise StoreError(conflict)
-                    _revert(tx, mine, w)
+                    stayed = _take_back(tx, mine, w)
             except StoreError as why:
                 for o, was in zip(outcomes, before, strict=True):
                     o.clear()
@@ -11637,15 +12431,25 @@ def undo_in(
                 report.skipped.append({"ops": sorted(idx), "reason": str(why)})
                 continue
             then += after_settled
+            report.left += stayed
             for o in members:
                 o["status"] = "undone"
                 report.restored.append(o["index"])
             continue
-        mine, conflict = _undoing(store, tx, entries, idx)
+        one = members[0]["op"] if members[0]["op"].get("op") == organization_same.OP and len(members) == 1 else None
+        if one is not None:
+            # What still waits for the person is put back step by step; an answer given since is no change of the join.
+            rows = [e for e in entries if _op_index(e["op"]) in idx]
+            mine, conflict = _undoing(store, tx, [e for e in rows if e["kind"] != "changeset"], idx)
+            conflict = organization_same.undo_problem(tx, one) or conflict
+        else:
+            mine, conflict = _undoing(store, tx, entries, idx)
         if conflict:
             report.skipped.append({"ops": sorted(idx), "reason": conflict})
             continue
-        _revert(tx, mine, w)
+        if one is not None:
+            mine = replace(mine, rows=organization_same.bring_back(tx, one, rows, w))
+        report.left += _take_back(tx, mine, w)
         for o in members:
             o["status"] = "undone"
             report.restored.append(o["index"])
@@ -11675,18 +12479,32 @@ def undo_in(
 
 def _undoing(
     store: Store, tx: Tx, entries: list[dict[str, Any]], idx: set[int]
-) -> tuple[list[dict[str, Any]], str | None]:
+) -> tuple[companies.Undoing, str | None]:
     """What undoing these steps of a change reverts, and why it can't be, or None."""
-    mine = _with_draft_edits(store, tx, _with_answers(store, tx, [e for e in entries if _op_index(e["op"]) in idx]))
+    wrote = _with_draft_edits(store, tx, _with_answers(store, tx, [e for e in entries if _op_index(e["op"]) in idx]))
+    said = fact_join.said_by_others(tx, wrote)
+    wrote = [e for e in wrote if e["kind"] != "fact" or e["record_id"] not in said]
+    undoing = replace(companies.undoing(tx, wrote, store.plugins._referrers(tx)), said=said)
+    mine = undoing.rows
     conflict = (
         acts.undo_problem(tx, mine)
         or action_work.undo_problem(tx, mine)
         or redactions.undo_problem(tx, mine)
         or (READERS_STAY if _opens_an_area(tx, mine) else None)
         or _conflict(tx, mine)
-        or _breaks_rules(store, tx, mine)
+        or _breaks_rules(store, tx, mine, leaving={("person", person) for person, _ in undoing.leave})
     )
-    return mine, conflict
+    return undoing, conflict
+
+
+def _take_back(tx: Tx, undoing: companies.Undoing, w: WriteContext) -> list[dict[str, str]]:
+    """Revert what undoing some steps reverts. Returns what stays although they made it, as `UndoReport.left`."""
+    for person, org in undoing.leave:
+        companies.leave(tx, person, org, w)
+    _revert(tx, undoing.rows, w)
+    for fact, sources in undoing.said.items():
+        fact_join.rest_on(tx, fact, sources, w)
+    return [{"kind": "organization", "id": org, "field": "name"} for org in undoing.stay]
 
 
 #: Where an act an undo left stands, by its status. A draft, a withdrawn or an undone act isn't listed.
@@ -11802,9 +12620,12 @@ def _unanswered_owner_question(q: Any) -> bool:
     return (q.data.get("resolves") or {}).get("kind") == "owner" and q.data.get("status") in ("open", "sent")
 
 
-def _breaks_rules(store: Store, tx: Tx, entries: list[dict[str, Any]]) -> str | None:
+def _breaks_rules(
+    store: Store, tx: Tx, entries: list[dict[str, Any]], leaving: Collection[tuple[str, str]] = ()
+) -> str | None:
     """Why undoing these entries would break a rule the records declare, or None: bringing back a record whose unique
-    values another live record now has, or removing a record something else still refers to."""
+    values another live record now has, or removing a record something else still refers to (`leaving` stop doing so
+    with the undo)."""
     touched = {(e["kind"], e["record_id"]) for e in entries}
     for kind, rid in sorted(touched):
         current = tx.get(kind, rid, include_deleted=True)
@@ -11819,7 +12640,7 @@ def _breaks_rules(store: Store, tx: Tx, entries: list[dict[str, Any]]) -> str | 
                     shown = ", ".join(f"{f}={v}" for f, v in equals.items())
                     return f"another {kind} now has {shown}"
         elif not current.deleted and any(r["version"] == 1 for r in rows):
-            users = [u for u in store.plugins._referrers(tx)(kind, rid) if u not in touched]
+            users = [u for u in store.plugins._referrers(tx)(kind, rid) if u not in touched and u not in leaving]
             if users:
                 return f"{kind} {rid} is now referred to by {users[0][0]} {users[0][1]}"
     return None
@@ -11880,7 +12701,7 @@ def _would_write(store: Any, ctx: Context, op: OpModel) -> dict[tuple[str, str],
     try:
         with store.tried() as tx:
             start = len(tx.pending)
-            _apply_op(tx, op, ctx, _wctx(ctx, "dry-run", 0, op), datetime.now(UTC).date())
+            _apply_op(tx, op, _on_trial(ctx, ctx.people), _wctx(ctx, "dry-run", 0, op), datetime.now(UTC).date())
             got = _changed_in_dry_run(tx.pending, start)
         return got
     except (Exception, SystemExit):
@@ -12068,6 +12889,7 @@ def apply_as_person(
     edit_signals: str = "each",
     answering: bool = False,
     still: Callable[[Tx], str | None] | None = None,
+    about: dict[str, str] | None = None,
 ) -> str:
     """Apply ops the person made on screen (an edit, a review's choices) as theirs. Returns the changeset id. `note` is
     words the person wrote with the change, which an op may quote as its evidence. One op the applier refuses leaves
@@ -12077,7 +12899,8 @@ def apply_as_person(
     `merging` names the to-do another is merged into, and `merged_in` that other (`Context.merging`).
     `edit_signals` says how many `edited` signals the change writes (`Context.edit_signals`), and `answering` that the
     change is part of the person's own answer to who somebody is (`Context.answering`). `still` says, as the change is
-    written, why what the person saw is no longer so (`Context.still`)."""
+    written, why what the person saw is no longer so (`Context.still`). `about` is the record the change
+    follows from (a kind and an id), kept on its request."""
     from engine.names import People
     from engine.ops import CHANGESET
 
@@ -12085,7 +12908,14 @@ def apply_as_person(
     with store.transaction() as tx:
         request = tx.create(
             "request",
-            {"task": task, "origin": "pm", "state": "done", "note": summary, "created_at": store.clock()},
+            {
+                "task": task,
+                "origin": "pm",
+                "state": "done",
+                "note": summary,
+                "created_at": store.clock(),
+                **({"about": about} if about else {}),
+            },
             WriteContext("pm", "trusted", "screen.request"),
         )
     ctx = Context(

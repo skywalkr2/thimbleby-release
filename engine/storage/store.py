@@ -2509,6 +2509,11 @@ class Tx:
         this, not for the kinds changed since the beginning."""
         return int(self._c.execute("SELECT COALESCE(MAX(seq), 0) AS n FROM ledger").fetchone()["n"])
 
+    def ledger_began(self) -> str | None:
+        """When the first entry was written, which is when this workspace was set up; None for an empty ledger."""
+        row = self._c.execute("SELECT at FROM ledger ORDER BY seq LIMIT 1").fetchone()
+        return str(row["at"]) if row is not None else None
+
     def last_change_of(self, kinds: Iterable[str]) -> int:
         """The position of the last entry about a record of one of these kinds; 0 when there is none."""
         wanted = sorted(set(kinds))

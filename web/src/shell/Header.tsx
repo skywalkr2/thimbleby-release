@@ -14,7 +14,8 @@ import { api, type S } from "../lib/api";
 import { useBuildLabel } from "../lib/build-label";
 import type { LiveState } from "../lib/live";
 import { setDensity, setTheme, useAppearance, type Density, type Theme } from "../lib/theme";
-import { LIMITS_SECTION, openUserGuide, viewHref } from "../lib/views";
+import { useSetupLeft } from "../lib/setup-next";
+import { openUserGuide, viewHref } from "../lib/views";
 import { useMediaQuery } from "../lib/media";
 import { useWords } from "../lib/wording";
 import { SearchBox } from "../components/SearchBox";
@@ -62,20 +63,21 @@ export function useAppearanceGroups(): MenuGroup[] {
   ];
 }
 
-/** The groups of the Help menu: the user guide, the shortcuts, the setup guide, feedback, and the version as a line that does
+/** The groups of the Help menu: the user guide, the shortcuts, the setup guide while setup has a step left, what's new (when a version has highlights), feedback, and the version as a line that does
  * nothing. */
-export function useHelpGroups(handlers: { onHelp: () => void; onOpenGuide: () => void; onFeedback: () => void; onAlpha?: () => void }, version: string): MenuGroup[] {
+export function useHelpGroups(handlers: { onHelp: () => void; onOpenGuide: () => void; onFeedback: () => void; onWhatsNew?: () => void; onAlpha?: () => void }, version: string): MenuGroup[] {
   const { t } = useWords();
   // A touch screen has no keyboard to use the shortcuts with, so the list of them is not offered there.
   const touch = useMediaQuery("(pointer: coarse)");
+  const setupLeft = useSetupLeft();
   return [
     {
       id: "help",
       entries: [
         { id: "user_guide", label: t("help.user_guide"), icon: "note" as const, run: () => afterClose(() => openUserGuide()) },
-        { id: "limits", label: t("help.limits"), icon: "flag" as const, run: () => afterClose(() => openUserGuide(LIMITS_SECTION)) },
         ...(touch ? [] : [{ id: "shortcuts", label: t("help.open"), icon: "keyboard" as const, run: handlers.onHelp }]),
-        { id: "guide", label: t("header.help_guide"), icon: "book", run: () => afterClose(handlers.onOpenGuide) },
+        ...(setupLeft ? [{ id: "guide", label: t("header.help_guide"), icon: "book" as const, run: () => afterClose(handlers.onOpenGuide) }] : []),
+        ...(handlers.onWhatsNew ? [{ id: "whats_new", label: t("whats_new.title"), icon: "star" as const, run: handlers.onWhatsNew }] : []),
         { id: "feedback", label: t("feedback.open"), icon: "chat", run: handlers.onFeedback },
         ...(handlers.onAlpha ? [{ id: "alpha", label: t("alpha.open"), icon: "grid" as const, run: handlers.onAlpha }] : []),
       ],
@@ -205,6 +207,8 @@ export function Header(props: {
   askFrom?: S["RecordRef"] | null;
   onHelp: () => void;
   onFeedback: () => void;
+  /** Opens the highlights of every version; left out when none has any. */
+  onWhatsNew?: () => void;
   /** Opens the person's alpha numbers. */
   onAlpha?: () => void;
   onOpenGuide: (step?: string) => void;
@@ -218,7 +222,7 @@ export function Header(props: {
   const buildLabel = useBuildLabel();
   const person = usePersonName(rc.workspace_name);
   const userMenu = useUserMenuGroups(person, { onOpenSettings: props.onOpenSettings, onOpenQuality: props.onOpenQuality }, rc.workspace_name);
-  const helpGroups = useHelpGroups({ onHelp: props.onHelp, onOpenGuide: () => props.onOpenGuide(), onFeedback: props.onFeedback, onAlpha: props.onAlpha }, buildLabel(rc));
+  const helpGroups = useHelpGroups({ onHelp: props.onHelp, onOpenGuide: () => props.onOpenGuide(), onFeedback: props.onFeedback, onWhatsNew: props.onWhatsNew, onAlpha: props.onAlpha }, buildLabel(rc));
   // Below 1440px the assistant's state is in the status chip's popover, as on a phone.
   const tight = useMediaQuery("(max-width: 1439px)");
   // One status on screen: when the assistant is not fine the status chip says it (its own states, a restart to finish, the network), so

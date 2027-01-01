@@ -67,11 +67,11 @@ test.describe.serial("setup: the mail step after a sign-in", () => {
     await expect(maySend).toHaveCount(1);
     await expect(maySend).not.toBeChecked();
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/setup-mail-1280.png`, fullPage: true });
-    // S-1652: with no account yet the privacy sentence is behind "What it can access", closed, as on the service's card.
+    // S-1652: with no account yet the privacy sentence is behind a fold of its own, closed.
     const privacy = main.locator("details[data-sorting-privacy]");
     await expect(privacy).toHaveCount(1);
     await expect(privacy).not.toHaveAttribute("open", "");
-    await expect(privacy.locator("summary")).toHaveText("What it can access");
+    await expect(privacy.locator("summary")).toHaveText("What the sorting reads");
     await expect(main.getByText(/not the message body/)).toBeHidden();
 
     // What the screen lists of the account from the return on: every distinct state of its rows, in order. The sign-ins list is held back

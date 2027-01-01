@@ -29,6 +29,8 @@ TYPED_RULE = "typed_rule"
 FACT_DATE = "fact_date"
 #: An organization the evidence doesn't settle: is it one already kept, and which, or another one.
 ORGANIZATION = "organization"
+#: A suggested project that could be on more than one side: which one it goes on is the yes.
+PROJECT_SIDE = "project_side"
 #: A way to reach a saved person that an input gives: the person is asked to add it.
 CONTACT = "contact"
 #: A relation to the person that an input gives for someone saved: the person is asked to save it.
@@ -140,6 +142,17 @@ def _side_name(view: Any, cfg: Any, data: dict[str, Any], request: str | None) -
     return sides.side_names(view, cfg).get(both[0]) or None
 
 
+def project_side(view: Any, cfg: Any, op: dict[str, Any]) -> str | None:
+    """The side a project the assistant proposes would go on, by its name: the one the project it would be inside is on.
+    Empty when it would be on none of them, and None for a person with fewer than two, who has nothing to tell apart."""
+    from engine import sides
+
+    names = sides.side_names(view, cfg)
+    if len(names) < 2:
+        return None
+    return names.get(sides.side_of_project(view, cfg, op.get("parent")) or "", "")
+
+
 def _org_choices(view: Any, cfg: Any, ids: list[str]) -> list[dict[str, str]]:
     """Each candidate organization: its id, its name and what tells it apart, the name of its side and one mail domain
     of its people, where it has them."""
@@ -188,7 +201,7 @@ def describe(
     difference. A way to reach a saved person (`contact`, its kind in `detail_kind`), a relation (`relation`) or a
     sender's address for someone saved with only a name (`sender`, known by the hold's `reason`) names the person in
     `item`, the value in `value` and the side it is for in `side_name` (the side of the input's `request` the person is
-    on)."""
+    on). For a new project `side_name` is the side it would go on (`project_side`)."""
     shaped = _shaped(
         view,
         people,
@@ -203,6 +216,8 @@ def describe(
     )
     if shaped is None:
         shaped = {**held_steps.describe(view, people, op, label), "quote": (op.get("evidence") or {}).get("quote")}
+        if op.get("op") == "project.add" and cfg is not None:
+            shaped["side_name"] = project_side(view, cfg, op)
     about = _RECORDS.get(op.get("op", ""))
     if about and op.get("id") and "record" not in shaped and view.get(about, op["id"]) is not None:
         shaped["record"] = op["id"]
@@ -261,8 +276,17 @@ def of_outcome(
     if others := project_news.with_it(outcome, list(outcomes)):
         asked["comes_with"] = [of_outcome(view, people, o, cfg=cfg, request=request) for o in others]
         asked["step"] = "standing" if asked["ask"] == "step" else asked.get("step")
+    if (outcome.get("op") or {}).get("op") == "project.add":
+        asked["todos"] = _waiting_for_the_project(view, outcomes)
     passed = held_lapse.day_passed(view, cfg, outcome, asked_at, now)
     return {**asked, "day_passed": passed.isoformat() if passed else None}
+
+
+def _waiting_for_the_project(view: Any, outcomes: Sequence[dict[str, Any]]) -> list[str]:
+    """The to-dos the same change made that are on no project: the answer about the new one says where they go."""
+    made = [r["id"] for o in outcomes for r in o.get("records") or [] if r.get("kind") == "action"]
+    found = [view.get("action", i) for i in dict.fromkeys(made)]
+    return [a.id for a in found if a is not None and not a.data.get("project")]
 
 
 def _shaped(
@@ -292,6 +316,13 @@ def _shaped(
             "choices": _org_choices(view, cfg, organization["candidates"]),
             "quote": quote,
         }
+    if organization and organization.get("sides") and name == "project.add":
+        # Which side it goes on is all that is asked, and nothing of the message is said with it.
+        from engine import sides
+
+        names = sides.side_names(view, cfg)
+        found = [{"id": s, "name": names[s], "detail": ""} for s in organization["sides"] if s in names]
+        return {"ask": PROJECT_SIDE, "item": str(op.get("name") or ""), "choices": found}
     if organization and organization.get("typed") and name == "rule.add":
         from engine import typed_rule
 

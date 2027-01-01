@@ -216,7 +216,7 @@ test.describe.serial("journey: mail", () => {
     // A mail's row opens in place into each step that came from it, and the address stays.
     const inbox = found.filter({ hasText: "Your inbox" }).first();
     await inbox.getByRole("button", { name: /^What .+ did \(\d+\)/ }).click();
-    await expect(page).toHaveURL(/#work\/handled$/);
+    await expect(page).toHaveURL(/#work\/handled\?tab=work$/);
     await expect(inbox.locator("[data-handled-result] [data-item]").first()).toBeVisible();
     await expect(inbox.getByText("What came in")).toBeVisible();
     await nothingToApprove(page);

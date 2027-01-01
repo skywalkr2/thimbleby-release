@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
-import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
+import { fakeApi, Refuse, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
 
 type Line = S["QueueLineView"];
@@ -78,6 +78,46 @@ test.each([
   await waitFor(() => expect(calls.find((c) => c.route === "POST date-reminders/put-away")?.body).toEqual({ key: expiry.key, how }));
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST suggestions/not-now/SIG-1/undo")).toBe(true));
+});
+
+const payment = { ...expiry, state: "bill" as const, text: "The house payment is withdrawn automatically" };
+
+test("a payment has Got it on its row: one press takes it away, says it won't come back, and Undo brings it back (S-3242)", async () => {
+  const user = userEvent.setup();
+  const calls = show([payment]);
+  await user.click(await screen.findByRole("button", { name: /^Got it/ }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST date-reminders/put-away").map((c) => c.body)).toEqual([{ key: payment.key, how: "done" }]));
+  expect(await screen.findByText("You won’t be reminded of this payment again.")).toBeInTheDocument();
+  expect(screen.queryByText(/Marked as done/)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST suggestions/not-now/SIG-1/undo")).toBe(true));
+});
+
+test("a payment's menu opens it, puts it off or says it isn't needed, and never offers It's done beside Got it (S-3242)", async () => {
+  const user = userEvent.setup();
+  show([payment]);
+  const menu = await menuOf(user, "date_reminder");
+  expect(within(menu).getByRole("menuitem", { name: "Open it" })).toBeInTheDocument();
+  expect(within(menu).getByRole("menuitem", { name: "I don’t need this" })).toBeInTheDocument();
+  expect(within(menu).getByRole("menuitem", { name: /^In 7 days/ })).toBeInTheDocument();
+  expect(within(menu).queryByRole("menuitem", { name: "It’s done" })).toBeNull();
+});
+
+test("a payment the person could not put away stays on Today, and nothing says it went (S-3242)", async () => {
+  const user = userEvent.setup();
+  fakeApi({ ...routes([payment]), "POST date-reminders/put-away": () => new Refuse(503, "The app is busy.") });
+  renderApp(<Today workspace="Workspace" onView={vi.fn()} onAddSource={vi.fn()} onOpenGuide={vi.fn()} onHandIn={vi.fn()} onOpenRecord={vi.fn()} />);
+  await user.click(await screen.findByRole("button", { name: /^Got it/ }));
+  await waitFor(() => expect(document.querySelector('[data-queue-line="date_reminder"]')).not.toBeNull());
+  expect(screen.queryByText("You won’t be reminded of this payment again.")).toBeNull();
+});
+
+test.each(["deadline", "renewal", "expiry", "warranty"] as const)("a %s keeps its buttons: Open it on the row and It's done in the menu (S-3242)", async (state) => {
+  const user = userEvent.setup();
+  show([{ ...expiry, state }]);
+  expect(await screen.findByRole("button", { name: /^Open it/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Got it/ })).toBeNull();
+  expect(within(await menuOf(user, "date_reminder")).getByRole("menuitem", { name: "It’s done" })).toBeInTheDocument();
 });
 
 test("Remind me later says the day each choice returns, and sends that day", async () => {

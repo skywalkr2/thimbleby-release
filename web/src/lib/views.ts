@@ -8,7 +8,10 @@
 // tab), #sources and #addons (the Connections and Add-ons sections of Settings).
 //   #settings/ai-compare (what each AI account can do)  #setup (the setup walkthrough)  #guide  #guide/<section> (the user guide)  #handover (which copy to keep)  #quality  #styleguide
 //   #not-here (an address nobody knows: a designed page with the way back, never a silent fallback to another screen)
+// What the screen holds (its tab, its filters, the page of its list) may follow a `?` (lib/address.ts); it is no part of the view.
 // A `View` is that fragment, written without the "#" and with each name or id encoded, so two views compare with ===.
+import { screenPart } from "./address";
+
 export type CoreView =
   | "today"
   | "briefing"
@@ -114,9 +117,6 @@ export function entryAndDate(id: string): { id: string; occurrence: string | nul
 /** The user guide, opened at one of its sections when an id is given. */
 export const guideView = (section?: string): View => (section ? `guide/${enc(section)}` : "guide");
 
-/** The guide's section of what this alpha doesn't do yet (its id, made from its title in `engine/guide/guide.md`). */
-export const LIMITS_SECTION = "what-this-alpha-doesn-t-do-yet";
-
 /** Opens the user guide, at its top or at one section. */
 export function openUserGuide(section?: string): void {
   window.location.hash = toHash(guideView(section));
@@ -185,13 +185,13 @@ export const toHash = (view: View): string => canonical(view);
 
 /** Whether an address's #fragment is one that moved: the fragment of the view that took its place, or null. */
 export function movedTo(hash: string): string | null {
-  const text = hash.replace(/^#/, "");
+  const text = screenPart(hash);
   return text in REDIRECTS ? toHash(text as MovedView) : null;
 }
 
 /** The view an address's #fragment names. No fragment is Today; one nobody knows is the Not here page. */
 export function fromHash(hash: string): View {
-  const text = hash.replace(/^#/, "");
+  const text = screenPart(hash);
   if (!text) return "today";
   if ((CORE_VIEWS as readonly string[]).includes(text)) return text as CoreView;
   if (text in REDIRECTS) return canonical(text as MovedView);

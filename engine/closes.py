@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from engine import reversal
+from engine.answer_effect import reads_again
 from engine.reply_lines import ANSWERED_RULE
 from engine.set_aside import BY_PERSON
 from engine.storage import StoreError, WriteContext
@@ -245,6 +246,15 @@ def _assistant_closes(view: Any, since: datetime | None = None, leaving: frozens
     # The input each request read, for the mail it rests on and for whether that mail is the person's own sent mail.
     read_from = view.values_of("request", "source", asked)
     sources = view.get_many("source", set(read_from.values()))
+    # A message read again with the person's answer about it is still somebody else's message.
+    asked_back = [
+        r
+        for r, origin in origins.items()
+        if origin == "pm" and (s := sources.get(read_from.get(r) or "")) is not None and s.data["trust"] != "trusted"
+    ]
+    for request in view.get_many("request", asked_back).values():
+        if reads_again(view, request.data):
+            origins[request.id] = "input"
     named: dict[str, list[tuple[str, str, How, str]]] = {"action": [], "question": []}
     for cs in changesets:
         for outcome in cs.data["ops"]:

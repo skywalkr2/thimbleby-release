@@ -60,11 +60,11 @@ afterEach(() => {
 const row = (kind: string) => document.querySelector<HTMLElement>(`[data-queue-line="${kind}"]`)!;
 
 test("a reminder for a dated fact says what kind of day it is and opens the fact", async () => {
-  const reminder = line("date_reminder", { text: "The studio plan renews", due: "2026-12-15", state: "renewal", fact: "FACT-4", at: "2026-12-01T09:00:00+00:00" });
+  const reminder = line("date_reminder", { text: "The studio plan renews", due: "2026-12-15", state: "renewal", asks: "act", fact: "FACT-4", at: "2026-12-01T09:00:00+00:00" });
   const { onOpenRecord } = show([reminder]);
   expect(await screen.findByText(/^Decide on the renewal: The studio plan renews \(.*15, 2026\)$/)).toBeInTheDocument();
   const found = row("date_reminder");
-  expect(found).toHaveTextContent("Date coming");
+  expect(found).not.toHaveTextContent("Date coming");
   await userEvent.click(within(found).getByRole("button", { name: "Open it" }));
   expect(onOpenRecord).toHaveBeenCalledWith("fact", "FACT-4");
 });
@@ -169,6 +169,19 @@ test("an area offered for items that share a word is started and filled with one
   expect(await screen.findByText("Started Dentist and filed 4 items under it")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(undone).toEqual(["CS-2", "CS-1"]));
+});
+
+test("an area whose items say two sides asks which, and starts on the one pressed (S-3206)", async () => {
+  const { calls } = show([{ ...area, choices: ["PRJ-1", "PRJ-2"] }], {
+    "GET setup/business": () => ({ personal: "PRJ-1", business: true, sides: [{ project: "PRJ-2", name: "Quarry Books", kind: "business" }], unassigned: false }),
+    "POST areas/keep": () => ({ project: "PRJ-9", filed: "CS-2", started: "CS-1" }),
+  });
+  await screen.findByText("Start the area Dentist");
+  expect(await within(row("area")).findByRole("button", { name: "Start it on Personal" })).toBeInTheDocument();
+  expect(row("area")).toHaveTextContent("Which side is it on?");
+  expect(within(row("area")).queryByRole("button", { name: "Start it" })).toBeNull();
+  await userEvent.dblClick(within(row("area")).getByRole("button", { name: "Start it on Quarry Books" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST areas/keep").map((c) => c.body)).toEqual([{ offer: "AREA-1", name: "Dentist", side: "PRJ-2" }]));
 });
 
 test("Rename in the line's menu opens the name field with the cursor in it, and the area starts under the name typed", async () => {

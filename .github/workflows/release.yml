@@ -400,6 +400,35 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then INSTALLER="$(ls "$PWD"/dist/*.dmg | head -n 1)"; else INSTALLER="$(cygpath -w "$(ls "$PWD"/dist/*-setup.exe | head -n 1)")"; fi
           python deploy/desktop/build_support/update_check.py --rollback "$INSTALLER" "$RUNNER_TEMP/failure-path-pictures/rollback"
 
+      - name: Update the published app people have to the built installer, and back when it fails
+        # S-2966: the last published installer, and for a feature release (one ending in .0) the first one too, is
+        # installed unchanged on a made-up workspace its own version made, and updated to the built one on one press:
+        # every record, the settings, the kept sign-in and the add-on must be there after it. Then the last one is
+        # updated to an installer that doesn't say it is the one expected, and must come back with the same work.
+        # Until the version is raised after a release there is no update to prove, and the check says so.
+        if: ${{ !cancelled() && steps.kept.outcome == 'success' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          LAST="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          if [ -z "$LAST" ]; then echo "Nothing is published here yet: no update to prove"; exit 0; fi
+          VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
+          FROM="$LAST"
+          case "$VERSION" in *.0) [ "$LAST" = "v0.1.0" ] || FROM="$FROM v0.1.0" ;; esac
+          if [ "$RUNNER_OS" = "macOS" ]; then BUILT="$(ls "$PWD"/dist/*.dmg | head -n 1)"; else BUILT="$(cygpath -w "$(ls "$PWD"/dist/*-setup.exe | head -n 1)")"; fi
+          for TAG in $FROM; do
+            OLD="$RUNNER_TEMP/published/$TAG"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$OLD" --pattern "Thimbleby-*-$TARGET.dmg" --pattern "Thimbleby-*-$TARGET-setup.exe"
+            PUBLISHED="$(ls "$OLD"/* | head -n 1)"
+            if [ "$RUNNER_OS" = "Windows" ]; then PUBLISHED="$(cygpath -w "$PUBLISHED")"; fi
+            python deploy/desktop/build_support/update_check.py --from "$PUBLISHED" "$BUILT" "$RUNNER_TEMP/failure-path-pictures/from-$TAG"
+            if [ "$TAG" = "$LAST" ]; then
+              python deploy/desktop/build_support/update_check.py --rollback --from "$PUBLISHED" "$BUILT" "$RUNNER_TEMP/failure-path-pictures/back-to-$TAG"
+            fi
+          done
+
       - name: Stop the app with no warning mid-run and start it again
         # Windows: the app's process is ended by its id, as a crash or End task does; the workspace's lock must be free,
         # and the app started again must draw itself on the same work.

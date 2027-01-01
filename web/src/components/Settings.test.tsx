@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import type { SettingsSection } from "../lib/views";
 import { project } from "../lib/records-fixtures";
-import { setupView, Refuse, fakeApi, rcFixture, renderApp, snapshotOf } from "../test-utils";
+import { setupStep, setupView, Refuse, fakeApi, rcFixture, renderApp, snapshotOf } from "../test-utils";
 import { RestartNotice, RestartProvider } from "../lib/restart";
 import { Settings } from "./Settings";
 import { ConnectionProvider } from "../lib/connection";
@@ -86,6 +86,7 @@ function api(items = ITEMS, extra: Record<string, (body: unknown) => unknown> = 
   return fakeApi({
     "GET settings": () => ({ fingerprint, items: state }),
     "GET acts/accounts": () => ({ accounts: [] }),
+    "GET setup": () => setupView([setupStep("workspace", { done: true }), setupStep("mail")]),
     ...extra,
     "POST settings": (body) => {
       const handler = extra["POST settings"];
@@ -1718,6 +1719,14 @@ test("the setup guide link is on You only, and the title, the search and the gui
   renderApp(<Settings section="today" onSection={() => undefined} onOpenGuide={guide} onChooseSource={() => undefined} />);
   await screen.findByRole("group", { name: "Working hours" });
   expect(screen.queryByRole("button", { name: "Run setup again (keeps what you have)" })).toBeNull();
+});
+
+test("once setup is finished You has no Run setup again, and what setup did for a person is still there (S-3251)", async () => {
+  const calls = api([...ITEMS, ...hours()], { "GET setup": () => setupView([setupStep("workspace", { done: true }), setupStep("mail", { skipped: true })]) });
+  renderApp(<Settings section="you" onSection={() => undefined} onOpenGuide={() => undefined} onChooseSource={() => undefined} onOpenPeople={() => undefined} onOpenAddons={() => undefined} onHandIn={() => undefined} />);
+  expect(await screen.findByText("Optional extras", { selector: "summary" })).toBeInTheDocument();
+  await waitFor(() => expect(calls.some((c) => c.route === "GET setup")).toBe(true));
+  expect(screen.queryByRole("button", { name: /Run setup again/ })).toBeNull();
 });
 
 test("quiet hours are one compact row, '21:00 to 07:00', each end saved as its own setting", async () => {

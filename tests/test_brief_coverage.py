@@ -14,7 +14,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from api.app import create_app
-from engine import brief
+from engine import brief, suggestions
 from engine.storage import Store, WriteContext
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
@@ -452,7 +452,9 @@ def test_every_line_says_what_kind_of_statement_it_is(env_b):
     a_meeting(store, "Call with the printer", at(1, "10:00"), at(1, "11:00"))
     a_meeting(store, "Dentist", at(1, "10:30"), at(1, "11:30"))
     make(store, "fact", text="Cancel by Friday", on=day(2), on_kind="renewal")
-    make(store, "action", text="Send the estimate", owners=[{"person": me(cfg)}], due=day(0), promised_to=[mira])
+    due = make(store, "action", text="Send the estimate", owners=[{"person": me(cfg)}], due=day(0), promised_to=[mira])
+    # Its line on Today was put off, so the brief lists it.
+    suggestions.snooze(store, cfg, f"todo_now:{due}", [due], clock.now.date() + timedelta(days=1), clock.now)
     make(store, "action", text="Renew the pass", owners=[{"person": me(cfg)}], due=day(2))
     found = built(env_b)
     kinds = {x.kind: x.statement for x in lines_of(found)}

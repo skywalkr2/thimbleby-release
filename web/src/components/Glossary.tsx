@@ -9,8 +9,10 @@ import { useKnowledgeActs } from "../lib/knowledge-acts";
 import { seenWords, usedWords, type Item } from "../lib/knowledge";
 import { useSettingEdits } from "../lib/use-setting-edits";
 import { ordered, useWordOrder } from "../lib/word-order";
+import { cut, usePages } from "../lib/pages";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
+import { Paged } from "../ui/Pager";
 import { Row } from "../ui/Row";
 import styles from "./Knowledge.module.css";
 
@@ -35,6 +37,8 @@ export function Glossary(props: {
   const id = useId();
   const item = edit.item(KEY);
   const plain = item && Array.isArray(item.value) ? item.value.map(String) : [];
+  const pages = usePages({ total: props.entries.length, name: "words", reset: order });
+  const plainPages = usePages({ total: plain.length, name: "plain", waiting: !item });
   const locked = !!item && (item.locked || !item.editable);
   const word = tidy(typed);
   const meaning = tidy(meant);
@@ -74,8 +78,9 @@ export function Glossary(props: {
         )}
       </div>
       {props.entries.length > 0 && (
+        <Paged by={pages} label={t("knowledge.words.list_label")}>
         <ul className={styles.list} aria-label={t("knowledge.words.list_label")}>
-          {ordered(props.entries, order).map((entry) => props.instead(entry) ?? (
+          {cut(ordered(props.entries, order), pages).map((entry) => props.instead(entry) ?? (
             <Row
               key={entry.id}
               title={entry.term || entry.text}
@@ -104,13 +109,15 @@ export function Glossary(props: {
             />
           ))}
         </ul>
+        </Paged>
       )}
       {plain.length > 0 && (
         <>
           <h3>{t("knowledge.words.plain_title")}</h3>
+          <Paged by={plainPages} label={t("knowledge.words.plain_title")}>
           <ul className="plain-list" aria-label={t("knowledge.words.plain_title")}>
-            {plain.map((w) => (
-              <li key={w} className="inline-field">
+            {cut(plain, plainPages).map((w) => (
+              <li key={w} className="inline-field" data-page-row="">
                 <span>{w}</span>
                 <Button variant="quiet" size="sm"
                   disabled={locked}
@@ -127,6 +134,7 @@ export function Glossary(props: {
               </li>
             ))}
           </ul>
+          </Paged>
         </>
       )}
       <form

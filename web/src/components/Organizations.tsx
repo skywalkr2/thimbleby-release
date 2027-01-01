@@ -1,13 +1,18 @@
-// Organizations (design 5.1, 7.13): the companies and bodies people work for, a table with one row each, how many people work there
-// and the other names it goes by. Adding
-// and renaming happen in a drawer; removing acts at once with Undo, and an organization people still work for can't be removed.
+// Organizations (design 5.1, 7.13): the companies and bodies people work for and the ones the person deals with by mail, a table with
+// one row each: the address it is written to at, how many people work there, what is open with it, when they were last in touch and
+// the other names it goes by. Adding and renaming happen in a drawer; removing acts at once with Undo, and an organization the person
+// put people under can't be removed while they work there.
 import { useRestoredRow } from "../lib/origin-place";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { useHeld } from "../lib/address";
 import { api, ApiError, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useFormSave } from "../lib/form-save";
 import { useFirstField } from "../lib/focus";
+import { day } from "../lib/dates";
+import { useAgo } from "../lib/ago";
+import { useSides } from "../lib/sides";
 import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { Actions } from "../ui/Actions";
@@ -19,8 +24,10 @@ import { NotSaved } from "../ui/NotSaved";
 import { ListState } from "../ui/ListState";
 import { RecordsTable, type TableColumn } from "../ui/RecordsTable";
 import { InRowActions } from "../ui/rowContext";
+import { OrgAddresses } from "./OrgAddresses";
 import { Field } from "./PersonForm";
 import { RowMenu, type MenuAction } from "./RowMenu";
+import { SameOrganizationDialog } from "./SameOrganization";
 
 import { EmptyState } from "../ui/EmptyState";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
@@ -41,18 +48,24 @@ const fact = (label: string, value: React.ReactNode) =>
 export function Organizations(props: { adding: boolean; onAddClose: () => void }) {
   const { t, tn } = useWords();
   const act = useAct();
+  const ago = useAgo();
+  // With no side beside Personal they are the companies the person deals with: no column says which are their own work, and with
+  // none there is no list.
+  const { justMe } = useSides();
   const orgs = useQuery({ queryKey: ["organizations"], queryFn: api.organizations });
-  const [typed, setTyped] = useState("");
+  const [typed, setTyped] = useHeld("organization", "");
   const [renaming, setRenaming] = useState<S["OrganizationView"] | null>(null);
+  const [joining, setJoining] = useState<S["OrganizationView"] | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   const everyone = [...(orgs.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
-  const rows = everyone.filter((o) => matchesTyped(typed, o.name, o.aliases.join(" ")));
+  const rows = everyone.filter((o) => matchesTyped(typed, o.name, o.aliases.join(" "), o.addresses.join(" ")));
   const menu = (o: S["OrganizationView"]): MenuAction[] => [
     { id: "rename", label: t("setup.rename"), run: () => setRenaming(o) },
+    ...(o.can_join ? [{ id: "join", label: t("orgs.same.menu"), run: () => setJoining(o) }] : []),
     {
       id: "remove", danger: true,
       label: t("setup.remove"),
-      disabled: o.people > 0 || !!o.side,
+      disabled: !!o.side || !o.can_go,
       reason: t(o.side ? "orgs.remove_own" : "setup.org_remove_blocked"),
       run: () =>
         void act(
@@ -63,11 +76,15 @@ export function Organizations(props: { adding: boolean; onAddClose: () => void }
   ];
   const selected = rows.find((o) => o.id === chosen) ?? null;
   useRestoredRow(rows.map((o) => o.id), setChosen);
+  const sideColumn: TableColumn<S["OrganizationView"]> = { id: "side", header: t("orgs.col.side"), rank: 1, core: true, cell: (o) => (o.side ? t(o.side_kind === "job" ? "orgs.side.job" : "orgs.side.business") : "") };
   const columns: TableColumn<S["OrganizationView"]>[] = [
     { id: "people", header: t("orgs.col.people"), rank: 1, core: true, numeric: true, cell: (o) => o.people },
-    { id: "side", header: t("orgs.col.side"), rank: 1, core: true, cell: (o) => (o.side ? t(o.side_kind === "job" ? "orgs.side.job" : "orgs.side.business") : "") },
+    { id: "open", header: t("people.col.open"), rank: 1, core: true, numeric: true, cell: (o) => o.open_items || "" },
+    { id: "last", header: t("people.col.last"), rank: 2, whole: true, cell: (o) => (o.last_contact ? ago(o.last_contact) : "") },
+    ...(justMe ? [] : [sideColumn]),
     { id: "aliases", header: t("orgs.col.aliases"), rank: 2, weight: 2, cell: (o) => o.aliases.join(", ") },
   ];
+  if (justMe && everyone.length === 0) return null;
   return (
     <section className="panel-section" aria-labelledby="organizations-title">
       <div className="heading">
@@ -81,7 +98,10 @@ export function Organizations(props: { adding: boolean; onAddClose: () => void }
           selected ? (
             <>
               <DefinitionList>
+                {fact(t("orgs.col.address"), selected.addresses.join(", "))}
                 {fact(t("orgs.col.people"), selected.people > 0 ? tn("orgs.people", selected.people) : t("orgs.no_people"))}
+                {fact(t("people.col.open"), selected.open_items > 0 ? String(selected.open_items) : null)}
+                {fact(t("people.col.last"), selected.last_contact ? day(selected.last_contact) : null)}
                 {fact(t("orgs.col.side"), selected.side ? t(selected.side_kind === "job" ? "orgs.side.job" : "orgs.side.business") : null)}
                 {fact(t("orgs.col.aliases"), selected.aliases.join(", "))}
                 {fact(t("orgs.row.notes"), selected.notes)}
@@ -108,16 +128,20 @@ export function Organizations(props: { adding: boolean; onAddClose: () => void }
                 label={t("setup.organizations")}
                 name={{
                   header: t("orgs.col.name"),
-                  title: (o) => o.name,
+                  title: (o) => (o.apart ? `${o.name}, ${o.apart}` : o.name),
                   cell: (o) => (
-                    <a href={viewHref(recordView("organization", o.id))}>
-                      {o.name}
-                    </a>
+                    <>
+                      <a href={viewHref(recordView("organization", o.id))}>{o.name}</a>
+                      {o.apart && <span className="hint"> {o.apart}</span>}
+                      <OrgAddresses addresses={o.addresses} />
+                    </>
                   ),
                 }}
                 columns={columns}
                 groups={[{ id: "organizations", title: t("setup.organizations"), rows }]}
                 rowKey={(o) => o.id}
+                page="organizations"
+                reset={typed}
                 selected={chosen}
                 onSelect={(o) => setChosen(o.id)}
                 actionsHeader={t("people.col.actions")}
@@ -135,6 +159,7 @@ export function Organizations(props: { adding: boolean; onAddClose: () => void }
       </ListDetail>
       {props.adding && <OrganizationDrawer onClose={props.onAddClose} />}
       {renaming && <OrganizationDrawer org={renaming} onClose={() => setRenaming(null)} />}
+      {joining && <SameOrganizationDialog key={joining.id} org={joining} onClose={() => setJoining(null)} />}
     </section>
   );
 }

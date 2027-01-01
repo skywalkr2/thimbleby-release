@@ -5,8 +5,9 @@
 // what they are given, so the rules are tested without a screen.
 import type { QueueLine } from "./today";
 
-/** The choice a list belongs to: the side and the area the person picked. Two lists with different scopes share nothing. */
-export const scopeOf = (side: string, area: string | null): string => JSON.stringify([side, area]);
+/** What a list belongs to: the side and the area the person picked, and their day. Two lists with different scopes share nothing, so a
+ * list left open overnight, its pointer still in it, starts again in the morning: yesterday's lines go and the day's come in. */
+export const scopeOf = (side: string, area: string | null, day = ""): string => JSON.stringify([side, area, day]);
 
 /** What is remembered of the list from one drawing to the next, for one scope. */
 export interface ListMemory {

@@ -14,7 +14,7 @@ import { FormField } from "../ui/FormField";
 import styles from "./RightInstead.module.css";
 
 export function RightInstead(props: {
-  entry: { id: string };
+  entry: { id: string; kind?: string | null };
   /** The wording that was taken out. */
   text: string;
   /** What the person said instead, once kept. */
@@ -31,6 +31,9 @@ export function RightInstead(props: {
   const [check, setCheck] = useState<S["KnowledgeRightAnswer"] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Put away: the box and the words read over go, and nothing is saved.
+  const [away, setAway] = useState(false);
+  const isWord = props.entry.kind === "glossary_entry";
   const place = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLInputElement>(null);
   const yes = useRef<HTMLButtonElement>(null);
@@ -55,6 +58,12 @@ export function RightInstead(props: {
       place.current?.focus();
     } else if (done) setCheck(done);
   };
+  const putAway = () => {
+    setAway(true);
+    setCheck(null);
+    setProblem(null);
+    place.current?.focus();
+  };
   if (props.said)
     return (
       <div ref={place} tabIndex={-1} className={styles.place} data-right-said="">
@@ -65,7 +74,7 @@ export function RightInstead(props: {
   return (
     <div ref={place} tabIndex={-1} className={styles.place} data-right-instead={props.entry.id}>
       <p className="hint">{t("knowledge.right.stopped", { text: props.text })}</p>
-      {check ? (
+      {away ? null : check ? (
         <div role="group" aria-label={t("knowledge.right.check")} className={styles.check}>
           <strong>{t("knowledge.right.check")}</strong>
           <p className={styles.said}>{t("knowledge.right.said", { text: words })}</p>
@@ -78,6 +87,9 @@ export function RightInstead(props: {
             <Button size="sm" variant="quiet" disabled={saving} onClick={() => setCheck(null)}>
               {t("knowledge.right.change")}
             </Button>
+            <Button size="sm" variant="quiet" disabled={saving} onClick={putAway}>
+              {t("knowledge.right.leave")}
+            </Button>
           </div>
         </div>
       ) : (
@@ -87,19 +99,22 @@ export function RightInstead(props: {
             void save(false);
           }}
         >
-          <FormField label={t("knowledge.right.label")} optional>
+          <FormField label={t(isWord ? "knowledge.right.label.word" : "knowledge.right.label")} hint={isWord ? t("knowledge.right.hint.word") : undefined} optional>
             {(id) => (
               <div className={styles.row}>
                 <input ref={box} id={id} type="text" value={typed} maxLength={500} autoComplete="off" onChange={(e) => setTyped(e.target.value)} />
                 <Button type="submit" size="sm" disabled={!words || saving} reason={!words ? t("knowledge.right.reason") : undefined}>
                   {t("knowledge.right.save")}
                 </Button>
+                <Button size="sm" variant="quiet" disabled={saving} onClick={putAway}>
+                  {t("knowledge.right.leave")}
+                </Button>
               </div>
             )}
           </FormField>
         </form>
       )}
-      {problem && (
+      {problem && !away && (
         <p className="problem-note" role="alert">
           {t("knowledge.right.failed")} {problem}
         </p>

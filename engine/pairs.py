@@ -578,7 +578,7 @@ class _Play:
                     "fields": spec["fields"],
                     "read_version": found.version,
                 }
-                apply_as_person(self.store, cfg, [op], "Changed on screen")
+                apply_as_person(self.store, cfg, [op], "Changed")
             elif kind == "change_requested":
                 record_id = ref("id")
                 record_kind = "question" if str(record_id).startswith("Q-") else "action"

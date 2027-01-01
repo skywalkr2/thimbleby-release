@@ -830,8 +830,13 @@ def facts(
         name = people.name(one.person)
         parts.append(f"## {name}")
         groups = (
-            ("The person promised them", one.promised_to),
-            ("They promised the person", one.promised_by),
+            ("The person promised them", [i for i in one.promised_to if i.promised]),
+            ("The person has to do for them (asked for, not promised)", [i for i in one.promised_to if not i.promised]),
+            ("They promised the person", [i for i in one.promised_by if i.promised]),
+            (
+                "They have to do for the person (asked for, not promised)",
+                [i for i in one.promised_by if not i.promised],
+            ),
             ("They asked the person (a reply or an answer is owed)", one.asked_by),
             ("The person asked them", [i for i in one.asked_of if not i.unsent]),
             ("Questions written for them that the person hasn't sent yet", [i for i in one.asked_of if i.unsent]),

@@ -6,6 +6,7 @@
 // drop, a note to the assistant. Every act is the person's own, at once, with Undo; the server records its signal.
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState, type ReactNode } from "react";
+import { hold, useHeld } from "../lib/address";
 import { api } from "../lib/api";
 import { useReadsFirst } from "../lib/live";
 import { useReviewTime } from "../lib/review-time";
@@ -50,14 +51,18 @@ import { SideMark } from "../ui/SideMark";
 import { InlineAddTodo } from "./InlineAddTodo";
 import { DoneList } from "./DoneList";
 import { Row } from "../ui/Row";
+import { OnlyFirstFilled } from "../ui/rowContext";
+import { NotOnASide } from "./NotOnASide";
 import { NoBreak } from "../ui/NoBreak";
 import { UndoLink } from "../ui/UndoLink";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ListState } from "../ui/ListState";
 import { AskChooser } from "./AskChooser";
+import { WaitsForAnswer } from "./WaitsForAnswer";
 import { useSideCounts } from "../lib/side-counts";
 import { useChangeThis, useNotMineToTrack, useQuestionMenu } from "./ChangeThis";
 import { closeEditorOf, useOneEditor } from "../lib/one-editor";
+import { DoneCheck, useDoneEntry } from "./DoneWays";
 import { useDropAction } from "./DropAction";
 import { useAddTodo } from "./AddTodo";
 import { useEditAction } from "./EditAction";
@@ -70,6 +75,7 @@ import { HoldNote, useHold } from "./OnHold";
 import styles from "./OpenItems.module.css";
 import { OriginLink } from "./Origin";
 import { useHandToAssistant } from "./HandToAssistant";
+import { cut, cutGroups, usePages } from "../lib/pages";
 import { usePlaceText } from "../lib/place";
 import { NeedsADateLine } from "./NeedsADate";
 import { useTickedRows, type KeptRows } from "../lib/ticked-rows";
@@ -86,7 +92,7 @@ import { joinMeta, SIDE_PART } from "../lib/meta-join";
 import { EmptyState } from "../ui/EmptyState";
 import { FilterChip } from "../ui/FilterChip";
 import { PageHeader } from "../ui/PageHeader";
-import { RoundCheck } from "../ui/RoundCheck";
+import { Paged } from "../ui/Pager";
 import { TabStrip } from "../ui/TabStrip";
 import { RowList } from "../ui/RowList";
 import { ListDetail } from "../ui/ListDetail";
@@ -98,6 +104,9 @@ type Tab = "actions" | "questions" | "asked" | "done";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 type TN = (key: string, n: number, vars?: Record<string, string | number>) => string;
+
+/** The group of the to-dos that need a date, at the foot of the list. */
+const UNDATED = "undated";
 
 /** The rows this screen is drawn from, read first after a change while it is shown. */
 const OWN_ROWS = ["open-items"];
@@ -113,10 +122,10 @@ export function OpenItems() {
   useReadsFirst(OWN_ROWS);
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
   const narrow = useIsNarrow();
-  const [tab, setTab] = useState<Tab>("actions");
+  const [tab, setTab] = useHeld<Tab>("tab", "actions");
   // The Done tab reads its own list, only while it is open; a to-do ticked or reopened anywhere reads it again.
   const finished = useQuery({ queryKey: ["open-items", "done"], queryFn: api.doneItems, enabled: tab === "done" });
-  const [filters, setFilters] = useState<Filters>(takeFilters);
+  const [filters, setFilters] = useHeldFilters();
   const ids = useId();
   const addTodo = useAddTodo();
   // With a side beside Personal, the list can be narrowed to one side; what is on no side shows under every choice.
@@ -213,40 +222,38 @@ export function OpenItems() {
 
   // The to-dos that need a date are a group of their own at the top of the to-dos, and not in the list below it.
   const shown = tab === "actions" ? shownActions.length : shownQuestions.length;
-  // "Show N more" opens that group as a list of its own, with a way back to every group.
-  const [only, setOnly] = useState<string | null>(null);
   const set = (patch: Partial<Filters>) => {
     clearTicked();
-    setOnly(null);
-    setFilters((now) => ({ ...now, ...patch }));
+    setFilters({ ...filters, ...patch });
   };
   const choose = (next: Tab) => {
     setTab(next);
     set({ state: "" });
   };
-  // One cap for every section: with more to-dos than the setting names, each section shows the same smaller number, each with its own
-  // "Show N more"; a list that fits is not cut.
-  const allSections = groupActions(actionRows.filter((a) => !a.needs_date), today);
-  const sections = only ? allSections.filter((g) => g.group === only) : allSections;
+  const sections = groupActions(actionRows.filter((a) => !a.needs_date), today);
+  const undated = actionRows.filter((a) => a.needs_date);
   // A to-do just ticked is still in the list, with its Undo, though nothing else may be: the list is empty only without one.
   const nothingOpen = actions.length + everyQuestion.length + ticked.length === 0;
   const nothingShown = shown + (tab === "actions" ? needDate.length + ticked.length : 0) === 0;
   // When the list itself says nothing matches and has its own button to clear, the header does not offer the same button beside it.
   const listSaysNothing =
     tab !== "done" && (nothingOpen || nothingShown) && items.data !== undefined;
-  const rowsShown = items.data?.rows_shown ?? 15;
-  const sectionCap = only ? Number.MAX_SAFE_INTEGER : allSections.reduce((n, g) => n + g.rows.length, 0) > rowsShown ? Math.max(3, Math.floor(rowsShown / 3)) : rowsShown;
   // The list | detail choice (design 7.13): where the screen holds both the first to-do is chosen as the list opens and its page shows beside the
   // list (where the pane has room); below that a row opens the to-do's own page. Questions have no page of their own to show, so that tab stays one column.
   const beside = useMediaQuery(PANE_QUERY);
   // Whether the pane would fit beside the list (as ListDetail measures it): only then is the first to-do chosen as the list opens. Where it
   // would overlay the list, nothing is chosen until the person chooses a row.
   const [room, setRoom] = useState(false);
+  // While the fields for a new to-do are open their Add is the filled button, and the page beside the list draws its own as an outline.
+  const [adding, setAdding] = useState(false);
   const doneRows = (finished.data?.actions ?? []).filter((a) => onSide(a.side, side.picked, a.views, !!a.project_name));
-  // The rows as they are listed: the groups, then those that need a date at the foot.
-  const listed = [...sections.flatMap((g) => g.rows), ...(only ? [] : actionRows.filter((a) => a.needs_date))];
-  const keys = tab === "actions" ? listed.filter((a) => !kept.has(a.id)).map((a) => a.id) : tab === "done" ? doneRows.map((a) => a.id) : [];
-  const choice = useListChoice({ keys, beside, wait: !room, reset: `${tab}|${filters.person}|${filters.state}|${filters.project}|${side.picked}` });
+  // The rows as they are listed: the groups, then those that need a date at the foot. One page of them shows at a time, whichever tab it
+  // is; a to-do just ticked keeps its place on its page.
+  const tabKeys = tab === "actions" ? [...sections.flatMap((g) => g.rows), ...undated].map((a) => a.id) : (tab === "done" ? doneRows : shownQuestions).map((x) => x.id);
+  const reset = `${tab}|${filters.person}|${filters.state}|${filters.project}`;
+  const pages = usePages({ keys: tabKeys, reset, waiting: tab === "done" ? finished.data === undefined : items.data === undefined });
+  const keys = tab === "questions" || tab === "asked" ? [] : cut(tabKeys, pages).filter((id) => tab === "done" || !kept.has(id));
+  const choice = useListChoice({ keys, beside, wait: !room, reset: `${reset}|${side.picked}` });
   const chosenText = [...actions, ...(finished.data?.actions ?? [])].find((a) => a.id === choice.chosen)?.text;
   const rowChoice = beside ? choice : undefined;
   return (
@@ -257,7 +264,8 @@ export function OpenItems() {
         titleHref={choice.chosen ? viewHref(recordView("action", choice.chosen)) : undefined}
         onClose={choice.close}
         onRoom={setRoom}
-        detail={choice.chosen && chosenText ? <RecordPage key={choice.chosen} kind="action" id={choice.chosen} embedded onBack={choice.close} /> : null}
+        column
+        detail={choice.chosen && chosenText ? <OnlyFirstFilled.Provider value={adding}><RecordPage key={choice.chosen} kind="action" id={choice.chosen} embedded onBack={choice.close} /></OnlyFirstFilled.Provider> : null}
       >
       <div className={styles.page}>
       <PageHeader
@@ -308,7 +316,7 @@ export function OpenItems() {
       <div className={styles.column} data-todo-column="">
       {tab === "done" ? (
         <ListState query={finished} failed={t("open.done.load_failed")} row={{ action: "menu", framed: true }}>
-          {(data) => <DoneList rows={data.actions} days={data.days} choice={rowChoice} />}
+          {(data) => <DoneList rows={data.actions} days={data.days} pages={pages} choice={rowChoice} />}
         </ListState>
       ) : (
       <>
@@ -339,26 +347,26 @@ export function OpenItems() {
                 )
               ) : tab === "actions" ? (
                 // With no row to list (every to-do waits for a date) what is left is the add row and one line, which are not a list.
-                <RowList aria-label={allSections.length > 0 ? t("open.list.actions") : undefined} role={allSections.length > 0 ? undefined : "presentation"}>
-                  <InlineAddTodo />
-                  {only && (
-                    <li className={styles.showMore} data-group-list={only}>
-                      <Button variant="quiet" size="sm" data-group-back="" onClick={() => setOnly(null)}>
-                        {t("open.group_back")}
-                      </Button>
-                    </li>
-                  )}
-                  {sections.map(({ group, rows }) => (
-                    <TodoGroupRows key={group} group={group} rows={rows} limit={sectionCap} onOnly={setOnly} inlineOrigin={narrow} kept={kept} choice={rowChoice} />
-                  ))}
-                  {!only && <NeedsADateLine rows={actionRows.filter((a) => a.needs_date)} kept={kept} choice={rowChoice} />}
-                </RowList>
+                <Paged by={pages} label={t("open.tab.actions")}>
+                  <RowList aria-label={sections.length > 0 ? t("open.list.actions") : undefined} role={sections.length > 0 ? undefined : "presentation"}>
+                    <InlineAddTodo onForm={setAdding} />
+                    {cutGroups([...sections, { group: UNDATED, rows: undated }], pages).map(({ group, rows, whole }) =>
+                      group === UNDATED ? (
+                        <NeedsADateLine key={group} rows={rows} every={undated} kept={kept} choice={rowChoice} />
+                      ) : (
+                        <TodoGroupRows key={group} group={group} rows={rows} every={whole.rows} inlineOrigin={narrow} kept={kept} choice={rowChoice} />
+                      ),
+                    )}
+                  </RowList>
+                </Paged>
               ) : shown === 0 ? null : (
-                <RowList aria-label={t(tab === "asked" ? "open.list.asked" : "open.list.questions")}>
-                  {shownQuestions.map((q) => (
-                    <QuestionRow key={q.id} question={q} inlineOrigin={narrow} />
-                  ))}
-                </RowList>
+                <Paged by={pages} label={t(`open.tab.${tab}`)}>
+                  <RowList aria-label={t(tab === "asked" ? "open.list.asked" : "open.list.questions")}>
+                    {cut(shownQuestions, pages).map((q) => (
+                      <QuestionRow key={q.id} question={q} inlineOrigin={narrow} />
+                    ))}
+                  </RowList>
+                </Paged>
               )}
             </>
           )
@@ -373,35 +381,37 @@ export function OpenItems() {
   );
 }
 
-/** One group of the to-dos: its label with the count, then its rows (the first `limit`, then "Show N more"; a row just ticked
- * stays where it was). The label is a part of the list, not a row of it. */
-function TodoGroupRows(props: { group: string; rows: OpenAction[]; limit: number; onOnly: (group: string) => void; inlineOrigin: boolean; kept: KeptRows; choice?: ListChoice }) {
-  const { t, tn } = useWords();
+/** One group of the to-dos: its label with the count of the whole group, then its rows on the page shown (a row just ticked stays where
+ * it was). The label is a part of the list, not a row of it. */
+function TodoGroupRows(props: { group: string; rows: OpenAction[]; every: readonly OpenAction[]; inlineOrigin: boolean; kept: KeptRows; choice?: ListChoice }) {
+  const { t } = useWords();
   const id = useId();
-  const open = props.rows.filter((a) => !props.kept.has(a.id));
-  // Past the limit the rest wait behind one button, except a row just ticked, which keeps its place and its Undo.
-  const hidden = new Set(open.slice(props.limit).map((a) => a.id));
-  const rows = props.rows.filter((a) => !hidden.has(a.id));
   return (
     <>
       <li className={styles.groupItem}>
-        <GroupLabel id={id} as="h3" count={open.length} tone={props.group === "overdue" ? "danger" : "plain"} data-todo-group={props.group}>
+        <GroupLabel id={id} as="h3" count={props.every.filter((a) => !props.kept.has(a.id)).length} tone={props.group === "overdue" ? "danger" : "plain"} data-todo-group={props.group}>
           {t(`open.group.${props.group}`)}
         </GroupLabel>
       </li>
-      {rows.map((a) => (
+      {props.rows.map((a) => (
         <ActionRow key={a.id} action={a} inlineOrigin={props.inlineOrigin} choice={props.choice} kept={props.kept} />
       ))}
-      {hidden.size > 0 && (
-        <li className={styles.showMore}>
-          <Button variant="quiet" size="sm" data-show-more={props.group} onClick={() => props.onOnly(props.group)}>
-            {tn("open.show_more_in", hidden.size, { group: t(`open.group.${props.group}`).toLowerCase() })}
-          </Button>
-        </li>
-      )}
     </>
   );
 }
+
+/** The filters, kept in the address with the tab and the page. What another screen asked for as it sent the person here is taken first. */
+function useHeldFilters(): [Filters, (next: Filters) => void] {
+  useState(() => {
+    const sent = takeFilters();
+    if (Object.values(sent).some(Boolean)) hold(heldAs(sent));
+  });
+  const [person] = useHeld("person", "");
+  const [project] = useHeld("project", "");
+  const [state] = useHeld("state", "");
+  return [{ ...NO_FILTERS, person, project, state: state as Filters["state"] }, (next) => hold(heldAs(next))];
+}
+const heldAs = (f: Filters) => ({ person: f.person, project: f.project, state: f.state });
 
 function Choice(props: { id: string; label: string; value: string; onChange: (v: string) => void; none: string; options: Array<[string, string]> }) {
   // A filter with fewer than two real choices besides "all" changes nothing; one already set stays so the person can clear it.
@@ -435,6 +445,7 @@ function ActionRowBody(props: ActionRowProps) {
   const [picking, setPicking] = useOneEditor(`${a.id}:due`);
   const hold = useHold(a);
   const drop = useDropAction(a, focus);
+  const doneEntry = useDoneEntry();
   const hand = useHandToAssistant(a, focus);
   const notMine = useNotMineToTrack({ kind: "action", id: a.id }, a.origin);
   const edit = useEditAction(a, focus);
@@ -490,7 +501,7 @@ function ActionRowBody(props: ActionRowProps) {
   };
   // The menu's sections: what changes the to-do, then when it comes back, then taking it away (in red, last).
   const menu: MenuAction[] = [
-    { id: "done", label: t("open.mark_done"), run: () => void done() },
+    doneEntry(() => void done()),
     ...(unowned ? [] : [{ id: "note", label: t("note.add"), run: () => setNoting(true) } satisfies MenuAction]),
     edit.entry,
     ...(merge ? [merge] : []),
@@ -562,6 +573,7 @@ function ActionRowBody(props: ActionRowProps) {
         <NoBreak>{others.join(", ")}</NoBreak>
       </button>
     ),
+    a.asked_who && <NoBreak key="w">{a.asked_who.part === "owner" ? a.asked_who.name : t("open.asked_who.for", { name: a.asked_who.name })}</NoBreak>,
     a.to_send && (
       <strong key="s" className={styles.toSend} data-to-send="">
         <NoBreak>{t("action.to_send")}</NoBreak>
@@ -598,7 +610,7 @@ function ActionRowBody(props: ActionRowProps) {
       className={a.state === "overdue" ? styles.overdueRow : undefined}
       lead={
         // Every to-do has its check; on one waiting for an owner the primary is the picker, so the check is not the row's primary.
-        <RoundCheck label={t("today.todo.done_named", { text: plainTitle(a.text) })} tip={t("followups.mark_done")} data-key={unowned ? undefined : "primary"} onClick={() => void done()} />
+        <DoneCheck text={plainTitle(a.text)} data-key={unowned || a.asked_who ? undefined : "primary"} onClick={() => void done()} />
       }
       pill={pillOf(a, t, tn)}
       title={title}
@@ -611,6 +623,10 @@ function ActionRowBody(props: ActionRowProps) {
       primary={
         props.primary ? (
           props.primary
+        ) : a.asked_who ? (
+          <Button variant="primary" data-key="primary" aria-expanded={asking} aria-label={t("open.asked_who.answer", { name: a.asked_who.name })} onClick={() => setAsking(!asking)}>
+            {t("open.asked_who.act")}
+          </Button>
         ) : unowned && a.owner_question ? (
           <Button variant="primary" data-key="primary" aria-expanded={asking} onClick={() => setAsking(!asking)}>
             {t("queue.act.pick_owner")}
@@ -633,7 +649,8 @@ function ActionRowBody(props: ActionRowProps) {
       }
     >
       {picking && <DueEditor action={a} className={styles.pick} onClose={() => { setPicking(false); focus(); }} />}
-      {asking && a.owner_question && <AskChooser ask={{ id: a.owner_question, about: "owner", options: [], suggestion: null }} />}
+      {asking && a.asked_who && <AskChooser ask={{ id: a.asked_who.question, about: "held-op", name: a.asked_who.name, options: a.asked_who.options }} />}
+      {asking && !a.asked_who && a.owner_question && <AskChooser ask={{ id: a.owner_question, about: "owner", options: [], suggestion: null }} />}
       {noting && (
         <NoteBox
           sends={[{ label: t("followups.mark_done"), run: done }]}
@@ -649,9 +666,11 @@ function ActionRowBody(props: ActionRowProps) {
       {hold.form}
       {drop.form}
       {hand.line}
+      {props.choice?.chosen !== a.id && <NotOnASide kind="action" id={a.id} />}
       <GuessLine action={a} />
       {/* While the to-do is open beside the list, its page says this, and the row doesn't say it again. */}
       {props.choice?.chosen !== a.id && <LearnedLines records={[a.id]} />}
+      {props.choice?.chosen !== a.id && <WaitsForAnswer record={a.id} />}
     </Row>
   );
 }
@@ -726,6 +745,8 @@ function DoneRow(props: { action: OpenAction; onUndone: (id: string) => void }) 
 }
 
 function pillOf(a: OpenAction, t: T, tn: TN): ReactNode {
+  // Who a name in it is waits for the person's answer: that is what the row says, not that nobody has it.
+  if (a.asked_who && a.state !== "on_hold") return <Pill tone="warn">{t("open.state.asked_who")}</Pill>;
   switch (a.state) {
     case "stale":
       // The state and its fact are one pill: how long it has gone untouched, never the same thing said twice on the row.
@@ -865,6 +886,7 @@ function QuestionRow(props: { question: OpenQuestion; inlineOrigin: boolean }) {
     >
       {menu.form}
       {change.form}
+      <NotOnASide kind="question" id={q.id} />
       <AnswerKeptOpen pointed={q.pointed} />
       {writing && (
         <form

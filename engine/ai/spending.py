@@ -244,6 +244,26 @@ def recorded(store: Any, cfg: Any, now: datetime, kind: str | None = None) -> tu
     )
 
 
+#: How far back the person's own days are looked at for what one costs, and the fewest of them that say anything.
+_DAYS_BACK, _FEWEST_DAYS = 14, 3
+
+
+def usual_day(store: Any, cfg: Any, now: datetime) -> tuple[float, int] | None:
+    """What the assistant's work cost on one of the person's days, all kinds of work together: the average in USD over
+    their days of the last two weeks on which something was charged, and how many those were. Today isn't over, so it
+    isn't one of them. None before three such days."""
+    here = zone_of(cfg)
+    today = day_of(now, here)
+    since = today - timedelta(days=_DAYS_BACK)
+    days: dict[date, float] = {}
+    for run in store.read().shared_since("run", "started_at", (since - timedelta(days=1)).isoformat()):
+        amount = run.data.get("cost_usd") or 0.0
+        day = day_of(_at(run.data["started_at"]), here)
+        if amount and since <= day < today:
+            days[day] = days.get(day, 0.0) + amount
+    return (sum(days.values()) / len(days), len(days)) if len(days) >= _FEWEST_DAYS else None
+
+
 def flat_apart(cfg: Any, data: dict[str, Any]) -> dict[str, Any]:
     """A run's record with money charged and the estimated equivalent kept apart. On a flat-plan account (a
     subscription, or a model on this computer) the figure a call is worked out at is what it would have cost on a

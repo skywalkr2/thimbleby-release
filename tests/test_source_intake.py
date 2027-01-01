@@ -225,6 +225,27 @@ def test_above_the_amount_to_confirm_the_requests_wait_for_one_go_with_the_total
         store.close()
 
 
+def test_the_line_says_that_older_mail_is_still_being_looked_up_until_its_start_covers_it(tmp_path):
+    """S-3161: Start agrees to the older mail still to come as well, so the line says there is more than it counts."""
+    ws, cfg, store = make(tmp_path, [mail("new", 2), item("page")], confirm=0.0)
+
+    def line():
+        return next(x for x in queue(ws, store, cfg, NOW) if x.kind == "intake_go")
+
+    try:
+        read((ws, cfg, store))
+        assert line().more_coming is False
+        run = source_intake.intake_run(store.read(), "m")
+        coming = {"kind": "queued", "reach": 30, "since": "2026-09-01", "go": False}
+        with store.transaction() as tx:
+            tx.update("watch_run", run.id, {"older_read": coming}, source_intake._MOVED, read_version=run.version)
+        assert line().more_coming is True
+        source_intake.grant_go(ws, store, cfg, "m", now=NOW, by="p")
+        assert source_intake.reach_held(store.read(), "m") is False, "what Start covered is agreed to"
+    finally:
+        store.close()
+
+
 def test_an_intake_with_no_price_is_held_for_the_go_and_says_how_many_have_none(tmp_path):
     ws, cfg, store = make(tmp_path, [mail("new", 2), item("page")], price=None)
     try:

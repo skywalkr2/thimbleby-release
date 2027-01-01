@@ -11,7 +11,7 @@ import { cursorInField } from "../lib/cursor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { api, ApiError, type S } from "../lib/api";
-import { parseAmount, useAmount, useSmallMoney } from "../lib/money";
+import { parseAmount, useAmount, useCheckCost, useSmallMoney } from "../lib/money";
 import { failedText, problemText } from "../lib/problem";
 import { asReference } from "../lib/secret-ref";
 import { setAccountCheck } from "../lib/account-checks";
@@ -149,6 +149,7 @@ export function WelcomeAi(props: {
 }) {
   const { t, tn, has } = useWords();
   const money = useSmallMoney();
+  const checkCost = useCheckCost();
   const amount = useAmount();
   const client = useQueryClient();
   const write = useWrite();
@@ -922,6 +923,8 @@ export function WelcomeAi(props: {
 
   const spend = useSpendLine(guide);
   const hasSlot = useHasContinueSlot();
+  // On the step itself Continue saves the account; the drawer that adds another one has its own button.
+  const byContinue = guide && hasSlot;
   const chooseWorkData = (answer: WorkData) => {
     setWorkData(answer);
     setLevels(answer === "allow" ? LEVELS.filter((l) => ALLOWED.includes(l) || levels.includes(l)) : ["open"]);
@@ -1207,7 +1210,8 @@ export function WelcomeAi(props: {
       )}
       {kind && !kind.local && (verdict.state === "works" || verdict.state === "failed") && (
         <p className="hint" data-check-cost="">
-          {checkUsd != null ? t("welcome.ai.check_cost_amount", { amount: money(checkUsd) }) : t("welcome.ai.check_cost")}
+          {checkUsd != null ? t("welcome.ai.check_cost_amount", { amount: checkCost(checkUsd) }) : t("welcome.ai.check_cost")}
+          {!added && <> {t(byContinue ? "welcome.ai.not_saved_yet.continue" : "welcome.ai.not_saved_yet")}</>}
         </p>
       )}
     </div>
@@ -1285,7 +1289,7 @@ export function WelcomeAi(props: {
         </Button>
       </div>
       <p className="hint" id="ai-key-hint">
-        {t("welcome.ai.key_hint")} {!kind.needs_key && t("welcome.ai.key_optional")}
+        {t(byContinue ? "welcome.ai.key_hint.continue" : "welcome.ai.key_hint")} {!kind.needs_key && t("welcome.ai.key_optional")}
       </p>
     </FormField>
   ) : (
@@ -1831,7 +1835,7 @@ export function WelcomeAi(props: {
                                 : choice === "backup"
                                   ? checkUsd == null
                                     ? t("ai_add.for.backup_note_free", { main: mainName })
-                                    : t("ai_add.for.backup_note", { main: mainName, amount: money(checkUsd) })
+                                    : t("ai_add.for.backup_note", { main: mainName, amount: checkCost(checkUsd) })
                                   : t("ai_add.for.none_note")}</>} />
                       ))}
                     </RadioCards>
@@ -1884,7 +1888,7 @@ export function WelcomeAi(props: {
               </details>
               {overLimit && askedGo && checkUsd != null && (
                 <p className="hint" role="alert">
-                  {t("ai_add.over", { amount: money(checkUsd), limit: money(confirmAbove) })}
+                  {t("ai_add.over", { amount: checkCost(checkUsd), limit: money(confirmAbove) })}
                 </p>
               )}
               {problem && (
@@ -1913,8 +1917,8 @@ export function WelcomeAi(props: {
                         : checkUsd == null
                           ? t("ai_add.add_check")
                           : overLimit && askedGo
-                            ? t("ai_add.go_ahead", { amount: money(checkUsd) })
-                            : t("ai_add.add_check_cost", { amount: money(checkUsd) })}
+                            ? t("ai_add.go_ahead", { amount: checkCost(checkUsd) })
+                            : t("ai_add.add_check_cost", { amount: checkCost(checkUsd) })}
                   </Button>
                 </DialogFooter>
               )}

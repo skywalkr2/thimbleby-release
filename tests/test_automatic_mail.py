@@ -4,7 +4,7 @@ from email.message import Message
 
 import pytest
 
-from engine.automatic_mail import Classification, classify_automatic
+from engine.automatic_mail import Classification, classify_automatic, from_a_program
 
 
 @pytest.mark.parametrize(
@@ -193,3 +193,12 @@ def test_repeatable_and_does_not_change_headers():
 def test_generated_mail_is_not_an_automatic_reply():
     result = classify_automatic({"Auto-Submitted": "auto-generated"}, "Your receipt", "text/plain")
     assert result == Classification("generated", "Auto-Submitted: auto-generated")
+
+
+def test_a_receipt_sent_in_bulk_is_still_a_programs():
+    """S-3278: the list or bulk mark says how it was sent; beside a program's own mark it hides nothing."""
+    made = {"Auto-Submitted": "auto-generated"}
+    for how in ({"Precedence": "bulk"}, {"List-Id": "<orders.example.com>"}):
+        assert from_a_program(made | how, "text/plain").kind == "generated"
+        assert from_a_program(how, "text/plain").kind == "none"
+    assert from_a_program({"Auto-Submitted": "auto-replied"}, "text/plain").kind == "auto_reply"

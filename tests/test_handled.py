@@ -181,7 +181,6 @@ def test_every_row_says_what_kind_of_item_it_is_and_the_list_names_the_kinds_it_
     assert get(client, base, tab="set_aside", item="file")["kinds"] == [{"item": "mail", "count": 4}], (
         "the filter stays"
     )
-    assert view["page_rows"] == cfg.ui.handled_rows_shown == 25
 
 
 def test_a_row_says_whether_anyone_known_has_the_senders_address(app):

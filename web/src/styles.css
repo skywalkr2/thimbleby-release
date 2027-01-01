@@ -3,6 +3,8 @@
    their own CSS modules; what is here styles the screens that have not been rebuilt on them yet. */
 
 * { box-sizing: border-box; }
+/* What is marked hidden is not drawn, whatever display its own style gives it: one rule for the whole app, so none needs its own. */
+[hidden] { display: none !important; }
 html, body { background: var(--canvas); color: var(--text); margin: 0; }
 /* Where scroll bars are always drawn, the page keeps the bar's room while it has none (`--bar-room`, lib/media.ts), so a page that starts to
    scroll, a group opened in a list and an open sheet move nothing sideways. The room is a part of the page and not the window's own
@@ -63,7 +65,8 @@ main p { max-width: var(--measure); }
 .plain-list .meta { display: block; color: var(--text-muted); font-size: var(--text-sm); }
 .plain-list.tick-list { list-style: none; padding-left: 0; }
 .tick-list .check-line { align-items: flex-start; font-weight: var(--weight-regular); font-size: var(--text-md); overflow-wrap: anywhere; }
-.tick-list .check-line input { margin-top: var(--space-1); flex: none; }
+/* The tick is centred on the first line of its words. */
+.tick-list .check-line input { margin-top: calc(var(--lh-md) * 0.5 - var(--hit-min) * 0.5); flex: none; }
 .name { margin: 0; font-size: var(--text-md); }
 .pill-gap { margin-left: var(--space-2); }
 [data-pill] a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
@@ -241,7 +244,15 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .result-bad { color: var(--danger); font-weight: var(--weight-semibold); }
 .key-missing { color: var(--warn); font-weight: var(--weight-semibold); }
 .folder-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); max-height: 320px; overflow: auto; }
-.folder-list li { padding: var(--space-1) 0; }
+.folder-list { gap: 0; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.folder-list li { min-width: 0; }
+.folder-list li + li { border-top: 1px solid var(--border); }
+.folder-list li > [data-variant] { margin: var(--space-1) var(--space-3); }
+/* One folder as a row that opens it: a folder's mark and its name on one line, never a link in a list. */
+.folder-row { display: flex; align-items: center; gap: var(--space-3); width: 100%; min-width: 0; min-height: var(--btn-h); padding: var(--space-1) var(--space-3); background: none; border: 0; font: inherit; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text); text-align: start; cursor: pointer; }
+.folder-row:hover { background: var(--surface-hover); }
+.folder-row > svg { flex: none; color: var(--text-muted); }
+.folder-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Settings: the section list | the settings, each with its help beside it. Below 720px of screen the list sits above and
    the help stacks under its field; the help is beside a field from 640px of form. */
 .settings-screen { container: settings / inline-size; }
@@ -285,7 +296,6 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .settings-topics { display: grid; gap: 0; }
 .settings-topic { border-top: 1px solid var(--border); }
 .settings-topic > [role="group"] { display: grid; gap: var(--space-3); padding-bottom: var(--space-4); }
-.settings-topic > [role="group"][hidden] { display: none; }
 .settings-topic h3 { margin: 0; display: flex; align-items: center; gap: var(--space-3); }
 .topic-toggle { display: flex; align-items: center; gap: var(--space-2); flex: 1 1 auto; min-width: 0; border: 0; background: none; padding: var(--space-3) 0; font-weight: var(--weight-semibold); font-size: var(--text-md); text-align: left; cursor: pointer; }
 .topic-toggle::before { content: ""; flex: none; display: inline-block; width: var(--chevron-size); height: var(--chevron-size); background: currentColor; clip-path: var(--chevron-clip); color: var(--text-muted); }
@@ -445,16 +455,17 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .secret-field input { max-width: var(--field-max); }
 .kept-secrets, .kept-secret, .made-key { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
 .made-key input { max-width: var(--field-max); font-family: var(--mono, monospace); }
+/* The key and "Copy key" on one line at every width; the key's box gives the room the button needs. */
+.made-key-line { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.made-key-line input { flex: 1 1 0; width: auto; min-width: 0; }
+.made-key-line > [data-variant] { flex: none; }
 .feed-notes { font-size: var(--text-meta); line-height: var(--lh-meta); color: var(--text-muted); }
 .feed-notes summary { cursor: pointer; }
 
 /* The AI step: large choices, the key how-to and the found-on-this-computer card */
-/* The work question: one plain control, a line, then the two tick boxes, no frame. A group's jobs are rows, each with its tick. */
+/* The work question: one plain control, a line, then the two tick boxes, no frame. */
 .work-question { display: grid; gap: var(--space-2); min-width: 0; }
 .work-question [data-also] { display: grid; gap: var(--space-1); }
-.group-picks { display: grid; gap: var(--space-1); }
-.group-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); min-width: 0; }
-.group-pick > span { min-width: 0; overflow-wrap: anywhere; }
 .found-local { border: 2px solid var(--accent); border-radius: var(--radius-md); padding: var(--space-3); margin-bottom: var(--space-3); background: var(--accent-soft); display: grid; gap: var(--space-2); }
 .found-local p { margin: 0; font-weight: var(--weight-semibold); }
 .more-options { margin: var(--space-1) 0 var(--space-3); }
@@ -466,6 +477,11 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .more-options[open] > summary::before { transform: rotate(90deg); }
 .key-step { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
 .key-step h4 { margin: 0; font-size: var(--text-sm); }
+/* The chosen service: its name with the way back to the list on one line, its own line under it, then the numbered steps clear of both. */
+.chosen-service { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); margin-bottom: var(--space-2); min-width: 0; }
+.chosen-service h3, .key-step h3 { margin: 0; }
+.chosen-service + [data-kind-note] { margin: 0 0 var(--space-4); }
+.chosen-service ~ .key-step:has(> :is(h3, h4)) { margin-top: var(--space-4); }
 .check-row .hint { margin: 0; }
 .ai-accounts { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
 .ai-accounts h3, .ai-accounts h4 { margin: 0; font-size: var(--text-md); }
@@ -497,7 +513,9 @@ kbd { font-family: var(--font-mono); font-size: var(--text-xs); line-height: var
 .step-text { display: grid; gap: var(--space-1); min-width: 0; }
 .step-action { justify-self: end; }
 .numbered-step .step-text [data-field] { margin-top: var(--space-2); }
-[data-narrow] .numbered-step { grid-template-columns: auto minmax(0, 1fr); }
+/* On a phone a step's way out stands under its words, which keep the width beside the number. */
+[data-narrow] .numbered-step { grid-template-columns: var(--space-8) minmax(0, 1fr); }
+[data-narrow] .numbered-step > .step-action { grid-column: 2; justify-self: start; margin-inline-start: calc(-1 * var(--space-2)); }
 .check-ok { margin: 0; color: var(--ok); font-weight: var(--weight-semibold); }
 /* The key's line under its field: a mark and words in each state (checking, accepted, rejected), the account's label before "Works". */
 .key-state { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin: 0; min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); }
@@ -616,6 +634,8 @@ textarea.grows { min-height: var(--input-h); height: var(--input-h); resize: non
 .record-main, .record-activity, .record-section { display: grid; gap: var(--space-3); min-width: 0; align-content: start; }
 /* The sections of a page sit one section gap apart; what is inside a section (a heading and its list) keeps the tighter gap. */
 .record-main { gap: var(--section-gap); }
+/* A part of the page with nothing in it takes no room, or its gap would stand between its neighbours as a hole. */
+.record-main > [data-slot]:has(> .record-activity:empty:only-child) { display: none; }
 .record-side { display: grid; gap: var(--space-3); min-width: 0; align-content: start; background: var(--surface); border: 1px solid var(--pane-border); box-shadow: var(--pane-edge); border-radius: var(--radius-lg); padding: var(--space-4); }
 .record-side h3 { margin: 0; }
 /* A person's page: the rail is their contact card, then the box to ask about them. Where the columns stack (a narrow window, a

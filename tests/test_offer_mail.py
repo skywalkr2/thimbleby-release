@@ -121,13 +121,14 @@ def test_no_sets_the_offers_mail_aside_for_that_reason_and_undo_brings_it_back_t
     ws, cfg, store, client, base = app
     offer = offered_with_mail(app, offer_first=True)
     done = client.post(f"{base}/areas/dismiss", json={"offer": offer})
-    assert done.status_code == 200 and done.json()["mail"] == 5
+    assert done.status_code == 200 and done.json()["mail"] == 3
     found = folder(ws, store, cfg)
-    assert set(found) == {*WAITS, "Showing 0", "Showing 1", "Lamps today"}, "the messages its items came from too"
-    assert {found[t] for t in (*WAITS, "Showing 0")} == {"you said you don't need this tracked"}
+    # What its items came from was read and led to something: an order or a deadline in it isn't put out of sight.
+    assert set(found) == {*WAITS, "Lamps today"}
+    assert {found[t] for t in WAITS} == {"you said you don't need this tracked"}
     lesson = store.read().get("lesson", store.read().get("area_offer", offer).data["lesson"])
     assert lesson.data["status"] == "active" and "@" not in lesson.data["text"]
-    assert "House search" in lesson.data["text"] and "Someone" in lesson.data["text"], "it names who the mail is from"
+    assert "House search" in lesson.data["text"] and "Someone" not in lesson.data["text"], "it is about no sender"
     # Undo: the offer stands again with its mail, and the messages already read are no longer set aside.
     assert client.post(f"{base}/changesets/{done.json()['changeset']}/undo", json={}).status_code == 200
     assert set(folder(ws, store, cfg)) == {"Lamps today"}

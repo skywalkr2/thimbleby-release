@@ -85,6 +85,7 @@ export function ReportProblem(props: {
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
+  const [notCopied, setNotCopied] = useState<string | null>(null);
 
   const facts = useQuery({ queryKey: ["report-facts", kind], queryFn: () => api.reportFacts(kind), gcTime: 0 });
   const recent = useQuery({ queryKey: ["feedback-problems"], queryFn: () => api.feedbackProblems(), gcTime: 0, enabled: isProblem });
@@ -122,44 +123,63 @@ export function ReportProblem(props: {
   const missing = words.trim() === "" ? t("report.required") : replyBad ? t("report.reply_bad") : undefined;
 
   const subject = t(said.subject, { app: t("app.name"), version: facts.data?.version ?? "" }).trim();
-  const lines = [
-    words.trim(),
-    "",
-    replyTrimmed ? t("report.line_reply", { address: replyTrimmed }) : t("report.line_reply_none"),
-    t("report.line_version", { version: facts.data?.version ?? t("report.line_later") }),
-    t("report.line_system", { system: facts.data?.system ?? t("report.line_later") }),
-    ...(problems ? ["", problems] : []),
-    ...slowIn.flatMap((x) => ["", x.text]),
-  ];
-  const text = lines.join("\n").replace(/^\n+/, "");
+  /** The report as one text: what the preview shows, and what the clipboard holds. */
+  const worded = (part: { words: string; reply: string; version?: string; system?: string; problems: string }) =>
+    [
+      part.words,
+      "",
+      part.reply ? t("report.line_reply", { address: part.reply }) : t("report.line_reply_none"),
+      t("report.line_version", { version: part.version ?? t("report.line_later") }),
+      t("report.line_system", { system: part.system ?? t("report.line_later") }),
+      ...(part.problems ? ["", part.problems] : []),
+    ]
+      .join("\n")
+      .replace(/^\n+/, "");
+  const text = worded({ words: words.trim(), reply: replyTrimmed, version: facts.data?.version, system: facts.data?.system, problems: [problems, ...slowIn.map((x) => x.text)].filter(Boolean).join("\n\n") });
+  const body: S["ReportSend"] = { kind, words: words.trim(), reply_to: replyTrimmed, problems, details, include_details: isProblem && withDetails, answer_block: answer, include_answer: answer !== "", slow: slowIn.map((x) => x.fingerprint) };
+  const what = t(said.what);
+  // The app's own refusal (too long, or an answer that is no longer the newest) says why in its own words.
+  const refusal = (err: unknown) => (err instanceof ApiError && (err.status === 422 || err.status === 409) ? err.detail.trim() : "");
 
+  // The app makes the copied text as it makes the sent one, so a password or a code has the same gap in both. When the app
+  // can't be asked nothing is copied: what was typed is never put on the clipboard as it is.
   const copy = async () => {
-    if ((await copyMessage(`${subject}\n\n${text}${details ? `\n\n${t("report.details_title")}\n${details}` : ""}${answer ? `\n\n${t("report.answer_title")}\n${answer}` : ""}`)) === "blocked") {
-      setBlocked(true);
-      return;
+    const asked = api.copyReport(body);
+    try {
+      const copied = await copyMessage(
+        asked.then((parts) => `${subject}\n\n${worded({ ...parts, reply: parts.reply_to, problems: parts.problems ?? "" })}${parts.details ? `\n\n${t("report.details_title")}\n${parts.details}` : ""}`),
+      );
+      if (copied === "blocked") {
+        setBlocked(true);
+        return;
+      }
+      const parts = await asked;
+      setBlocked(false);
+      setNotCopied(null);
+      const gone = parts.removed_lines ? `${t("report.copied")} ${tn("report.copied_removed", parts.removed_lines)}` : t("report.copied");
+      push({ message: parts.left_out ? `${gone} ${t("report.left_out")}` : gone });
+    } catch (err) {
+      setNotCopied(t("report.not_copied", { reason: refusal(err) || t("report.not_copied.unavailable") }));
     }
-    setBlocked(false);
-    push({ message: t("report.copied") });
   };
 
-  const what = t(said.what);
   const send = async () => {
     if (!ready || sending) return;
     setSending(true);
     setFailed(null);
     try {
-      const done = await api.sendReport({ kind, words: words.trim(), reply_to: replyTrimmed, problems, details, include_details: isProblem && withDetails, answer_block: answer, include_answer: answer !== "", slow: slowIn.map((x) => x.fingerprint) });
+      const done = await api.sendReport(body);
       if (done.ok) {
         // A line that may hold the person's material went as removed; the rest was sent, and the toast says so.
-        push({ message: done.removed_lines ? tn("report.sent_removed", done.removed_lines) : t(said.sent) });
+        const gone = done.removed_lines ? tn("report.sent_removed", done.removed_lines) : t(said.sent);
+        push({ message: done.left_out ? `${gone} ${t("report.left_out")}` : gone });
         props.onClose();
         return;
       }
       fail(t(`report.failed.${done.why ?? "unavailable"}`, { what }));
     } catch (err) {
-      // The app's own refusal (too long, or an answer that is no longer the newest) says why in its own words; only a
-      // form that can't be reached is "not answering".
-      const reason = err instanceof ApiError && (err.status === 422 || err.status === 409) ? err.detail.trim() : "";
+      // Only a form that can't be reached is "not answering".
+      const reason = refusal(err);
       fail(reason ? t("report.failed.said", { what, reason }) : t("report.failed.unavailable", { what }));
     } finally {
       setSending(false);
@@ -320,6 +340,11 @@ export function ReportProblem(props: {
         {failed && (
           <p className="problem-note" role="alert">
             {failed}
+          </p>
+        )}
+        {notCopied && (
+          <p className="problem-note" role="alert">
+            {notCopied}
           </p>
         )}
         {blocked && (

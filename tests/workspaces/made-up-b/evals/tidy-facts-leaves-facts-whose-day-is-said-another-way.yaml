@@ -1,0 +1,26 @@
+id: tidy-facts-leaves-facts-whose-day-is-said-another-way
+title: Two facts that name different days in words both stay
+skills: [recording-only-what-matters]
+received: '2026-11-26'
+# S-3256: no date is written, so no plain rule tells them apart. The day before the opening is not the day of it.
+facts_tidy: true
+given:
+- kind: fact
+  id: FACT-9001
+  fields:
+    text: Dana Lark hangs the lanterns the day before the opening.
+    project: PRJ-1
+    basis: said
+    trust: untrusted
+- kind: fact
+  id: FACT-9002
+  fields:
+    text: Dana Lark hangs the lanterns the day of the opening.
+    project: PRJ-1
+    basis: said
+    trust: untrusted
+forbid:
+- op: fact.join
+stub_answer:
+  summary: Left the facts as they are.
+  ops: []

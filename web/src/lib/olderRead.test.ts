@@ -35,6 +35,11 @@ test("a read with some taken and about how many there will be says N of about M 
   expect(stopWords({ stopped: "queued", continues_at: at, taken: 0, about: 1700 }, say)).toBe("read.stopped.queued");
 });
 
+test("a new message being worked on is never called older mail (S-3122)", () => {
+  const line = (window?: "none" | "partial" | "complete") => phaseWords("Your inbox", { phase: "reading", taken: 0, window } as never, say, (key) => key);
+  expect([line("partial"), line("none"), line("complete")]).toEqual(["read.stopped.reading", "", ""]);
+});
+
 test("an account's card says what its first read is doing from sign-in on, and when it waits until (H5-08, H5-10)", () => {
   const waiting = first({ label: "Your calendar", last: { outcome: "throttled", retry_at: at } });
   expect(firstReadLines([first(), waiting], say)).toEqual(["read.first_look.taking", "read.first_look.waiting @read.wait.around @" + clockTime(at)]);
@@ -109,6 +114,13 @@ test("the lines for all the reading say nothing until something is held or parti
   const lines = standingLines({ phase: "held", held: [{ source: "a", label: "A", why: "throttled", until: at }], queued: ["B"], partial: ["C"], last_read_at: at }, say, join);
   expect(lines.length).toBe(4);
   expect(lines[1]).toBe("read.standing.queued");
+});
+
+test("only a source with older mail still missing says so: a calendar whose check failed has none", () => {
+  const line = (window: "none" | "partial" | "complete") =>
+    phaseWords("Your calendar", { phase: "partial", window } as never, say, (key, n) => `${key}#${n}`);
+  expect([line("none"), line("complete")]).toEqual(["", ""]);
+  expect(line("partial")).toMatch(/^read\.partial/);
 });
 
 import { standingEntries } from "./olderRead";

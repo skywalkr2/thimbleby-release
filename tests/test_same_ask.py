@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from engine import day_clashes, entry_same, schedule, suggestions, today_queue
 from engine.dispatcher import undo_changeset
 from engine.today import agenda
-from tests.test_day_capacity import NOW, build, connected, day, make, meeting
+from tests.test_day_capacity import _TEST, NOW, build, connected, day, make, meeting
 
 TOUR = "Holiday Lights Tour"
 PARKING = "Lot B parking"
@@ -54,6 +56,36 @@ def test_the_qa_data_makes_no_clash_and_one_question_about_the_pair(tmp_path):
         assert (ask.key, ask.entry, ask.text, ask.other) == (f"same:{twin}", twin, TOUR, TOUR)
         # The parking window is on the schedule all the same.
         assert PARKING in [a.title for a in agenda(store, cfg, NOW, through=NOW.date() + timedelta(days=6))]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("more", "kind"),
+    [
+        ({"title": "Subject: Your tour is booked"}, "mail"),
+        ({"title": "Tour on Saturday", "trust": "trusted"}, "note"),
+        ({"title": "booking.pdf"}, "handed"),
+    ],
+)
+def test_the_question_names_what_the_entry_was_made_from_and_the_others_calendar(tmp_path, more, kind):
+    """S-2990: never "your mail" for a note or a file."""
+    ws, cfg, store = build(tmp_path)
+    try:
+        made = {
+            "kind": "pasted",
+            "content_hash": "c" * 64,
+            "received_at": NOW.isoformat(),
+            "trust": "untrusted",
+            **more,
+        }
+        with store.transaction() as tx:
+            source = tx.create("source", made, _TEST).id
+        start, end = f"{day(5)}T19:30:00+00:00", f"{day(5)}T21:00:00+00:00"
+        connected(store, "tour", TOUR, start, end)
+        twin = make(store, "event", trust="trusted", title=TOUR, start=start, end=end, source=source)
+        (ask,) = _lines(ws, store, cfg, "same")
+        assert (ask.entry, ask.state, ask.subject) == (twin, kind, more["title"]) and ask.other_source_name
     finally:
         store.close()
 

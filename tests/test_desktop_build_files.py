@@ -9,6 +9,7 @@ import os
 import re
 import runpy
 import shutil
+import sqlite3
 import subprocess
 import sys
 import types
@@ -127,6 +128,7 @@ def test_specs_preserve_resources_and_disable_console(monkeypatch, tmp_path, fil
             "architecture": "arm64",
             "version": "0.1.0",
             "numeric_version": "0.1.0",
+            "build": "131",
             "icon": "the-icon-file",
             "notices": str(notices),
         }
@@ -173,6 +175,9 @@ def test_specs_preserve_resources_and_disable_console(monkeypatch, tmp_path, fil
         assert observed["exe"]["codesign_identity"] is None
         assert observed["bundle"]["name"] == "Thimbleby.app"
         assert observed["bundle"]["icon"] == "the-icon-file"
+        # The About window reads "Version 0.1.0 (131)".
+        about = observed["bundle"]["info_plist"]
+        assert (about["CFBundleShortVersionString"], about["CFBundleVersion"]) == ("0.1.0", "131")
         assert observed["bundle"]["bundle_identifier"] == "app.thimbleby.desktop"
     else:
         assert observed["exe"]["contents_directory"] == "_internal"
@@ -277,7 +282,8 @@ def test_one_release_workflow_builds_the_package_and_the_installers_from_a_tag_o
     assert attach["needs"] == ["package", "desktop", "manifest"]
     assert attach["if"] == "${{ !cancelled() && github.ref_type == 'tag' && needs.manifest.result == 'success' }}"
     assert not any("release create" in step.get("run", "") or "edit" in step.get("run", "") for step in attach["steps"])
-    assert not any("gh release" in step.get("run", "") for step in flow["jobs"]["desktop"]["steps"])
+    wrote = re.compile(r"gh release (?!list|download)")
+    assert not any(wrote.search(step.get("run", "")) for step in flow["jobs"]["desktop"]["steps"])
     assert any("smoke_frozen.py" in step.get("run", "") for step in flow["jobs"]["desktop"]["steps"])
 
 
@@ -1301,3 +1307,53 @@ def test_every_pin_a_shipped_installer_installs_has_a_wheel_for_it(target):
             continue
         assert wheel_record.fits(entry["wheel"], target), entry["wheel"]
         assert entry["sha256"] in hashes, name
+
+
+def test_the_update_check_takes_the_page_of_whats_new_for_the_line_it_replaces(tmp_path):
+    """The new version's window may show what's new before the check reads Today: that marks the update as seen."""
+    import update_check
+
+    folder = update_check.private_dir(tmp_path)
+    folder.mkdir(parents=True, exist_ok=True)
+    assert update_check.page_was_shown(tmp_path) is False
+    (folder / "update-result.json").write_text('{"status": "ok"}', encoding="utf-8")
+    assert update_check.page_was_shown(tmp_path) is False
+    (folder / "update-result.json").write_text('{"status": "ok", "seen": true}', encoding="utf-8")
+    assert update_check.page_was_shown(tmp_path) is True
+
+
+def test_an_update_from_a_published_version_says_what_of_the_work_is_gone(tmp_path):
+    """S-2966: the work compared is a real workspace, made by the version the update starts from."""
+    import update_check
+
+    work = tmp_path / "work"
+    update_check.put_published_work("0.1.0", work)
+    held = update_check.whole_work(work)
+    assert update_check.what_is_gone(held, update_check.whole_work(work)) == []
+    kept = ["config/plugins/kit.yaml", "plugins/shelf/plugin.yaml", ".thimbleby/keys/mailbox/made-up.key"]
+    assert {f"file {name}" for name in kept} <= set(held) and held["setting ui.list_rows"] == "40"
+    (work / "config" / "ui.yaml").write_text("version: 1\nlist_rows: 25\n", encoding="utf-8")
+    (work / ".thimbleby" / "keys" / "mailbox" / "made-up.key").unlink()
+    conn = sqlite3.connect(work / "thimbleby.db")
+    (todo,) = conn.execute("SELECT id FROM records WHERE kind='action' ORDER BY id LIMIT 1").fetchone()
+    conn.execute("DELETE FROM records WHERE kind='action' AND id=?", (todo,))
+    conn.commit()
+    conn.close()
+    gone = update_check.what_is_gone(held, update_check.whole_work(work))
+    assert {k for k in gone if not k.startswith("setting ui.")} == {
+        "file .thimbleby/keys/mailbox/made-up.key",
+        f"record action {todo}",
+    }
+    assert "setting ui.list_rows" in gone
+    with pytest.raises(SystemExit, match="no workspace made by 9.9.9"):
+        update_check.put_published_work("9.9.9", work)
+
+
+def test_only_a_newer_build_is_an_update_and_a_tag_that_is_not_one_fails():
+    import update_check
+
+    assert update_check.newer("0.1.1", "0.1.0") and update_check.newer("0.10.0", "0.9.9")
+    assert not update_check.newer("0.1.0", "0.1.0") and not update_check.newer("0.1.0", "0.2.0")
+    step = next(s for s in workflow()["jobs"]["desktop"]["steps"] if "published app people have" in s.get("name", ""))
+    assert "--from" in step["run"] and "--rollback --from" in step["run"]
+    assert "continue-on-error" not in step and "!cancelled()" in step["if"]

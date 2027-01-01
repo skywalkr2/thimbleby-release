@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
-from engine import asked_again
+from engine import asked_again, promises
 from engine.storage import StoreError, WriteContext
 from engine.texts import current, read_text, versions
 from engine.untrusted import neutralize
@@ -221,9 +221,9 @@ def describe(store: Any, cfg: Any, found: Any) -> str:
     owners = [people.name(o["person"]) for o in d.get("owners") or [] if o.get("person")]
     if owners:
         lines.append("Done by: " + ", ".join(owners))
-    promised = [people.name(p) for p in d.get("promised_to") or []]
-    if promised:
-        lines.append("Promised to: " + ", ".join(promised))
+    owed_to = [people.name(p) for p in d.get("promised_to") or []]
+    if owed_to:
+        lines.append(("Promised to: " if promises.promised(d) else "For: ") + ", ".join(owed_to))
     if d.get("notes"):
         lines.append(f"Notes: {_marked(d['notes'])}")
     quote = (d.get("evidence") or {}).get("quote")

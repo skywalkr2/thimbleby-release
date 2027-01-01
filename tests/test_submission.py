@@ -5,18 +5,19 @@ nothing reaches a network."""
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
-from engine import submission
+from engine import redo, submission
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.ai.task import AiError
 from engine.applier import PASTED_ENDING_WAITS, release, undo
 from engine.corrections import request_change
-from engine.dispatcher import process, retry
+from engine.dispatcher import process, retry, send_back
 from engine.extract import fixtures
 from engine.held_ask import reason_of
 from engine.intake import IntakeError, source_text, waiting_hand_ins
@@ -571,6 +572,38 @@ def test_a_pasted_correction_asks_before_it_ends_another_to_do(opened, step, bro
         assert reason_of(cs.data["ops"][1]) == PASTED_ENDING_WAITS
         release(store, cfg, cs.id, 1)
         assert store.read().get("action", other).data["status"] != "open"
+
+
+@pytest.mark.parametrize("since", ["typed", "typed, then done again", "pasted", "the old words"])
+def test_a_typed_yes_on_a_line_sent_back_ends_it_without_asking_again(opened, since):
+    """S-2980: a pasted correction waits before it ends another to-do; once the person types that it is so and sends the
+    line back, it is done. Words pasted into that box too, or a step that rests on the first ones, ask as before."""
+    ws, cfg, store = opened
+    mine = [{"person": cfg.workspace.user.person}]
+    with store.transaction() as tx:
+        by = WriteContext(actor="pm", trust="trusted", op="test")
+        this, other = (tx.create("action", {"text": t, "owners": mine}, by).id for t in ("Move it", "Book the hall"))
+    words, yes = "The licence and the hall are both settled.", "Yes, the hall is booked, close it"
+    quote = [words]
+    set_responder(
+        lambda task: json.dumps(
+            {"summary": "Done.", "ops": [{"op": "action.close", "id": other, "evidence": {"quote": quote[0]}}]}
+        )
+    )
+    request, _ = request_change(ws, store, cfg, "action", this, words, "", brought=True)
+    run(opened, request)
+    [cs] = [c for c in store.read().list("changeset") if c.data.get("request") == request]
+    assert cs.data["ops"][0]["status"] == "held"
+    quote[0] = words if since == "the old words" else yes
+    again = send_back(store, cs.id, yes, ops=[0], brought=since == "pasted")
+    if since == "typed, then done again":
+        with store.transaction() as tx:
+            by = WriteContext(actor="pm", trust="trusted", op="test")
+            sent = tx.get("request", again)
+            tx.update("request", again, {"state": "done", "waiting": None}, by, read_version=sent.version)
+            again = redo.again_in(tx, sent, "Look at this once more.", by, datetime.now(UTC), previous=again)
+    run(opened, again)
+    assert (store.read().get("action", other).data["status"] != "open") is since.startswith("typed")
 
 
 @pytest.mark.parametrize("typed", ["", "See what they wrote."], ids=["mail alone", "below a typed line"])

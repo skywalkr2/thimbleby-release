@@ -308,7 +308,7 @@ export function StatusMenu(props: {
                 <p className={styles.note}>{aiText}</p>
                 <p className={styles.note}>{t(`ai.${ai.state}.todo`)}</p>
                 <Button size="sm" onClick={() => leave(close, () => props.onOpenGuide("ai"))}>
-                  {t("status.assistant_open")}
+                  {t(ai.state === "not_set_up" || ai.state === "stand_in" ? "status.assistant_add" : "status.assistant_open")}
                 </Button>
               </li>
             )}
@@ -335,7 +335,7 @@ export function StatusMenu(props: {
                     {t("brief.sentence.gap_no_account")}
                   </p>
                 )}
-                <CoverageRows without={["unread"]} className={`${styles.full} ${styles.coverageRows}`} />
+                <CoverageRows without={["unread"]} className={`${styles.full} ${styles.coverageRows}`} through={(go) => leave(close, go)} />
                 {/* Where older mail waits for the person's choice, the way to that very choice stands right under the lines that say so: it
                     opens the account's card on Connections with the cursor on the list. */}
                 {older.map((account) => (

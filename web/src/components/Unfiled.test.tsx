@@ -131,6 +131,8 @@ test("several are filed at once: select them, choose one project, and they go in
   renderApp(<Unfiled />);
   const section = await group();
   await user.click(within(section).getByRole("checkbox", { name: "Select: Printer prefers PDF/X files." }));
+  // One ticked row already shows what can be done with it, so a tick never does nothing.
+  expect(await within(section).findByRole("combobox", { name: "File the selected item under…" })).toBeInTheDocument();
   await user.click(within(section).getByRole("checkbox", { name: "Select: The trim size is 6 by 9 inches." }));
   const picker = await within(section).findByRole("combobox", { name: "File the 2 selected items under…" });
   await user.selectOptions(picker, "PRJ-1");

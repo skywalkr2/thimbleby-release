@@ -10,6 +10,7 @@ import { useWords } from "../lib/wording";
 import { refreshKinds, useWrite } from "../lib/write";
 import { Button } from "../ui/Button";
 import { CheckboxGroup } from "../ui/CheckboxGroup";
+import { ChangeButton, ValueLine } from "../ui/DefinitionList";
 
 export function PersonSidesRow(props: { person: string; /** The version of the person the sides shown are of. */ version: number; name: string; held: string[]; places: Array<{ id: string; name: string }> }) {
   const { t } = useWords();
@@ -44,14 +45,11 @@ export function PersonSidesRow(props: { person: string; /** The version of the p
   };
   if (!open) {
     return (
-      <>
+      <ValueLine after={<ChangeButton label={t("person.sides_change", { name: props.name })} onClick={() => setOpen(true)} />}>
         {held.map((id) => (
           <div key={id}>{props.places.find((p) => p.id === id)?.name}</div>
         ))}
-        <Button variant="quiet" size="sm" aria-label={t("person.sides_change", { name: props.name })} onClick={() => setOpen(true)}>
-          {t("record.change")}
-        </Button>
-      </>
+      </ValueLine>
     );
   }
   return (

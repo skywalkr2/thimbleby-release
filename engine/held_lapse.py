@@ -33,6 +33,8 @@ ASKED = "I already ask you this from another message"
 SETTLED = "This was settled since, so I stopped asking"
 #: What the assistant did says of a step from an older message about something a newer one already said.
 SAID_EARLIER = "A newer message already says otherwise, so I left it as it is"
+#: What the assistant did says of a change to a calendar entry whose day was over before it would have been asked.
+DAY_OVER = "Its day was already over, so I left it as it was"
 #: Why someone a message names isn't added to the people on file: nobody is asked about people they never wrote to.
 NOT_WRITTEN = "You haven't written to them, so I didn't add them to People"
 #: Why a new person whose name is a business's is not one of the person's people.
@@ -97,6 +99,25 @@ def day_passed(
     return day if day is not None and asked <= day < (now or datetime.now(UTC)).astimezone(here).date() else None
 
 
+#: The steps that change an entry already on the calendar, and the field that names it.
+_CHANGES_AN_ENTRY = {"event.set": "id", "event.cancel": "id", "event.guests": "id", "agenda.add": "event"}
+
+
+def day_over(view: Any, cfg: Any, op: dict[str, Any], now: datetime) -> bool:
+    """Whether a step would change a calendar entry whose day is over, and leave it on a day that is over, so there is
+    nothing to ask. Not for an entry that repeats, nor one an open to-do is tied to, whose work still waits."""
+    found = view.get("event", op.get(_CHANGES_AN_ENTRY.get(str(op.get("op")), "")) or "")
+    if found is None or found.data.get("repeat"):
+        return False
+    here = zone_of(cfg)
+    last = maybe_day(found.data.get("end") or found.data.get("start"), here)
+    days = [last, *(maybe_day(op[k], here) for k in ("start", "end") if op.get(k))]
+    if any(day is None or day >= now.astimezone(here).date() for day in days):
+        return False
+    tied = (a for a in view.shared_having("action", ("event",)) if a.data.get("event") == found.id)
+    return not any(a.data.get("status") not in _ENDED["action"][1] for a in tied)
+
+
 # ---- the same words never ask twice ----------------------------------------------------------------------------------
 
 
@@ -155,6 +176,40 @@ def settled_before(
         for o, same in asked_in('"held"')
     )
     return ASKED if any(still) else None
+
+
+#: The check that asks about an ending whose sender wrote about the to-do again later.
+HEARD_SINCE = "ending-heard-since"
+
+
+def old_ending_declined(view: Any, outcome: dict[str, Any], request: str | None) -> str | None:
+    """`SAID_NO` for an ending an old message tells of, asked about only because its sender wrote again later, when the
+    person already said no to the same ending from another old message of that sender: they knew what came after it.
+    An ending asked about for another reason too is asked."""
+    from engine import older_news
+
+    def only_old(step: dict[str, Any]) -> bool:
+        holds = [p.get("check") for p in step.get("problems") or [] if p.get("severity") == "hold"]
+        return bool(holds) and set(holds) == {HEARD_SINCE}
+
+    op = outcome.get("op") or {}
+    if outcome.get("status") != "held" or not op.get("id") or not only_old(outcome):
+        return None
+    asked = view.get("request", request) if request else None
+    source = asked.data.get("source") if asked is not None else None
+    for change in view.shared_mentioning("changeset", DECLINED_REASON):
+        other = view.get("request", change.data.get("request") or "")
+        for step in change.data.get("ops") or []:
+            does = step.get("op") or {}
+            if (
+                step.get("reason") == DECLINED_REASON
+                and (does.get("op"), does.get("id")) == (op.get("op"), op["id"])
+                and only_old(step)
+                and other is not None
+                and older_news.one_correspondent(view, source, other.data.get("source"))
+            ):
+                return SAID_NO
+    return None
 
 
 # ---- a question something newer settled ------------------------------------------------------------------------------
@@ -326,14 +381,18 @@ def how_closed(outcome: dict[str, Any]) -> str | None:
     """How a step with no answer of its own is over: `said_no` when the person said no to the same words before,
     `not_added` for someone who isn't one of the person's people (`NOT_ADDED`), `asked` when the same words already ask
     it in another message,
-    `settled` when something newer settled it,
+    `settled` when something newer settled it, or the day it was about was over,
     `earlier` when an older message said it and a newer one already said otherwise,
     `no_answer` for one an earlier version closed because nobody answered it. None for any other step."""
     if not outcome.get("lapsed"):
         return None
-    return {SAID_NO: "said_no", **dict.fromkeys(NOT_ADDED, "not_added"), ASKED: "asked", SETTLED: "settled"}.get(
-        str(outcome.get("reason")), "earlier" if outcome.get("reason") == SAID_EARLIER else "no_answer"
-    )
+    return {
+        SAID_NO: "said_no",
+        **dict.fromkeys(NOT_ADDED, "not_added"),
+        ASKED: "asked",
+        SETTLED: "settled",
+        DAY_OVER: "settled",
+    }.get(str(outcome.get("reason")), "earlier" if outcome.get("reason") == SAID_EARLIER else "no_answer")
 
 
 def count_from(store: Any, now: datetime | None = None) -> None:

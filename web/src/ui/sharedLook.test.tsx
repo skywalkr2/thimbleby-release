@@ -72,10 +72,10 @@ test("the title of a page and the line under it are a gap apart, taken from the 
   expect(css("PageHeader.module.css")).toMatch(/\.titles \{[^}]*display: grid; gap: var\(--space-2\)/);
 });
 
-test("a checkbox group's panel carries the legend's top padding itself, so the legend never touches the panel's edge", () => {
+test("a checkbox group's legend is a line inside its panel's own padding, never drawn across the panel's edge", () => {
   const group = css("CheckboxGroup.module.css");
-  expect(group).toMatch(/\.panel \{[^}]*padding: 0 var\(--space-4\) var\(--space-3\)/);
-  expect(group).toMatch(/\.panel > \.legend \{ padding-top: var\(--space-3\)/);
+  expect(group).toMatch(/\.panel \{[^}]*padding: var\(--space-3\) var\(--space-4\)/);
+  expect(group).toMatch(/\.panel > \.legend \{ float: inline-start;/);
 });
 
 test("a drawer's body shows a shadow at the edge where the form continues, and a row's lead sits on its title's line", () => {

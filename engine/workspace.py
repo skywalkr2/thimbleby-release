@@ -15,6 +15,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from engine import whats_new
 from engine.config import FILES, Config, load_config, render_default_file
 from engine.folders import remove as remove_folder
 from engine.legacy_names import (
@@ -236,6 +237,7 @@ def _make(
             start_addons(ws, extra=addons)
     finally:
         store.close()
+    whats_new.start_new(ws)
     try:
         commit_export(root, "Create workspace")
     except (OSError, subprocess.SubprocessError):

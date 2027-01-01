@@ -72,20 +72,46 @@ afterEach(() => {
 
 const TITLE = "Reply to Ana Cole: Interior proofs";
 const rowOf = async (title = TITLE) => (await screen.findByRole("group", { name: title })) as HTMLElement;
+/** The line opened by its own words, which show the draft and what it answers. */
+const opened = async (title = TITLE) => {
+  const row = await rowOf(title);
+  await userEvent.click(within(row).getByText(title));
+  await waitFor(() => expect(row.querySelector("[data-reply-draft]")).not.toBeNull());
+  return row;
+};
 const menuOf = async (user: ReturnType<typeof userEvent.setup>, row: HTMLElement) => user.click(within(row).getByRole("button", { name: /More actions for/ }));
 
 test("a reply owed is one line with who it is to, the message's subject and the draft marked as a draft", async () => {
   show([reply()]);
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByText("Reply owed")).toBeInTheDocument();
   expect(within(row).getByText("Draft, not yet reviewed. Nothing has been sent.")).toBeInTheDocument();
   expect(within(row).getByText(DRAFT)).toBeInTheDocument();
   expect(within(row).getByRole("button", { name: "Copy reply" })).toBeInTheDocument();
 });
 
+test("Today opens with a reply closed: its draft and its Copy come once the person opens it, and a second press closes it (S-3240)", async () => {
+  const user = userEvent.setup();
+  show([reply({ reply_message: "Can you tell me when the proofs ship?", reply_address: "front.desk@example.com" })]);
+  const row = await rowOf();
+  expect(row).not.toHaveTextContent(DRAFT);
+  expect(row).not.toHaveTextContent("Can you tell me when the proofs ship?");
+  // What could send the answer to the wrong place is said before it is opened.
+  expect(within(row).getByText("Your reply goes to front.desk@example.com. The message asks for replies there.")).toBeInTheDocument();
+  // Copying approves the draft, so the closed line offers to read it and not to copy it.
+  expect(within(row).queryByRole("button", { name: "Copy reply" })).toBeNull();
+  const read = within(row).getByRole("button", { name: "Read the reply" });
+  expect(read).toHaveAttribute("aria-expanded", "false");
+  await user.click(read);
+  expect(within(row).getByText(DRAFT)).toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: "Copy reply" })).toBeInTheDocument();
+  await user.click(within(row).getByRole("button", { name: "Hide details" }));
+  expect(row).not.toHaveTextContent(DRAFT);
+});
+
 test("a reply line says what the message asks and links to the message showing its real domain", async () => {
   show([reply({ reply_asks: "Asks when the interior proofs ship.", origin: { kind: "link", url: PAGE, source: "SRC-1" } })]);
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByText("Asks when the interior proofs ship.")).toBeInTheDocument();
   const link = within(row).getByRole("link", { name: "Open the message" });
   expect(link).toHaveAttribute("href", PAGE);
@@ -95,7 +121,7 @@ test("a reply line says what the message asks and links to the message showing i
 test("with nothing recorded about the ask, the message's own first lines show, marked as from outside, and Write reply puts them beside the box", async () => {
   const user = userEvent.setup();
   show([reply({ reply: null, reply_message: "Can you tell me when the proofs ship?", origin: { kind: "source", source: "SRC-1" } })]);
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByText("From the email, in its own words:")).toBeInTheDocument();
   expect(within(row).getByText("Can you tell me when the proofs ship?")).toBeInTheDocument();
   await user.click(within(row).getByRole("button", { name: "Write reply" }));
@@ -105,7 +131,7 @@ test("with nothing recorded about the ask, the message's own first lines show, m
 
 test("a reply draft says where it came from at the step that copies or sends it", async () => {
   show([reply()]);
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByText("From an email; check the address before you send.")).toBeInTheDocument();
 });
 
@@ -116,7 +142,7 @@ test("a reply to someone who is nobody known is to the sender as the message wri
 
 test("a draft the person has reviewed says it is theirs", async () => {
   show([reply({ reply_reviewed: true })]);
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByText("Your reply")).toBeInTheDocument();
   expect(within(row).queryByText("Draft, not yet reviewed. Nothing has been sent.")).toBeNull();
 });
@@ -124,7 +150,7 @@ test("a draft the person has reviewed says it is theirs", async () => {
 test("Copy reply puts the draft on the clipboard and approves it as it is, and Undo takes the approval back", async () => {
   const user = userEvent.setup();
   const calls = show([reply()], { "POST actions/ACT-1/reply": () => ({ changeset: "CS-1" }), "POST changesets/CS-1/undo": () => ({ restored: [0], skipped: [] }) });
-  await user.click(within(await rowOf()).getByRole("button", { name: "Copy reply" }));
+  await user.click(within(await opened()).getByRole("button", { name: "Copy reply" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/reply")?.body).toEqual({}));
   expect(await navigator.clipboard.readText()).toBe(DRAFT);
   expect(await screen.findByText("Copied. Paste it into your reply.")).toBeInTheDocument();
@@ -135,7 +161,7 @@ test("Copy reply puts the draft on the clipboard and approves it as it is, and U
 test("copying a draft that is already reviewed approves nothing again", async () => {
   const user = userEvent.setup();
   const calls = show([reply({ reply_reviewed: true })]);
-  await user.click(within(await rowOf()).getByRole("button", { name: "Copy reply" }));
+  await user.click(within(await opened()).getByRole("button", { name: "Copy reply" }));
   expect(await navigator.clipboard.readText()).toBe(DRAFT);
   expect(calls.some((c) => c.route === "POST actions/ACT-1/reply")).toBe(false);
 });
@@ -143,14 +169,14 @@ test("copying a draft that is already reviewed approves nothing again", async ()
 test("every copy is kept as copied, a reviewed draft's included, so the message sent can be matched to it", async () => {
   const user = userEvent.setup();
   const calls = show([reply({ reply_reviewed: true })], { "POST replies/ACT-1/copied": () => ({ id: "COPY-1" }) });
-  await user.click(within(await rowOf()).getByRole("button", { name: "Copy reply" }));
+  await user.click(within(await opened()).getByRole("button", { name: "Copy reply" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST replies/ACT-1/copied")).toHaveLength(1));
 });
 
 test("if the copy can't be kept the draft is still on the clipboard and nothing is shown as wrong", async () => {
   const user = userEvent.setup();
   show([reply({ reply_reviewed: true })]);
-  await user.click(within(await rowOf()).getByRole("button", { name: "Copy reply" }));
+  await user.click(within(await opened()).getByRole("button", { name: "Copy reply" }));
   expect(await navigator.clipboard.readText()).toBe(DRAFT);
   expect(await screen.findByText("Copied. Paste it into your reply.")).toBeInTheDocument();
 });
@@ -158,7 +184,7 @@ test("if the copy can't be kept the draft is still on the clipboard and nothing 
 test("if the browser blocks copying, nothing is approved and the person is told", async () => {
   const user = userEvent.setup();
   const calls = show([reply()]);
-  const row = await rowOf();
+  const row = await opened();
   vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("blocked"));
   await user.click(within(row).getByRole("button", { name: "Copy reply" }));
   expect(await screen.findByText(/Copying was blocked/)).toBeInTheDocument();
@@ -169,7 +195,7 @@ test("the menu has No reply needed, I already replied and Edit, and nothing else
   const user = userEvent.setup();
   show([reply()]);
   await menuOf(user, await rowOf());
-  expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["No reply needed", "I already replied", "Edit reply"]);
+  expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Look closer", "No reply needed", "I already replied", "Edit reply"]);
 });
 
 test("No reply needed drops it with the reason at once, and Undo brings it back", async () => {
@@ -226,7 +252,7 @@ test("Edit puts the cursor in the draft and saves the person's own words as thei
 test("with no draft the line says why, and Write reply opens the person's own", async () => {
   const user = userEvent.setup();
   const calls = show([reply({ reply: null })], { "POST actions/ACT-1/reply": () => ({ changeset: "CS-6" }) });
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByText("No draft yet: nothing the assistant knows answers this. Write your own reply.")).toBeInTheDocument();
   await user.click(within(row).getByRole("button", { name: "Write reply" }));
   const box = await screen.findByLabelText("Your reply");
@@ -262,7 +288,7 @@ test("a reply line for an unknown sender shows its address and carries no prefil
 
 test("a reply the person has read to an unknown sender still says whose address it is before Copy", async () => {
   show([stranger({ sender: "The Shop", reply: DRAFT, reply_unread: null, reply_reviewed: true })]);
-  const row = await rowOf(`Reply to The Shop (${STRANGER}): Interior proofs`);
+  const row = await opened(`Reply to The Shop (${STRANGER}): Interior proofs`);
   expect(within(row).getByText(`Nobody you know uses ${STRANGER}.`)).toBeInTheDocument();
   expect(within(row).getByRole("button", { name: "Copy reply" })).toBeInTheDocument();
 });
@@ -298,7 +324,7 @@ test("a line whose message asks for replies at another address says where the re
 test("the facts an answer comes from stand beside the draft for the person alone, each a link, and none is in what is copied (S-2846)", async () => {
   const user = userEvent.setup();
   show([reply({ reply_from: [{ id: "FCT-3", text: "The interior proofs ship on November 3" }] })], { "POST actions/ACT-1/reply": () => ({ changeset: "CS-1" }) });
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByText(/only you see this/)).toBeInTheDocument();
   expect(within(row).getByRole("link", { name: "The interior proofs ship on November 3" }).getAttribute("href")).toMatch(/#records\/fact\/FCT-3$/);
   await user.click(within(row).getByRole("button", { name: "Copy reply" }));
@@ -307,7 +333,7 @@ test("the facts an answer comes from stand beside the draft for the person alone
 
 test("a reply whose answer isn't known says under it what the person has to add (S-2839)", async () => {
   show([reply({ reply: null, reply_needs: "the date the proofs ship" })]);
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByText("You'll need to add the date the proofs ship.")).toBeInTheDocument();
   expect(row).not.toHaveTextContent("No draft yet");
 });

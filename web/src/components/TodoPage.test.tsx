@@ -152,6 +152,16 @@ test("an open to-do has Mark done at the top of its page, which marks it done wi
   await waitFor(() => expect(calls.filter((c) => c.route === "POST actions/ACT-2/status")[1].body).toEqual({ status: "open" }));
 });
 
+test("the page's Mark done says what it means when the keyboard reaches it, as the circle does in a list (S-3248)", async () => {
+  const user = userEvent.setup();
+  serve("open");
+  renderApp(<RecordPage kind="action" id="ACT-2" onBack={() => {}} />);
+  const button = await screen.findByRole("button", { name: "Mark done" });
+  await user.tab();
+  button.focus();
+  await waitFor(() => expect(button).toHaveAccessibleDescription("Mark done: it's finished, and it counts"));
+});
+
 test("a to-do that is done has no Mark done", async () => {
   serve("done");
   renderApp(<RecordPage kind="action" id="ACT-2" onBack={() => {}} />);
@@ -202,7 +212,7 @@ test("a list of records in a field is never joined into the details: only the pa
   serve("open", {
     "GET record?kind=action&id=ACT-2": () => ({ kind: "action", id: "ACT-2", version: 3, fields: { id: "ACT-2", text: WORDS, status: "open", owners: [{ person: "PER-1" }], project: "PRJ-1", news }, long_text: [] }),
     "GET promises/ACT-2": () => ({
-      action: "ACT-2", version: 3, text: WORDS, status: "open", quote: "", owners: [{ id: "PER-1", name: "Robin Sample" }], mine: false, promised_to: [],
+      action: "ACT-2", version: 3, text: WORDS, status: "open", quote: "", owners: [{ id: "PER-1", name: "Robin Sample" }], mine: false, promised_to: [], promised: false,
       due: null, due_words: null, due_check: false, basis: "said", said_by: "Robin Sample", origin: null, news,
     }),
   });
@@ -223,7 +233,7 @@ test("a list of records in a field is never joined into the details: only the pa
 // has no "promised to", and a page with nothing else to say has no "nothing filled in" line.
 
 const ownPromise = (extra: Record<string, unknown> = {}) => ({
-  action: "ACT-2", version: 3, text: WORDS, status: "open", quote: WORDS, owners: [{ id: "PER-1", name: "Robin Sample" }], mine: true, promised_to: [],
+  action: "ACT-2", version: 3, text: WORDS, status: "open", quote: WORDS, owners: [{ id: "PER-1", name: "Robin Sample" }], mine: true, promised_to: [], promised: false,
   due: null, due_words: null, due_check: false, basis: null, said_by: null, origin: null, news: [], ...extra,
 });
 
@@ -240,7 +250,7 @@ test("the person's own to-do says neither the words again nor who it is promised
 test("a to-do someone else owes shows who it is promised to, and the words when they differ from the title", async () => {
   serve("open", {
     "GET people": () => [person("PER-1", "Robin Sample", { is_pm: false })],
-    "GET promises/ACT-2": () => ownPromise({ mine: false, quote: "I'll get you the headcount by Friday", basis: "said", said_by: "Robin Sample" }),
+    "GET promises/ACT-2": () => ownPromise({ mine: false, quote: "I'll get you the headcount by Friday", basis: "said", promised: true, said_by: "Robin Sample" }),
   });
   renderApp(<RecordPage kind="action" id="ACT-2" onBack={() => {}} />);
   const details = await screen.findByRole("region", { name: "Details" });
@@ -282,4 +292,56 @@ test("a to-do's page reads facts, then the ask box whole, then Activity: nothing
   after(write!, cost);
   after(cost, files);
   after(files, activity);
+});
+
+test("a to-do whose owner the app is asking about names them as Owner, and the answer is one press away on its page (S-3137)", async () => {
+  const user = userEvent.setup();
+  const base = routes();
+  const page = base["GET record-pages/ACT-1?kind=action"] as () => object;
+  const record = base[`GET record?${on}`] as () => { fields: object };
+  fakeApi({
+    ...base,
+    [`GET record?${on}`]: () => ({ ...record(), fields: { ...record().fields, owners: [], status: "held" } }),
+    "GET record-pages/ACT-1?kind=action": () => ({ ...page(), asked_who: { question: "Q-9", name: "Wren Harrow", part: "owner", options: [] } }),
+  });
+  renderApp(<RecordPage kind="action" id="ACT-1" onBack={() => undefined} />);
+  expect(await screen.findByText(/Wren Harrow is to do this, and isn't someone on your People list yet\./)).toBeInTheDocument();
+  const owner = (await screen.findByText("Owner")).closest("[data-definition]")!;
+  expect(owner).toHaveTextContent("Wren Harrow");
+  expect(screen.queryByText("Nobody yet")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Say who Wren Harrow is" }));
+  expect(await screen.findByRole("button", { name: /^Add Wren Harrow/ })).toBeInTheDocument();
+});
+
+test("a change that waits for an answer stands at the top of the to-do's page with Today's own answers, and answering clears it (S-3154)", async () => {
+  const user = userEvent.setup();
+  let asked = true;
+  const waiting = { key: "held:CS-1:0", group: "decide", kind: "held", changeset: "CS-1", request: "REQ-1", op: 0, title: null, waiting: "waits", held: { ask: "move", item: "Send the headcount", record: "ACT-1", value: "2026-11-07", quote: "Saturday is fine" } };
+  const other = { ...waiting, key: "held:CS-1:1", op: 1, held: { ...waiting.held, item: "Book the hall", record: "ACT-9" } };
+  const calls = fakeApi(
+    routes({
+      "GET today/queue": () => (asked ? [waiting, other] : [other]),
+      "POST changesets/CS-1/ops/0/release": () => {
+        asked = false;
+        return { changeset: "CS-1" };
+      },
+    }),
+  );
+  renderApp(<RecordPage kind="action" id="ACT-1" onBack={() => undefined} />);
+  const line = (await screen.findByText(/^Move .Send the headcount. to /)).closest("[data-waits-for-answer]") as HTMLElement;
+  expect(line).toHaveTextContent("Waiting for your answer.");
+  expect(screen.queryByText(/Book the hall/)).toBeNull();
+  await user.click(within(line).getByRole("button", { name: /^Answer: Move/ }));
+  const yes = await within(line).findByRole("button", { name: /^Move/ });
+  await user.click(yes);
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-1/ops/0/release")).toBe(true));
+  await waitFor(() => expect(document.querySelector("[data-waits-for-answer]")).toBeNull());
+});
+
+test("a to-do that waits for the answer about its new project says so (S-3166)", async () => {
+  const start = { key: "held:CS-1:0", group: "decide", kind: "held", changeset: "CS-1", request: "REQ-1", op: 0, title: null, waiting: "waits", held: { ask: "step", step: "project_add", item: "The garden wall", todos: ["ACT-1"] } };
+  fakeApi(routes({ "GET today/queue": () => [start] }));
+  renderApp(<RecordPage kind="action" id="ACT-1" onBack={() => undefined} />);
+  expect(await screen.findByText("Waiting for your answer.")).toBeInTheDocument();
+  expect(document.querySelector("[data-waits-for-answer]")).toHaveTextContent("Add 'The garden wall' as a project?");
 });

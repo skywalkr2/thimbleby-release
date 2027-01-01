@@ -40,6 +40,8 @@ export const NO_RECORD_ACTS = {
   checkAccount: { also: ["ai-accounts", "ai-endpoints", "status", "today", "setup"] },
   /** Reading the week ahead again. */
   readWeek: { also: ["week-ahead", "brief", "today"] },
+  /** The highlights of the version now running have been seen (the page of what's new): Today's line about the update goes. */
+  sawWhatsNew: { also: ["whats-new", "today"] },
 } as const satisfies Record<string, ActWrites>;
 
 /** Signing out changes no record, so an answer that names kinds (another writer's, at the same moment) must not leave the

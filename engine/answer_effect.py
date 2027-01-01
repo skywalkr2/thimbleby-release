@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from engine import redo
+from engine import answer_hold, asked_again, redo
 from engine.origin import from_outside, written_from_outside
 from engine.storage import Store, WriteContext
 
@@ -35,6 +35,30 @@ def question_of(store: Store, request: dict[str, Any]) -> Any | None:
     return judged_question(store.read(), request)
 
 
+def reads_again(reader: Any, request: dict[str, Any]) -> bool:
+    """Whether a request reads a message again with the person's answer to a question about it
+    (`engine/answer_about_mail.py`): it is about the question and reads the very input the question came from."""
+    about = request.get("about") or {}
+    if request.get("task") != "notes" or request.get("origin") != "pm" or not request.get("source"):
+        return False
+    question = reader.get("question", about["id"]) if about.get("kind") == "question" else None
+    return question is not None and question.data.get("source") == request["source"]
+
+
+def answered_sender(reader: Any, request: dict[str, Any]) -> Any | None:
+    """The question the person answered about who a message is from, when a request reads that message again with the
+    answer; None for any other request."""
+    if not reads_again(reader, request):
+        return None
+    question = reader.get("question", request["about"]["id"])
+    first = next(iter(reader.ledger(kind="question", record_id=question.id)), None)
+    change = reader.get("changeset", first["changeset"]) if first and first["changeset"] else None
+    for outcome in change.data["ops"] if change is not None else ():
+        if {"kind": "question", "id": question.id} in (outcome.get("records") or []):
+            return question if outcome["op"].get("asks_about") == "sender" else None
+    return None
+
+
 def judged_question(reader: Any, request: dict[str, Any]) -> Any | None:
     """`question_of`, read from any reader of the records."""
     if request.get("task") != "notes" or request.get("origin") != "pm" or not request.get("source"):
@@ -43,7 +67,8 @@ def judged_question(reader: Any, request: dict[str, Any]) -> Any | None:
     if about.get("kind") != "question":
         return None
     source = reader.get("source", request["source"])
-    if source is None or source.data.get("kind") not in {f"note:{route}" for route in ROUTES}:
+    answers = source is not None and source.data.get("kind") in {f"note:{route}" for route in ROUTES}
+    if not answers and not reads_again(reader, request):
         return None
     question = reader.get("question", about["id"])
     if question is None or (question.data.get("resolves") or {}).get("kind") in SELF_ACTING:
@@ -60,7 +85,7 @@ def judging_answer(reader: Any, request_id: str, question_id: str) -> bool:
     if found is None or found.id != question_id:
         return False
     source = reader.get("source", request.data["source"])
-    return source.data.get("kind") in ("note:answered", "note:answered_for")
+    return source.data.get("kind") in ("note:answered", "note:answered_for") or reads_again(reader, request.data)
 
 
 def changed(store: Store, request_id: str, changeset_id: str) -> bool:
@@ -94,8 +119,8 @@ def _reopen(tx: Any, request: Any, question_id: str, changeset_id: str) -> None:
     question = tx.get("question", question_id)
     if question is None or question.data["status"] != "answered" or not judging_answer(tx, request.id, question_id):
         return
-    if _settles(tx, changeset_id, question_id):
-        return
+    if _settles(tx, changeset_id, question_id) or reads_again(tx, request.data):
+        return  # an answer about a message settles its question: what the message then needs is a matter of its own
     tx.update(
         "question",
         question_id,
@@ -118,6 +143,8 @@ def reopen_with(tx: Any, request_id: str, changeset_id: str) -> None:
     request = tx.get("request", request_id)
     question = judged_question(tx, request.data) if request is not None else None
     if question is None:
+        if request is not None:
+            answer_hold.news(tx, request.data.get("source"), changeset_id, _ENGINE)
         return
     if changed_in(tx, request_id, changeset_id):
         _reopen(tx, request, question.id, changeset_id)
@@ -127,6 +154,20 @@ def reopen_with(tx: Any, request_id: str, changeset_id: str) -> None:
         _reopen(tx, request, question.id, changeset_id)
 
 
+def _let_earlier_go(store: Store, request_id: str, question_id: str) -> None:
+    """Close what earlier answers to a question left standing once a later one settled it: "I can't answer yet" that
+    changed nothing has nothing left to check."""
+    earlier = [
+        r
+        for r in store.read().shared_mentioning("request", question_id)
+        if r.data.get("no_effect") and r.id != request_id and (r.data.get("about") or {}).get("id") == question_id
+    ]
+    if earlier:
+        with store.transaction() as tx:
+            found = [now for r in earlier if (now := tx.get("request", r.id)) is not None]
+            asked_again.replace(tx, found, request_id)
+
+
 def after_run(store: Store, request: Any, changeset_id: str, now: datetime) -> bool:
     """Called once a run on a request was applied. For a request that handles an answer or correction to a question
     and whose run changed nothing: the first time, the request is redone by a new one that tells the assistant so; the
@@ -134,7 +175,16 @@ def after_run(store: Store, request: Any, changeset_id: str, now: datetime) -> b
     question = question_of(store, request.data)
     if question is None:
         return False
+    if reads_again(store.read(), request.data):
+        # The message was read with the answer, and a message that needs nothing is an answer too.
+        if not changed(store, request.id, changeset_id):
+            from engine.dispatcher import close_nothing_to_do
+
+            close_nothing_to_do(store, changeset_id)
+        return False
     if changed(store, request.id, changeset_id):
+        if _settles(store.read(), changeset_id, question.id):
+            _let_earlier_go(store, request.id, question.id)
         return False  # reopened, when it settled nothing, with the change itself (`reopen_with`)
     if (request.data.get("pointed") or {}).get("unread") and judging_answer(store.read(), request.id, question.id):
         # The answer points at something that wasn't read, so there was nothing to settle: the question was opened again

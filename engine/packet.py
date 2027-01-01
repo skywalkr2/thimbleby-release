@@ -17,6 +17,7 @@ from html import escape
 from typing import Any
 
 from engine import (
+    answer_effect,
     answer_pointed,
     areas,
     audience,
@@ -29,7 +30,9 @@ from engine import (
     mail_reach,
     new_terms,
     older_news,
+    own_conversations,
     pointed_parts,
+    promises,
     provenance,
     related_mail,
     reply_lines,
@@ -218,6 +221,10 @@ def _build(ws: Workspace, store: Store, cfg: Config, req: Stored, today: date) -
         from engine.draft_offer import build as offer_draft_packet
 
         return offer_draft_packet(ws, store, cfg, req, kind, today)
+    if kind.name == "tidy-facts":
+        from engine.facts_tidy import build as tidy_facts_packet
+
+        return tidy_facts_packet(ws, store, cfg, req, kind, today)
     if kind.name == "guess-fit":
         from engine.guess_fit import build as guess_fit_packet
 
@@ -339,13 +346,18 @@ def _build(ws: Workspace, store: Store, cfg: Config, req: Stored, today: date) -
             request_parts.append(named)
         if req.data.get("source_role") != "deleted" and (later := late_cancellation.later_mail(ws, store, cfg, saved)):
             request_parts.append(later)
-        if since := correspondents.later_section(store, cfg, saved, raw):
+        if since := correspondents.conversation_section(store, cfg, saved, raw):
             request_parts.append(since)
     if kind.name == "notes" and req.data.get("older_item"):
         request_parts.append(render("notes-older-item", {}, ws.root))
-    place = PLACE_LINES.get(_place_of(store, saved))
+    header = _header_of(store, saved)
+    place = PLACE_LINES.get((header.get("message") or {}).get("where") or "")
     if place:
         request_parts.append(place + ".")
+    theirs = saved is not None and (saved.data.get("watched") or {}).get("by_you")
+    told = own_conversations.packet_note(store.read(), cfg, header) if kind.name == "notes" and not theirs else None
+    if told is not None:
+        request_parts.append(render(told, {}, ws.root))
     if about_project is not None:
         # The person said which project this is about; their choice, so it is trusted.
         # The choice is the person's; the project's name may still be outside content.
@@ -383,7 +395,8 @@ def _build(ws: Workspace, store: Store, cfg: Config, req: Stored, today: date) -
         if owed:
             request_parts.append(owed)
     from_a_note = saved is not None and saved.data["kind"].startswith(NOTE_KIND)
-    if kind.name == "notes" and (own_words or from_a_note) and req.data.get("about"):
+    again = kind.name == "notes" and answer_effect.reads_again(store.read(), req.data)
+    if kind.name == "notes" and (own_words or from_a_note or again) and req.data.get("about"):
         request_parts.append(_item_block(ws, store, cfg, req, saved, today))
     if kind.name == "notes" and from_a_note and saved.data["kind"] == MISSED_KIND:
         request_parts.append(MISSED_MARKER)
@@ -680,11 +693,17 @@ def _item_block(ws: Workspace, store: Store, cfg: Config, req: Stored, source: S
             out |= {k: v for k, v in d.items() if isinstance(v, str | int | float | bool) and v != ""}
         return out
 
-    route = source.data["kind"].removeprefix("note:")
+    again = answer_effect.reads_again(reader, req.data)
+    route = "answered" if again else source.data["kind"].removeprefix("note:")
     did = NOTE_ROUTES.get(route, "wrote a note")
     about = req.data["about"]
     context = {"the person": did, "record": shown(about["kind"], about["id"])}
-    if source.data["trust"] == "trusted":
+    if again:
+        what = (
+            "The input was read before and this question came of it. The person's note below is their answer. If it is "
+            'from who it says and asks them for something, add that as one "action.add" with "reply_owed": true'
+        )
+    elif source.data["trust"] == "trusted":
         what = "The person's note below was typed on this record"
     elif req.data.get("note"):
         what = "The person's note below was typed on this record, with the input pasted beside it"
@@ -774,6 +793,36 @@ def _redo_block(store: Store, req: Stored) -> str:
     )
 
 
+def _done_by_earlier_tries(store: Store, req: Stored) -> str:
+    """For a question asked again after a try that gave no answer: what the tries before it already made and still
+    stands, so this one doesn't make it a second time. Empty when they made nothing."""
+    from engine.learn import _shown
+
+    view, seen, made = store.read(), {req.id}, {}
+    before = req.data.get("asked_before")
+    while before and before not in seen:
+        seen.add(before)
+        earlier = view.get("request", before)
+        if earlier is None:
+            break
+        change = view.get("changeset", earlier.data["changeset"]) if earlier.data.get("changeset") else None
+        for outcome in change.data["ops"] if change is not None else []:
+            if outcome["status"] in ("applied", "held"):
+                for ref in outcome.get("records") or []:
+                    made[(ref["kind"], ref["id"])] = outcome["status"]
+        before = earlier.data.get("asked_before")
+    shown = [_shown(store, kind, record_id) for kind, record_id in list(made)[:REDO_ITEMS]]
+    shown = [s for s in shown if not s.get("gone")]
+    if not shown:
+        return ""
+    return (
+        "# What an earlier try at this question already did\n"
+        "The person asked this before, and that try gave no answer to read, but made these. They stand: answer the "
+        "question, say they are there, and don't add any of them again.\n"
+        + outside_block(json.dumps(shown, ensure_ascii=False, indent=1), "records")
+    )
+
+
 def received_on(store: Store, cfg: Config, req: Stored) -> date | None:
     """The day an input arrived, in the workspace's time zone: the source's own received time (a watched message's
     own date, or when something was handed in), else when the request was made."""
@@ -793,14 +842,14 @@ def _day_of(when: Any, cfg: Config) -> date | None:
         return None
 
 
-def _place_of(store: Store, source: Stored | None) -> str:
-    """Where a watched mail message was when it was read ("deleted", "archived"), from its snapshot; empty when the
-    input isn't one or the connector didn't say. It is context, never a reason to skip or lower anything."""
+def _header_of(store: Store, source: Stored | None) -> dict[str, Any]:
+    """What is kept of a watched message beside its text, its place when it was read among it ("deleted", "archived"),
+    from its snapshot; empty when the input isn't one. It is context, never a reason to skip or lower anything."""
     watched = source.data.get("watched") if source is not None else None
     if not watched:
-        return ""
+        return {}
     snapshot = next(iter(store.read().find("snapshot", {"source": watched["source"], "key": watched["key"]})), None)
-    return ((snapshot.data.get("message") or {}).get("where") or "") if snapshot is not None else ""
+    return snapshot.data if snapshot is not None else {}
 
 
 def _received_line(store: Store, cfg: Config, req: Stored) -> str:
@@ -904,6 +953,7 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
     )
     pointed = _pointed(ws, store, cfg, req)
     pointed_block = pointed_parts.packet_block(_with_unread_files(pointed, req), ws.root)
+    done_before = _done_by_earlier_tries(store, req)
     request = "\n\n".join(
         (
             f"Today is {today.isoformat()} ({today.strftime('%A')}).",
@@ -913,6 +963,7 @@ def _ask_packet(ws: Workspace, store: Store, cfg: Config, req: Stored, kind: Tas
             *((f"# Older things the workspace already holds that may matter\n{older_block}",) if older_block else ()),
             *((f"# Earlier in this conversation\n{earlier_block}",) if earlier_block else ()),
             *((pointed_block,) if pointed_block else ()),
+            *((done_before,) if done_before else ()),
             f"<question>\n{question}\n</question>",
         )
     )
@@ -1646,8 +1697,8 @@ def _open_actions(
         owed = f"; reply owed to {people.name(d['asker'])}" if d.get("reply_owed") and d.get("asker") else ""
         owed = owed or ("; a reply owed" if d.get("reply_owed") else "")
         project = f"[{d['project']}] " if d.get("project") else ""
-        promised = ", ".join(people.name(person) for person in d.get("promised_to") or [])
-        promised = f"; promised to {promised}" if promised else ""
+        owed_to = ", ".join(people.name(person) for person in d.get("promised_to") or [])
+        promised = f"; {'promised to' if promises.promised(d) else 'for'} {owed_to}" if owed_to else ""
         proposed = entry_ties.pending(reader, a, zone_of(store.plugins.cfg), refused)
         tie = f"; may be due at calendar entry {proposed.id}, not tied yet" if proposed is not None else ""
         words = _marked_if_outside(reader, a, d["text"], "text")

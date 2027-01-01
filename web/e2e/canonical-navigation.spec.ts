@@ -43,6 +43,12 @@ test.describe("Canonical navigation", () => {
     await go(page, "records/people");
     await expect(page.getByRole("heading", { level: 1, name: "People" })).toBeVisible(LOADED);
     const link = page.getByRole("link", { name: `Zed Walker ${stamp} 34` });
+    // The list comes in pages, by name: this one is on the last of them.
+    const people = page.getByRole("navigation", { name: "Pages of People" });
+    const next = people.getByRole("button", { name: "Next page" });
+    await expect(people).toBeVisible(LOADED);
+    while (await next.isEnabled()) await next.click();
+    const onPage = await people.getByText(/^Page \d+ of \d+$/).innerText();
     await link.scrollIntoViewIfNeeded();
     const before = await page.evaluate(() => window.scrollY);
     expect(before).toBeGreaterThan(0);
@@ -51,6 +57,7 @@ test.describe("Canonical navigation", () => {
     await page.goBack();
     const back = page.getByRole("link", { name: `Zed Walker ${stamp} 34`, exact: true });
     await expect(back).toBeFocused(LOADED);
+    await expect(people.getByText(onPage)).toBeVisible();
     await expect(page.locator("tr[aria-selected='true']")).toContainText(`Zed Walker ${stamp} 34`);
     const after = await page.evaluate(() => window.scrollY);
     expect(Math.abs(after - before)).toBeLessThan(160);

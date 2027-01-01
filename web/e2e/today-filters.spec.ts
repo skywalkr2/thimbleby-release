@@ -78,7 +78,7 @@ test("an open line to ask someone else never takes the cursor from the goals bei
   await expect(goal).toBeFocused();
   await expect(people).toHaveAttribute("aria-expanded", "false");
   // Asked for again, it has the cursor again, and once they have gone back to their goals it is left there.
-  await row.getByRole("button", { name: "Close", exact: true }).click();
+  await row.getByRole("button", { name: "Hide details", exact: true }).click();
   await expect(people).toHaveCount(0);
   await row.getByRole("button", { name: "Pick who" }).click();
   await expect(people).toBeFocused();

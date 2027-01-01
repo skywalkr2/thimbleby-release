@@ -45,6 +45,36 @@ def _words(request: Any) -> str:
     return " ".join(str(request.data.get("note") or "").split())
 
 
+def typed_again(view: Any, words: str, side: str | None) -> str | None:
+    """The latest question the person asked in the same words on the same side that got no answer: typing it afresh is
+    another try at it, as pressing Ask again is. One that was answered stays a question of its own, since the same words
+    may be asked again another day; so does one the assistant still has, and one that is part of a conversation."""
+    from engine import conversation
+
+    plain = " ".join(words.split()).casefold()
+    asked = [q for q in view.list("request") if q.data.get("task") == "ask"]
+    # One that was tried again since stands or falls with that try: when it got its answer, so did the question.
+    tried_since = {q.data.get("asked_before") or q.data.get("previous") for q in asked}
+    same = [
+        q
+        for q in asked
+        if q.id not in tried_since
+        and q.data.get("origin") == "pm"
+        and q.data.get("side") == side
+        and not q.data.get("opened_from")
+        and conversation.thread_of(q) is None
+        and _words(q).casefold() == plain
+        and (
+            stopped(q.data)
+            or (
+                q.data["state"] in ("review", "done")
+                and conversation.unanswered(view, q) not in (None, "changed", "taken_back")
+            )
+        )
+    ]
+    return max(same, key=lambda q: str(q.data["created_at"])).id if same else None
+
+
 def tries(asked: Iterable[Any]) -> list[list[Any]]:
     """The questions, each with every try at it: one that asks an earlier one again (`previous`, `asked_before`) in the
     same words is a try at the same question, however often it was pressed. Newest try first in each. A question that
@@ -54,7 +84,7 @@ def tries(asked: Iterable[Any]) -> list[list[Any]]:
     def first(q: Any) -> str:
         seen = {q.id}
         while (earlier := found.get(q.data.get("asked_before") or q.data.get("previous") or "")) is not None:
-            if earlier.id in seen or earlier.data.get("thread") or _words(earlier) != _words(q):
+            if earlier.id in seen or earlier.data.get("thread") or _words(earlier).casefold() != _words(q).casefold():
                 break
             seen.add(earlier.id)
             q = earlier

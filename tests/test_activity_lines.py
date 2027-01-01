@@ -173,7 +173,11 @@ def test_what_the_app_does_to_its_own_data_at_a_start_makes_no_line(tmp_path):
         assert all(p.version > versions[p.id] for p in store.read().list("person")), "nobody was restated"
         assert told() == before
         made = next(o.id for o in store.read().list("organization") if o.data["name"] == "Older Press")
-        assert page(store, "organization", made, pm=ME["id"], cfg=cfg)["activity"] == []
+        # Its page holds what its people's pages held before, and no line about the move itself.
+        line = lambda e: (e["kind"], e["id"], e["op"], e["at"])  # noqa: E731
+        had = {line(e) for key, lines_of in before.items() if key[0] == "person" for e in lines_of}
+        shown = page(store, "organization", made, pm=ME["id"], cfg=cfg)["activity"]
+        assert {line(e) for e in shown} <= had and not [e for e in shown if e["kind"] in ("organization", "person")]
     finally:
         store.close()
 

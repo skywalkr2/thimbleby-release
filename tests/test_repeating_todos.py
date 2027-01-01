@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+import time_machine
 from fastapi.testclient import TestClient
 
 from api.app import create_app
@@ -208,6 +209,7 @@ def repeat_of(words: str = WEEKLY, to: str = "@0", **more) -> dict:
     return {"op": "action.repeat", "id": to, "words": words, "evidence": {"quote": quote}, **more}
 
 
+@time_machine.travel(datetime.fromisoformat(NOW), tick=True)  # read the day it came: its days are still ahead
 def run(store, cfg, ops, *, mine: bool, raw: str = SAID):
     """The ops as the answer to one input: the person's own note, or an input from outside."""
     ops = [{**op, "owners": [pm_of(cfg)]} if op.get("owners") == ["PERSON"] else op for op in ops]

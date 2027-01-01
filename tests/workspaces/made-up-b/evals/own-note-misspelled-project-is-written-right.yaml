@@ -1,0 +1,26 @@
+id: own-note-misspelled-project-is-written-right
+title: A hurried, misspelled note about a project on file makes a to-do spelled right, filed in that project
+skills: [use-facts, dates]
+received: '2026-10-05'
+# The to-do repeated the slip in the project's name and stood outside the project (S-3244). Its text is spelled right and
+# holds the name as it is on file; the quote and the words of the day keep the note's own letters.
+note: Send the slat orcherd interior page chnges befor friday
+summary_voice: true
+expect:
+- op: action.add
+  text_has: [Salt Orchard, change]
+  lacks: [slat, orcherd, chnges]
+  project: PRJ-1
+  due: '2026-10-09'
+forbid:
+- op: event.add
+stub_answer:
+  summary: Added sending the Salt Orchard interior page changes, due Friday.
+  ops:
+  - op: action.add
+    text: Send the Salt Orchard interior page changes
+    project: PRJ-1
+    due: '2026-10-09'
+    due_words: befor friday
+    evidence:
+      quote: Send the slat orcherd interior page chnges befor friday

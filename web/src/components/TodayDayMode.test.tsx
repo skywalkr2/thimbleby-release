@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
@@ -95,4 +95,18 @@ test("'Show N new' is a quiet control in Today's count line, so a screen waiting
   expect(bar.closest("[data-new-slot]")).not.toBeNull();
   expect(bar).not.toHaveAttribute("data-weight", "filled");
   expect(filled(document.body)).toHaveLength(0);
+});
+
+test("the room held for 'N new' stands after the way back to the brief, so no gap is left before the brief's name (S-3237)", async () => {
+  const brief = { form: "morning", day: "2026-10-20", forms: ["morning"], quiet: false, afternoon_from_hour: 12, evening_from: "17:00", on_today: 1, revision: "r1", sections: [{ key: "changed", more: 0, lines: [{ key: "a", kind: "closed", text: "Order the paper" }] }] };
+  window.localStorage.setItem("brief-closed:Workspace:morning:2026-10-20", "1");
+  show(() => [held(1), held(2)], { "GET brief": () => brief });
+  const link = await waitFor(() => {
+    const found = document.querySelector("[data-brief-link]");
+    if (!found) throw new Error("no way back to the brief yet");
+    return found;
+  });
+  const room = document.querySelector("[data-new-slot]")!;
+  expect(link.compareDocumentPosition(room) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  window.localStorage.clear();
 });

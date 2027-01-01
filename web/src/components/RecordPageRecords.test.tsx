@@ -389,22 +389,55 @@ const FILED = {
   version: 3,
 };
 
-test("an item the assistant filed by its own judgment says so on its page, and Wrong side? moves it with its message, with Undo", async () => {
+const twoSides = {
+  "GET setup/business": () => ({ business: true, name: "Business", chosen: "work", personal: "PRJ-2", sides: [{ project: "PRJ-1", name: "Business", kind: "business" }] }),
+  "GET projects": () => [project("PRJ-1", "Business", { side: true }), project("PRJ-2", "Personal", { side: true })],
+};
+
+/** Presses Change in the to-do's "Side or project" row and answers the list it opens. */
+async function changePlace(user: ReturnType<typeof userEvent.setup>) {
+  const name = "Change the side or project of Send the proof";
+  await user.click(await screen.findByRole("button", { name }));
+  return screen.getByRole("combobox", { name });
+}
+
+test("a to-do the person placed moves from its own side row as their edit, with Undo, and picking where it is already changes nothing", async () => {
+  const user = userEvent.setup();
+  const calls = api("action", "ACT-11", { text: "Send the proof", project: "PRJ-1", status: "open" }, page({ kind: "action", id: "ACT-11", name: "Send the proof" }), {
+    ...twoSides,
+    "POST records/edit": () => ({ changeset: "CS-43" }),
+    "POST changesets/CS-43/undo": () => ({ restored: ["ACT-11"], skipped: [] }),
+  });
+  renderApp(<RecordPage kind="action" id="ACT-11" onBack={() => {}} />);
+  await user.selectOptions(await changePlace(user), "Business");
+  await user.keyboard("{Escape}");
+  expect(calls.some((c) => c.route === "POST records/edit")).toBe(false);
+  await user.selectOptions(await changePlace(user), "Personal");
+  await waitFor(() => expect(calls.find((c) => c.route === "POST records/edit")?.body).toEqual({ kind: "action", id: "ACT-11", fields: { project: "PRJ-2" }, read_version: 3 }));
+  expect(calls.some((c) => c.route === "POST filing/wrong-side")).toBe(false);
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-43/undo")).toBe(true));
+});
+
+test("an item the assistant filed by its own judgment says so on its page, and its side row moves it with its message, with Undo", async () => {
   const user = userEvent.setup();
   const judged = { ...FILED, by: "judgment" as const, word: null, side_name: "Business", move_to: null, move_to_name: null, move_options: [{ project: "PRJ-2", name: "Personal" }], same_message: 1 };
   const calls = api(
     "action",
     "ACT-8",
-    { text: "Send the proof", project: "PRJ-1" },
+    { text: "Send the proof", project: "PRJ-1", status: "open" },
     page({ kind: "action", id: "ACT-8", name: "Send the proof", filed: judged }),
     {
       "POST filing/wrong-side": () => ({ changeset: "CS-40", count: 2, lesson: "LES-2" }),
       "POST changesets/CS-40/undo": () => ({ restored: ["ACT-8"], skipped: [] }),
+      ...twoSides,
     },
   );
   renderApp(<RecordPage kind="action" id="ACT-8" onBack={() => {}} />);
   await screen.findByText(/Filed in Business by/);
-  const list = screen.getByRole("combobox", { name: "Wrong side?" });
+  // One place to change it: the row that says where it is, and no second list beside the reason.
+  expect(screen.queryByRole("combobox", { name: "Wrong side?" })).toBeNull();
+  const list = await changePlace(user);
   await user.selectOptions(list, "All 2 from this message belong on Personal");
   await waitFor(() => expect(calls.find((c) => c.route === "POST filing/wrong-side")?.body).toEqual({ kind: "action", id: "ACT-8", side: "PRJ-2", read_version: 3, with_message: true }));
   expect(await screen.findByText(/Moved 2 items to Personal/)).toBeInTheDocument();
@@ -412,15 +445,17 @@ test("an item the assistant filed by its own judgment says so on its page, and W
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-40/undo")).toBe(true));
 });
 
-test("an item filed with the project its message is about says so, and Wrong side? moves it", async () => {
+test("an item filed with the project its message is about says so, and its side row moves it as the same correction", async () => {
   const user = userEvent.setup();
   const about = { ...FILED, by: "message" as const, word: "The Lighthouse", project: "PRJ-3", project_name: "The Lighthouse", side_name: "Business", move_to: null, move_to_name: null, move_options: [{ project: "PRJ-2", name: "Personal" }] };
-  const calls = api("action", "ACT-9", { text: "Send the proof", project: "PRJ-3" }, page({ kind: "action", id: "ACT-9", name: "Send the proof", filed: about }), {
+  const calls = api("action", "ACT-9", { text: "Send the proof", project: "PRJ-3", status: "open" }, page({ kind: "action", id: "ACT-9", name: "Send the proof", filed: about }), {
     "POST filing/wrong-side": () => ({ changeset: "CS-41", count: 1, lesson: null }),
+    ...twoSides,
+    "GET projects": () => [...twoSides["GET projects"](), project("PRJ-3", "The Lighthouse", { parent: "PRJ-1" })],
   });
   renderApp(<RecordPage kind="action" id="ACT-9" onBack={() => {}} />);
   expect(await screen.findByText("Filed under The Lighthouse: its message is about The Lighthouse")).toBeInTheDocument();
-  await user.selectOptions(screen.getByRole("combobox", { name: "Wrong side?" }), "It belongs on Personal");
+  await user.selectOptions(await changePlace(user), "Personal");
   await waitFor(() => expect(calls.find((c) => c.route === "POST filing/wrong-side")?.body).toEqual({ kind: "action", id: "ACT-9", side: "PRJ-2", read_version: 3, with_message: false }));
 });
 
@@ -1000,4 +1035,40 @@ test("a project with a summary shows it and offers nothing", async () => {
   renderApp(<RecordPage kind="project" id="PRJ-1" onBack={() => {}} />);
   expect(await screen.findByText("A new berth for the ferry.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Write a summary" })).toBeNull();
+});
+
+const entry = (fields: Record<string, unknown>) => {
+  api("event", "EVT-1", { title: "Planning session", end: "2026-11-03T10:00:00+00:00", start: "2026-11-03T09:00:00+00:00", ...fields }, page({ kind: "event", id: "EVT-1", name: "Planning session" }));
+  renderApp(<RecordPage kind="event" id="EVT-1" onBack={() => {}} />);
+};
+
+test("a meeting says nothing of a parcel, and when it starts stands before when it ends", async () => {
+  entry({ delivery: null });
+  const details = await screen.findByRole("region", { name: "Details" });
+  expect(within(details).queryByText(en["record.delivery.no_tracking"])).toBeNull();
+  expect(screen.queryByRole("button", { name: en["record.delivery.add_tracking"] })).toBeNull();
+  const labels = Array.from(details.querySelectorAll("dt")).map((dt) => dt.textContent);
+  expect(labels.indexOf(en["field.start"])).toBeGreaterThanOrEqual(0);
+  expect(labels.indexOf(en["field.end"])).toBe(labels.indexOf(en["field.start"]) + 1);
+});
+
+test("a parcel with no tracking number still offers to add one", async () => {
+  entry({ delivery: { status: "on_its_way", tracking: null } });
+  expect(await screen.findByRole("button", { name: en["record.delivery.add_tracking"] })).toBeVisible();
+});
+
+test("while a reply is written its own button is the only filled one, and Cancel gives the cursor back to Reply", async () => {
+  const user = userEvent.setup();
+  api("source", "SRC-1", { title: "Interior proofs", kind: "email" }, page({ kind: "source", id: "SRC-1", name: "Interior proofs" }), {
+    "GET acts/options?record=SRC-1": () => ({ record: "SRC-1", kind: "message", account: "mailbox:work", account_label: "Work mail", acting: true, can_act: true, channel_label: "Mailbox", actions: ["reply"], answers: [], propose_refusal: null, folder_source: null, folders_listed: false, from_automated: false, event_own: false }),
+  });
+  renderApp(<RecordPage kind="source" id="SRC-1" onBack={() => {}} />);
+  const reply = await screen.findByRole("button", { name: "Reply" });
+  expect(reply).toHaveAttribute("data-weight", "filled");
+  await user.click(reply);
+  await user.type(screen.getByRole("textbox", { name: "Your reply" }), "They ship on Monday.");
+  expect(Array.from(document.querySelectorAll('[data-weight="filled"]')).map((b) => b.textContent)).toEqual(["Draft the reply"]);
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(reply).toHaveAttribute("data-weight", "filled");
+  await waitFor(() => expect(reply).toHaveFocus());
 });

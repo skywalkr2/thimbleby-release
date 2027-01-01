@@ -3,7 +3,7 @@
 The words an op quotes from an input justify what it claims. A few letters of a longer word ("art" in "started") or
 words every message holds ("the", "it is") are in almost any text, so finding them there proves nothing. A short
 quote that says something ("Friday", "yes", an amount, a name) counts like a long one, and so do plain words that are
-all somebody said at that point ("Will do.", "I can, thanks")."""
+all somebody said at that point ("Will do.", "I can, thanks"). One of a letter or two ("ok", "no") counts only so."""
 
 from __future__ import annotations
 
@@ -88,11 +88,19 @@ def _bare(text: str) -> str:
     return " ".join(_WORDS.findall(normalize(text)))
 
 
+#: A quote of fewer letters and figures than this ("ok", "no", "5") says something only when it is all that was said.
+_TINY = 3
+
+
 def proves(quote: str, text: str, plain: Collection[str]) -> bool:
     """Whether the quote is in `text` as whole words and says something: it holds a word that isn't one of the `plain`
-    ones (lowercase), or it is all that was said at that point."""
+    ones (lowercase), or it is all that was said at that point. One of a letter or two must always be all that was
+    said: in a longer sentence it is in almost any text."""
     for q, held in _readings(quote, text):
-        if _held(q, held) and (any(word not in plain for word in _WORDS.findall(normalize(q))) or _all_said(q, held)):
+        words = _WORDS.findall(normalize(q))
+        if not words or not _held(q, held):
+            continue
+        if (sum(map(len, words)) >= _TINY and any(word not in plain for word in words)) or _all_said(q, held):
             return True
     return False
 

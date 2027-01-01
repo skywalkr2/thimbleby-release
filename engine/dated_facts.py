@@ -18,10 +18,17 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from engine.document_dates import explicit_dates, find_dates
+from engine.due_phrases import date_phrases
 from engine.storage import WriteContext
 
 #: The kinds of day a fact can carry, in the order the settings list them.
 KINDS = ("deadline", "renewal", "expiry", "warranty", "bill")
+#: The days of a project itself: shown with it and never a reminder.
+PROJECT_DAYS = ("started", "finished")
+
+#: What the day of a fact asks of the person (`on_asks`): something they have to do by then, something of theirs they
+#: may use until then, or nothing at all.
+ACT, USE, NOTHING = "act", "use", "nothing"
 
 #: What a labeled day in a document (`engine.document_dates`) means as a kind of dated fact. A check-in or an
 #: appointment is a calendar entry's business, not a fact's, so it has no kind here.
@@ -33,6 +40,41 @@ FROM_LABEL = {
     "renewal": "renewal",
     "expiry": "expiry",
 }
+
+
+#: The longest a day told in everyday words may be: two lines of Today at the most.
+LINE_CHARS = 100
+_TOLD = re.compile(r"[^\W_]+(?:['’.,-][^\W_]+)*")
+
+
+#: A day named by where it stands from today, which the screen says itself and which is wrong tomorrow.
+_DAY_NAMED = re.compile(r"\b(?:today|tonight|yesterday|this (?:week|month|year))\b", re.IGNORECASE)
+
+
+def plain_line(text: str, line: str | None) -> str | None:
+    """The day told in everyday words (`Fact.on_line`), while it can be trusted to say what the fact says: short, with
+    no day of its own (the screen adds it), and with no number or name the fact doesn't give. None otherwise, and the
+    fact's own words are shown. Asked again each time it is shown, since the person may have corrected the fact."""
+    words = " ".join((line or "").split()).rstrip(" .:;,")
+    if not words or len(words) > LINE_CHARS or date_phrases(words) or _DAY_NAMED.search(words):
+        return None
+    given = {w.casefold() for w in _TOLD.findall(text)}
+    for place, word in enumerate(_TOLD.findall(words)):
+        number = any(c.isdigit() for c in word)
+        named = place > 0 and word[:1].isupper()
+        if (number and not _amount_in(word, given)) or (named and word.casefold().removesuffix("'s") not in given):
+            return None
+    return words
+
+
+def _amount_in(word: str, given: set[str]) -> bool:
+    """Whether a number is one the fact gives, a round amount written with or without its ".00"."""
+    return bool({word.casefold(), f"{word}.00", word.removesuffix(".00")} & given)
+
+
+def line(group: list[Any]) -> str | None:
+    """What facts about one thing (oldest first) are told as on Today: the newest plain words that hold."""
+    return next((said for f in reversed(group) if (said := plain_line(f.data["text"], f.data.get("on_line")))), None)
 
 
 def locale_of(cfg: Any) -> str | None:
@@ -99,13 +141,30 @@ def _reminder_moment(cfg: Any, day: date, kind: str, now: datetime) -> datetime 
     return morning(following) if following <= day and morning(following) > now else None
 
 
+def finished_projects(view: Any, today: date) -> set[str]:
+    """The projects with a day on file, today or earlier, that they were published, launched or done. Only facts with a
+    day, and the few that replace another, are opened."""
+    finished = [
+        f
+        for f in view.marked("fact", "on")
+        if f.data.get("on_kind") == "finished"
+        and f.data.get("project")
+        and date.fromisoformat(str(f.data["on"])) <= today
+    ]
+    if not finished:
+        return set()
+    replaced = {f.data["supersedes"] for f in view.marked("fact", "supersedes")}
+    return {f.data["project"] for f in finished if f.id not in replaced}
+
+
 def fact_reminder(
     cfg: Any, fact: dict[str, Any], fact_id: str, now: datetime, view: Any = None
 ) -> dict[str, Any] | None:
     """The `record.set` that proposes a reminder for a dated fact just made, as the op's own fields, or None when no
-    reminder is offered (no day, the offer is off, the day has come, or the fact already has one)."""
+    reminder is offered (no day, a day that asks nothing of the person, the offer is off, the day has come, or the fact
+    already has one)."""
     day, kind = fact.get("on"), fact.get("on_kind")
-    if day is None or kind not in KINDS or fact.get("remind_at"):
+    if day is None or kind not in KINDS or fact.get("remind_at") or fact.get("on_asks") == NOTHING:
         return None
     moment = reminder_moment(cfg, day if isinstance(day, date) else date.fromisoformat(str(day)), kind, now, view)
     if moment is None:
@@ -164,6 +223,12 @@ def action_reminder(
     }
 
 
+def asks(group: list[Any]) -> str | None:
+    """What the day of facts about one thing (oldest first) asks of the person: what the newest that says it says. None
+    when none does."""
+    return next((f.data["on_asks"] for f in reversed(group) if f.data.get("on_asks")), None)
+
+
 def coming(reader: Any, cfg: Any, now: datetime) -> list[Any]:
     """The dated facts whose reminder has come, one for each thing (`coming_groups`), soonest first by their day."""
     return [group[0] for group in coming_groups(reader, cfg, now)]
@@ -171,8 +236,8 @@ def coming(reader: Any, cfg: Any, now: datetime) -> list[Any]:
 
 def coming_groups(reader: Any, cfg: Any, now: datetime) -> list[list[Any]]:
     """The dated facts whose reminder has come: a `remind_at` that has passed while the day it is for has not, soonest
-    first by their day. A fact a newer one replaced, and one the person put away (`put_away`), is left out. What two
-    messages say of one thing is one group, its oldest fact first (`one_each`)."""
+    first by their day. A fact a newer one replaced, one the person put away (`put_away`) and a day that asks nothing of
+    them are left out. What two messages say of one thing is one group, its oldest fact first (`one_each`)."""
     from engine import routines
     from engine.today import zone
 
@@ -181,7 +246,7 @@ def coming_groups(reader: Any, cfg: Any, now: datetime) -> list[list[Any]]:
     found = []
     for group in one_each(reader, cfg, _ahead(reader, now.astimezone(here).date())):
         reminders = [f.data["remind_at"] for f in group if f.data.get("remind_at")]
-        if not reminders:
+        if not reminders or asks(group) == NOTHING:
             continue
         # A reminder never reaches the person inside a routine they kept: it waits until the routine ends.
         if min(routines.clear_of(slots, datetime.fromisoformat(str(r)), here) for r in reminders) <= now:

@@ -24,6 +24,7 @@ from engine import (
     failing_steps,
     helper_health,
     language_words,
+    own_conversations,
     problems,
     running,
     screen_priority,
@@ -115,6 +116,7 @@ LIVE_KEYS = (
     "dispatch.knowledge.learn_input_chars",
     "dispatch.knowledge.follow_on",
     "dispatch.knowledge.apply_guesses",
+    "dispatch.knowledge.unused_days",
     "dispatch.knowledge.follow_on_max_tied",
     "dispatch.knowledge.follow_on_match",
     "dispatch.knowledge.question_body_chars",
@@ -433,13 +435,13 @@ def run_rank(data: dict[str, Any]) -> int:
     """Where a queued request goes in the order of work, lowest first; each group keeps the order it was made in. The
     person's own hand-ins, answers and corrections come first (0); then what the person waits on while setting up (the
     look at who they deal with, and a source's first window) (1); then ordinary new mail and the other background work
-    (2); and last the read of older mail (3), so new mail never waits behind a page of history. Each group runs
-    whenever nothing ahead of it is queued."""
-    from engine import person_look
+    (2); and last the read of older mail and the one look at facts on file twice (3), so new mail never waits behind a
+    page of history. Each group runs whenever nothing ahead of it is queued."""
+    from engine import fact_join, person_look
 
     if data.get("origin") == "pm":
         return 0
-    if data.get("intake_older"):
+    if data.get("intake_older") or data.get("task") == fact_join.TASK:
         return 3
     if data.get("task") == person_look.TASK or data.get("intake"):
         return 1
@@ -672,6 +674,7 @@ class Worker:
         self._folder_look = capture.FolderLook()
         self._jobs: threading.Thread | None = None
         self._arrivals_read_at: datetime | None = None
+        self._facts_looked = False  # whether the one look at facts on file twice is known to have been made
         self._model_watch: threading.Thread | None = None
         self._catalog_read: threading.Thread | None = None
         self._catalogs_asked_at: datetime | None = None
@@ -685,6 +688,9 @@ class Worker:
         self._secrets_swept_at: datetime | None = None
         self._catch_up_queued = False
         self._synced_at: int | None = -1
+        # How many ledger entries the synced folder was last written with, and this computer's last heartbeat there.
+        self._synced_count: int | None = None
+        self._lease_beat: str | None = None
         self._said_no_git = False
         self._reminder_acts: Any = None
         self._notice_acts: Any = None
@@ -737,6 +743,9 @@ class Worker:
         self.sync_unreadable: str | None = None
         self.sync_result: Any = None
         self.sync_problem: str | None = None
+        #: Another computer's changes have come whole to the synced folder; a restart loads them.
+        self.sync_newer = False
+        self._looked_there: float | None = None
         #: When a pass over the synced folder last finished without a problem (the app's clock); none before the first.
         self.sync_checked_at: datetime | None = None
         self._sync_lock = threading.Lock()
@@ -971,6 +980,7 @@ class Worker:
                     self.cfg.sources[key] = fresh.sources[key]
                 else:
                     self.cfg.sources.pop(key, None)
+        self._settled_at = None  # a setting may say where something waiting goes (the side a calendar is for)
 
     def _changed_since_start(self) -> bool:
         """Old code never runs new settings: once settings that need a restart or code changed, no new job starts in
@@ -1332,12 +1342,14 @@ class Worker:
 
     def settle_acts(self) -> None:
         """Once at start: ask the channel what happened to every act a stop left `sending`, and mark an approved act
-        stale when what its yes covered changed while the app was closed. Nothing is sent. A failure is logged and
-        never stops the worker."""
+        stale when what its yes covered changed while the app was closed; and end what a reply that went out answers,
+        when a stop came between the two. Nothing is sent. A failure is logged and never stops the worker."""
+        from engine import reply_sent
         from engine.publisher import Publisher
 
         try:
-            if Publisher(self.store, self.cfg, now=self.now).resume():
+            settled = Publisher(self.store, self.cfg, now=self.now).resume()
+            if reply_sent.catch_up(self.store, self.cfg) or settled:
                 self.events.wrote()
         except Exception:
             self._problem("acts waiting to go out")
@@ -1783,6 +1795,9 @@ class Worker:
                 break
             steps += 1
             queued.sort(key=lambda r: run_rank(r.data))
+            # A conversation's messages are read oldest first, though the newest mail comes in first.
+            first = own_conversations.oldest_waiting(self.store.read(), self.cfg, queued[0], {r.id: r for r in queued})
+            queued = [first, *(r for r in queued if r.id != first.id)]
             # A request whose packet a helper builds doesn't compete with the screens until the assistant has answered,
             # so its turn is asked for then (`process`). Everything else in the loop runs in the app from the start
             # (sorting a batch of mail, a voice note, a picture, an answer kept to be applied), and waits first.
@@ -2088,7 +2103,7 @@ class Worker:
     def settle_learned_if_due(self) -> str | None:
         """Once a day, give what still waits for an OK its end (`engine.settle_learned`): records loaded from a file
         an earlier version wrote can hold some. Returns the change made, if any."""
-        from engine import secrets_sweep
+        from engine import learned_words, secrets_sweep
         from engine.settle_learned import settle, settle_set_aside, settle_words
 
         now = self.now()
@@ -2101,6 +2116,9 @@ class Worker:
         settled = settle(self.store, self.cfg, now)
         settled = settle_words(self.store, self.cfg, now) or settled
         settled = settle_set_aside(self.store, self.cfg, now) or settled
+        # What messages taught: gone through once by what they may teach now, then kept to what comes up.
+        settled = learned_words.tidy(self.store, self.cfg, now) or settled
+        settled = learned_words.unused(self.store, self.cfg, now) or settled
         # Questions an earlier version left open about to-dos that had ended.
         ended = ended_questions.settle_standing(self.store, self.cfg)
         # Passwords and codes an earlier version learned from outside: looked for once in a run of the app.
@@ -2113,14 +2131,16 @@ class Worker:
     def settle_questions_if_due(self) -> int:
         """When anything was written since the last look, close the questions something newer settled
         (`engine.held_lapse.settle`, `engine.follow_on.settle`), and file what waited to know who it is from once that
-        is known another way (`engine.whose.settle`). Returns how many."""
-        from engine import follow_on, held_lapse, whose
+        is known another way (`engine.whose.settle`), and put whoever writes for a company under it
+        (`engine.companies.settle`). Returns how many."""
+        from engine import companies, follow_on, held_lapse, whose
 
         at = self.store.read().ledger_position()
         if self._settled_at == at:
             return 0
         closed = len(held_lapse.settle(self.store, self.now())) + whose.settle(self.store, self.cfg)
         closed += follow_on.settle_now(self.store)
+        closed += companies.settle(self.store, self.cfg)
         self._settled_at = at
         if closed:
             self.events.wrote()
@@ -2229,6 +2249,19 @@ class Worker:
         moved = offer_mail.settle(self.store, self.cfg, self.now())  # an offer may have stopped standing by itself
         made = area_offers.queue(self.store, self.cfg, self.now())
         if made or moved:
+            self.events.wrote()
+        return made
+
+    def tidy_facts_if_due(self) -> list[str]:
+        """Once per workspace, queue the assistant's look at the facts on file that may say the same thing
+        (`engine.facts_tidy`), or remember that there are none. Returns the requests made."""
+        from engine import facts_tidy
+
+        if self._facts_looked:
+            return []
+        made = facts_tidy.queue(self.store, self.cfg, self.now())
+        self._facts_looked = facts_tidy.looked(self.store.read())
+        if made:
             self.events.wrote()
         return made
 
@@ -2494,7 +2527,12 @@ class Worker:
         from engine import handover
         from engine.sync import NewerThere, folder_problem, write_folder
 
-        if not self.cfg.storage.sync.folder.strip() or self.sync_lost or self.sync_held or self._lease_lost():
+        if not self.cfg.storage.sync.folder.strip() or self.sync_held or self._lease_lost():
+            return False
+        if self.sync_lost:
+            self._look_for_what_came()
+            if self.sync_newer:
+                self.sync_problem = handover.COME
             return False
         problem = folder_problem(self.ws, self.cfg)
         if problem:
@@ -2504,6 +2542,8 @@ class Worker:
         other = handover.held_elsewhere(self.ws, self.cfg)
         if other is not None:
             return self._stop_writing_folder(other)
+        if self._opened_elsewhere_since():
+            return False
         from engine import outside
 
         if self.cfg.storage.sync.watch_outside_edits and outside.pick_up(self.store, self.ws, self.cfg):
@@ -2516,6 +2556,8 @@ class Worker:
             other = handover.held_elsewhere(self.ws, self.cfg)
             if other is not None:
                 return self._stop_writing_folder(other)
+            if self._opened_elsewhere_since():
+                return False
             try:
                 self.sync_result = write_folder(
                     self.store, self.ws, self.cfg, may_overwrite=outside.settled(self.store, self.cfg)
@@ -2524,7 +2566,7 @@ class Worker:
                 self.sync_problem = None
             except NewerThere as err:
                 log.warning("The synced folder holds another computer's newer copy: %s", err)
-                self.sync_problem = handover.NEWER_THERE
+                self._wait_for_newer()
                 return False
             except (OSError, ValueError) as err:
                 log.warning("The synced folder couldn't be written: %s", err)
@@ -2535,18 +2577,54 @@ class Worker:
                     else ("The synced folder couldn't be written")
                 )
                 return False
-            self._synced_at, wrote = head, True
+            self._synced_at, self._synced_count, wrote = head, count, True
         if wrote or time.monotonic() - self._beat >= self.HEARTBEAT_SECONDS:
             other = handover.held_elsewhere(self.ws, self.cfg)
             if other is not None:  # never take the lease back from a computer that opened the workspace meanwhile
                 return self._stop_writing_folder(other)
+            if self._opened_elsewhere_since():
+                return False
             if handover.more_is_coming(self.ws, handover.folder_of(self.cfg), lambda: count):
-                self.sync_problem = handover.NEWER_THERE  # its files are on their way: its lease stays there for them
+                self._wait_for_newer()  # its files are on their way: its lease stays there for them
                 return False
             handover.take(self.ws, self.cfg, ledger=count)
             self._beat = time.monotonic()
-        self.sync_checked_at = self.now()
+        self.sync_checked_at, self.sync_newer = self.now(), False
         return wrote
+
+    def _opened_elsewhere_since(self) -> bool:
+        """Whether another computer opened and left the workspace since this one last held the folder's lease, as while
+        this one slept: nothing is written until the next start has looked at what it did."""
+        from engine import handover
+
+        folder = handover.folder_of(self.cfg)
+        lease = handover.read_lease(folder)
+        if lease is not None and lease.holder == handover.install_id(self.ws):
+            self._lease_beat = lease.heartbeat
+            return False
+        if not handover.opened_since(self.ws, folder, self._lease_beat):
+            return False
+        self._wait_for_newer()
+        return True
+
+    def _wait_for_newer(self) -> None:
+        """Another computer's newer copy is in the folder, or on its way there: nothing is written, and the line says
+        to restart once all of it has come."""
+        from engine import handover
+
+        self._look_for_what_came()
+        self.sync_problem = handover.COME if self.sync_newer else handover.NEWER_THERE
+
+    def _look_for_what_came(self) -> None:
+        """Look, no more often than the lease is renewed, whether what another computer wrote has come whole."""
+        from engine import handover
+
+        if self._looked_there is not None and time.monotonic() - self._looked_there < self.HEARTBEAT_SECONDS:
+            return
+        self._looked_there = time.monotonic()
+        before, self.sync_newer = self.sync_newer, handover.come_whole(self.ws, self.cfg)
+        if self.sync_newer != before:
+            self.events.changed()
 
     def _stop_writing_folder(self, other: Any) -> bool:
         """Another computer holds the folder's lease: stop writing to it for good. Always False: nothing was written."""
@@ -2578,11 +2656,12 @@ class Worker:
         )
 
     def handover_state(self) -> tuple[str, str] | None:
-        """What stops the synced folder from being used, if anything, with the other computer's name: "diverged" (the
-        person has not chosen), "chosen" (their choice waits for the restart), "unreadable" (the folder's history
-        can't be read; the second item is then the refusal's words), "elsewhere" (another computer opened the
-        workspace) or "taken" (another copy of the app took over the workspace here, so nothing more is saved).
-        Reads two small files only."""
+        """What stops the synced folder from being used, if anything, with the other computer's name: "diverged"
+        (the person has not chosen), "chosen" (their choice waits for the restart), "unreadable" (the folder's
+        history can't be read; the second item is then the refusal's words), "newer" (another computer's changes
+        came to the folder while this copy was open, and a restart loads them), "elsewhere" (another computer
+        opened the workspace) or "taken" (another copy of the app took over the workspace here, so nothing more
+        is saved). Reads two small files only."""
         from engine import handover
 
         lease = getattr(self.store, "lease", None)
@@ -2594,6 +2673,8 @@ class Worker:
             return "unreadable", self.sync_unreadable
         if self.sync_held:
             return ("chosen" if handover.chosen(self.ws) else "diverged"), handover.other_computer(self.cfg)
+        if self.sync_newer:
+            return "newer", handover.other_computer(self.cfg)
         if self.sync_lost:
             return "elsewhere", handover.other_computer(self.cfg)
         return None
@@ -2607,7 +2688,11 @@ class Worker:
         try:
             self.sync_if_changed()
             if not self.sync_lost and self.sync_problem is None:
-                count = self.store.read().sql("SELECT count(*) FROM ledger").fetchone()[0]
+                # What the folder holds: an entry made after the last write is not in it, and a lease that counted it
+                # would have the other computer wait for it.
+                count = self._synced_count
+                if count is None:
+                    count = self.store.read().sql("SELECT count(*) FROM ledger").fetchone()[0]
                 handover.take(self.ws, self.cfg, ledger=count, released=True)
         except Exception:  # closing must go on even if the folder can't be written
             log.exception("releasing the synced folder failed")
@@ -2700,7 +2785,7 @@ class Worker:
         """Read every watched source that is due, once each however long the computer was asleep. Returns how many
         were read."""
         from engine.set_aside import purge_due
-        from engine.watch import due, last_run, more_waits
+        from engine.watch import due, last_run, more_waits, sent_mail_first
 
         if self._changed_since_start():
             return 0
@@ -2712,7 +2797,8 @@ class Worker:
             # One being read now may have started with what was there before: it is read again at the next pass.
             changed, self._changed_sources = self._changed_sources, self._changed_sources & set(claimed)
         asked = [s.id for s in self.cfg.watch.sources if s.enabled and s.id in changed]
-        sources = [s for s in dict.fromkeys([*asked, *due(self.store, self.cfg, now)]) if s not in claimed]
+        every = sent_mail_first(self.cfg, list(dict.fromkeys([*asked, *due(self.store, self.cfg, now)])))
+        sources = [s for s in every if s not in claimed]
         handed = 0
         for source in sources:
             if self._stop.is_set():
@@ -2859,6 +2945,10 @@ class Worker:
         self._screens_first()
         self._step(
             "queueing the reading of areas of life failed", self.read_areas_if_due
+        )  # asked again the next time round; nothing here may stop the thread
+        self._screens_first()
+        self._step(
+            "queueing the look at facts on file twice failed", self.tidy_facts_if_due
         )  # asked again the next time round; nothing here may stop the thread
         self._screens_first()
         self._step(

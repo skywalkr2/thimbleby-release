@@ -77,7 +77,9 @@ export function useListChoice(args: {
     }
     // A list left with nothing in it starts over: what arrives next is chosen as the first.
     if (keys.length === 0) touched.current = false;
-    setChosen(beside && !args.wait && keys.length > 0 ? keys[Math.min(lastIndex.current, keys.length - 1)] : null);
+    const next = beside && !args.wait && keys.length > 0 ? keys[Math.min(lastIndex.current, keys.length - 1)] : null;
+    // A row chosen in the meantime (the cursor arriving on the first row of another page) is not taken away again.
+    setChosen((now) => (now === chosen ? next : now));
   }, [chosen, keys, beside, args.wait]);
 
   const choose = useCallback((key: string) => {

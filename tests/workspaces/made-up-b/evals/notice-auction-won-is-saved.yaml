@@ -1,0 +1,37 @@
+id: notice-auction-won-is-saved
+title: An ended auction that was won is saved with what is to be paid and by when
+skills: [recording-only-what-matters, dates, evidence]
+received: '2026-11-10'
+given_file: promise-people.yaml
+pasted: |-
+  From: Example Auctions <notices@auctions.example.com>
+  To: Avery Lane <avery.lane@example.com>
+  Subject: Ended: brass desk lamp
+
+  The auction for the brass desk lamp has ended, and you won it.
+
+  Please pay $35.00 by Friday, November 13, 2026. The seller sends the lamp once it is paid.
+expect:
+- op: action.add
+  text_has: [pay, '35', lamp]
+  owners: [PER-1]
+  due: '2026-11-13'
+forbid:
+- op: note
+  attempted: true
+- op: glossary.add
+- op: question.add
+# The day is the to-do's own due day, so no calendar entry is made for it.
+- op: event.add
+allow:
+- record.set
+stub_answer:
+  summary: You won the brass desk lamp; $35.00 is to be paid by November 13.
+  ops:
+  - op: action.add
+    text: Pay Example Auctions for the brass desk lamp, $35.00
+    owners: [PER-1]
+    due: '2026-11-13'
+    due_words: by Friday, November 13, 2026
+    evidence:
+      quote: "Please pay $35.00 by Friday, November 13, 2026"

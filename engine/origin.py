@@ -186,6 +186,7 @@ def made_by_person(view: Any, record: Any) -> bool:
 def _from_own_note(view: Any, record: Any, request_id: str) -> bool:
     """Whether a record was read from the person's own words with no input behind it (a note they typed in Ask or on
     an item): the request is theirs, relays nothing someone else said, and the first write was trusted."""
+    from engine.answer_effect import reads_again
     from engine.intake import is_reported
 
     request = view.get("request", request_id)
@@ -200,8 +201,34 @@ def _from_own_note(view: Any, record: Any, request_id: str) -> bool:
         # when what made it quoted the note alone, never the outside words.
         made = [row for row in first if row.get("changeset") == first[0].get("changeset")] if first else []
         quoted = [(row.get("evidence") or {}).get("source") for row in made if row.get("evidence")]
+        if reads_again(view, request.data) and not (first and first[0].get("trust") == "trusted"):
+            return False  # a message read again with their answer: only what is worded from the answer is theirs
         return bool(quoted) and all(cited == "note" for cited in quoted)
     return bool(first) and first[0].get("trust") == "trusted"
+
+
+def typed_alone(view: Any, note: Any, language: Any) -> bool:
+    """Whether a note kept from a hand-in that also held somebody else's words is what the person typed beside them, so
+    no screen says their words were pasted. A note quotes nothing, so its own words say it: each is one they typed."""
+    from engine.typed_note import drawn_from
+
+    made = view.creations(note.kind).get(note.id)
+    request = view.get("request", made[1]) if made and made[1] else None
+    if request is None or request.data.get("origin") != "pm" or not request.data.get("note"):
+        return False
+    return drawn_from(str(note.data.get("text") or ""), str(request.data["note"]), language)
+
+
+def read_from_note_alone(request: dict[str, Any], changeset: dict[str, Any] | None) -> bool:
+    """Whether every step of a change quotes words the person typed beside what they handed in, so the change was read
+    from their note and not from the outside words that came with it."""
+    if request.get("origin") != "pm" or not request.get("note") or request.get("answers"):
+        return (
+            False  # what stands beside a reply handed in as an answer is the app's own sentence, not a note of theirs
+        )
+    typed = " ".join(str(request["note"]).split()).casefold()
+    quoted = [((o.get("op") or {}).get("evidence") or {}).get("quote") for o in (changeset or {}).get("ops") or []]
+    return bool(quoted) and all(q and " ".join(str(q).split()).casefold() in typed for q in quoted)
 
 
 def whose_words(source: dict[str, Any] | None, text: str = "") -> str:

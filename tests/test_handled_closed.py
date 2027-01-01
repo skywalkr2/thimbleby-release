@@ -284,10 +284,3 @@ def test_a_rule_close_leaves_the_list_after_the_keep_days_too(tmp_path):
         assert handled.counts(ws, store, cfg, created + timedelta(days=31))["set_aside"] == 0
     finally:
         store.close()
-
-
-def test_the_server_names_the_page_size_every_list_shows_before_show_more(tmp_path):
-    ws, cfg, store, then = aged(tmp_path, 0)
-    store.close()
-    client, api = client_for(ws, cfg)
-    assert closed_view(client, api)["page_rows"] == cfg.ui.handled_rows_shown

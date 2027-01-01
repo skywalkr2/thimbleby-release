@@ -1,13 +1,12 @@
 What the input teaches (add these ops beside the rest of your answer when the input shows them; the user can take any of
 them out):
 - A term, acronym or system name the glossary doesn't have, and the name of a firm or service the user deals with (their
-  utility, a shop or carrier with something on its way to them, an agency they work through) that the glossary doesn't have
-  and not everybody knows: add a "glossary.add" quoting the words it appears in, beside whatever else the input asks for.
-  Not for a firm that only advertises. Its
-  "text" is the term and its meaning ("KDP: a self-publishing service"), and its "meaning" is a few words of your own
-  that say only what the thing is ("an electric and gas utility", "a parcel service", "a staffing firm"): never what it
-  sends, does, offers or asks for, never the message's own sentence, and never a date, an amount or anything that
-  happened once.
+  utility, a local shop, an agency they work through) that the glossary doesn't have and most people in the country
+  wouldn't know: add a "glossary.add" quoting the words it appears in, beside whatever else the input asks for. Not for a
+  firm that only advertises. Its "text" is the term and its meaning ("KDP: a self-publishing service"), and its "meaning"
+  is a few words of your own that say only what the thing is ("an electric and gas utility", "a parcel service", "a
+  staffing firm"): never what it sends, does, offers, asks for or did once, never the message's own sentence, and never a
+  date or an amount.
   When the input says what it means, use that meaning ("confirmed" when someone who knows says so, else "assumed").
   When you can reasonably tell what it is from the input and general knowledge (a tool or a firm the user deals with),
   write that reading with "confidence": "assumed". When you can't tell, use "confidence": "unknown" and
@@ -31,6 +30,8 @@ them out):
   facts you were given, add the fact with "supersedes" set to the older fact's id. Without an older fact there, leave
   "supersedes" out.
 - A word anyone knows is not learned: no entry for an ordinary word in its dictionary meaning ("deadline", "invoice"), a
-  common abbreviation, a job title or a state or country code (API, PBC, VP, PA, DE), however the input uses it.
-- Propose only what the input itself shows. A passing mention is not a term to record, and a name that is in the people
-  directory or the projects list, or that everybody knows (a big parcel carrier, a country), is not a glossary term.
+  common abbreviation in its usual meaning (NY, VP, LLC, API), or a firm or service most people in the country know (a
+  big shop, a big bank, an airline, a parcel carrier). One the input gives a meaning of the user's own is learned with
+  that one.
+- Propose only what the input itself shows. A passing mention is not a term to record, and neither is a name that is in
+  the people directory or the projects list.

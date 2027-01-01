@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from engine import added_settles, knowledge, learn, likely_same
+from engine import added_settles, knowledge, learn, likely_same, sides, whose
 from engine.applier import (
     OpOutcome,
     _asks_who,
@@ -53,6 +53,8 @@ class NewPersonForm:
     contact_value: str | None = None
     #: Someone else than whoever on file has the same name.
     distinct: bool = False
+    #: The sides the person knows them from, when they said so in the same step.
+    sides: list[str] | None = None
 
 
 @dataclass
@@ -78,6 +80,9 @@ class NewPersonDone:
     changeset: str | None
     released: list[int]
     filled: list[int] = field(default_factory=list)  # the to-dos already made that they were put on
+    #: The change that put them on their sides and filed what waited for that, which is undone before the rest.
+    placed: str | None = None
+    filed: int = 0
 
 
 def _words(text: str | None) -> str:
@@ -132,8 +137,9 @@ def add_new_person(
 ) -> NewPersonDone:
     """Answer a "Who is this?" question with a new person saved as the person's own: the person is added (with their
     organization, made in the same change when no record has that name), the contact detail is set, and every held op
-    waiting on the name goes ahead with the new person, recording that the person said who it is. Returns what to
-    undo. Nothing is kept when the held work can't go ahead."""
+    waiting on the name goes ahead with the new person, recording that the person said who it is. With `form.sides` they
+    are put on those sides last, which files what waited to know it. Returns what to undo. Nothing is kept when the
+    held work can't go ahead."""
     now = now or datetime.now(UTC)
     q, resolves = _routing_question(store, question_id)
     name = _words(form.full_name)
@@ -145,6 +151,9 @@ def add_new_person(
         kind = contact_kind(cfg, form.contact_kind or "")
         if kind is None:
             raise StoreError("Choose what kind of contact detail it is.")
+    on = list(dict.fromkeys(form.sides or []))
+    if any(side not in sides.side_ids(store.read(), cfg) for side in on):
+        raise StoreError("that isn't one of your sides")
     apart = likely_same.someone_else(store, cfg, name, {kind: [value]} if kind else None, distinct=form.distinct)
     changesets: list[str] = []
     person_op = {
@@ -173,6 +182,7 @@ def add_new_person(
             undo(store, cs)
         raise
     added_settles.settle(store, cfg, person_cs, now=now)
+    placed, filed = _put_on_sides(store, cfg, ws, person_id, name, on, now) if on else (None, 0)
     return NewPersonDone(
         person=person_id,
         name=name,
@@ -180,7 +190,24 @@ def add_new_person(
         changeset=resolves["changeset"],
         released=ahead,
         filled=filled,
+        placed=placed,
+        filed=filed,
     )
+
+
+def _put_on_sides(
+    store: Store, cfg: Config, ws: Workspace, person: str, name: str, on: list[str], now: datetime
+) -> tuple[str, int]:
+    """Put someone just added on the sides the person gave: the answer to the question of which side they are on where
+    that stands, which files what waited for it, and otherwise only their sides. Returns the change and how many items
+    it filed."""
+    key = f"side:{person}"
+    if any(ask.key == key for ask in whose.asks(store, cfg)):
+        answered = whose.answer(store, cfg, key, on=on, ws=ws, now=now)
+        return answered.changeset, answered.filed
+    said = sides.word(cfg, "whose.summary.known").format(name=name, side="")
+    joins = [{"op": "person.join", "id": person, "side": side} for side in on]
+    return apply_as_person(store, cfg, joins, said, all_or_nothing=True, edit_signals="none"), 0
 
 
 def _without_none(op: dict[str, Any]) -> dict[str, Any]:
@@ -218,12 +245,21 @@ def add_project(
     *,
     ws: Workspace | None = None,
     now: datetime | None = None,
+    side: str | None = None,
 ) -> str:
     """Add the held project, and put the work of the same change that has no project under it, as one change with
     Undo: the records the change made and the held ops that will make some. Undoing the held item takes the project and
-    the filing away together. Returns the new project's id. Nothing is kept when the filing can't be done."""
-    _held_project(store, changeset_id, index)
-    release(store, cfg, changeset_id, index, now=now, ws=ws)
+    the filing away together. Returns the new project's id. Nothing is kept when the filing can't be done. One that
+    could be on more than one side is added on the `side` the person picked of them, and never without one."""
+    from engine import project_side
+    from engine.ops import ProjectAddOp
+
+    _, waiting = _held_project(store, changeset_id, index)
+    could_be = (waiting.get("asks") or {}).get("sides") or []
+    if could_be and side not in could_be:
+        raise StoreError(project_side.SAY_WHICH)
+    on = ProjectAddOp.model_validate({**waiting["op"], "parent": side}) if could_be else None
+    release(store, cfg, changeset_id, index, now=now, ws=ws, instead=on, answered_a_part=on is not None)
     cs = store.read().get("changeset", changeset_id)
     outcome = cs.data["ops"][index] if cs is not None else None
     project_id = next((r["id"] for r in (outcome or {}).get("records", []) if r["kind"] == "project"), None)

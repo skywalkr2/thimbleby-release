@@ -252,6 +252,36 @@ test.describe("the shared rules hold on every main screen", () => {
     });
   }
 
+  test("nothing marked hidden is drawn or takes room, whatever its own style says (S-3130)", async ({ page }) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    let marked = 0;
+    for (const hash of ["today", "schedule", "records/projects", "ask", "settings/you", "settings/connections", "settings/advanced"]) {
+      await load(page, hash);
+      await expect(page.getByRole("main").getByRole("heading", { level: 1 }).first()).toBeVisible(LOADED);
+      await settled(page);
+      const seen = await page.evaluate(() => {
+        const all = Array.from(document.querySelectorAll<HTMLElement>("[hidden]"));
+        return { count: all.length, drawn: all.filter((el) => el.getClientRects().length > 0).map((el) => el.outerHTML.slice(0, 140)) };
+      });
+      expect(seen.drawn, hash).toEqual([]);
+      marked += seen.count;
+    }
+    expect(marked, "the rule is read on things that are marked hidden").toBeGreaterThan(0);
+    // The rule itself: a list with a display of its own is gone once it is marked hidden.
+    const room = await page.evaluate(() => {
+      const box = document.createElement("ul");
+      box.className = "settings-topics";
+      box.style.cssText = "display: grid; height: 40px";
+      box.hidden = true;
+      document.querySelector("main")!.append(box);
+      const height = box.getBoundingClientRect().height;
+      box.remove();
+      return height;
+    });
+    expect(room).toBe(0);
+  });
+
   test("a key then shows the ring on the row it moves to, and a press takes it away again (roving focus by keyboard still works)", async ({ page }) => {
     test.setTimeout(120_000);
     await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });

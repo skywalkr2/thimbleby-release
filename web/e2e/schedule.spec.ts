@@ -457,8 +457,8 @@ test.describe("the calendar page", () => {
     {
       await page.setViewportSize({ width, height: 900 });
       await seed(page);
-      // A week with no timed meeting is the agenda's list of days, and one with a meeting the grid (S-0743): the days are read from either.
-      const dayList = "main [data-grid] ul[data-day], main [data-agenda] li[data-day]";
+      // A week with nothing at a set time has its columns without the hours, and one with a meeting the grid (S-3249): the days are read from either.
+      const dayList = "main [data-grid] ul[data-day], main [data-columns] h3[data-day]";
       const ahead = async (list = dayList) => {
         await open(page);
         await pick(page, "2");
@@ -995,7 +995,7 @@ test.describe("the calendar page", () => {
       const unnamed = names
         .filter((n) => n.closest("section[data-full]"))
         .filter((n) => {
-          const button = n.closest("button");
+          const button = n.closest("button, a");
           return !button || !(button.getAttribute("aria-label") ?? button.textContent ?? "").includes(n.textContent ?? "");
         })
         .map((n) => n.textContent);
@@ -1055,19 +1055,16 @@ test.describe("the calendar page", () => {
     // The week holds every entry of every kind on every day shown, the Sunday one and the timed one among them. The total the card
     // says is the number the calendar holds for those days, counted here from the calendar itself.
     type Entry = { kind: string; snapshot: string; title: string; action?: string | null };
-    const week = (await (await page.request.get(`api/schedule?from=${days[0]}&days=7`)).json()) as { days: Array<{ all_day: Entry[]; timed: Entry[] }>; overdue?: Entry[] };
-    const onDays = week.days.flatMap((d) => [...d.all_day, ...d.timed]);
-    // Overdue to-dos stand on today's lane, which is among the days shown, so they are entries of the week too (each once).
-    const held = new Set(onDays.flatMap((e) => (e.kind === "due" && e.action ? [e.action] : [])));
-    const everyEntry = [...onDays, ...(week.overdue ?? []).filter((e) => e.action && !held.has(e.action))];
+    const week = (await (await page.request.get(`api/schedule?from=${days[0]}&days=7`)).json()) as { days: Array<{ all_day: Entry[]; timed: Entry[] }> };
+    const everyEntry = week.days.flatMap((d) => [...d.all_day, ...d.timed]);
     expect(everyEntry.some((e) => e.title.includes(`Call the printer ${unique}`))).toBe(true);
     expect(everyEntry.some((e) => e.title.includes(unique) && e.title.startsWith("Review the whole plan"))).toBe(true);
     const total = new Set(everyEntry.map((e) => `${e.kind}|${e.snapshot}`)).size;
     expect(total).toBeGreaterThanOrEqual(5); // the three seeded for today and these two
     // The week's one line counts what the grid shows, each entry once: the meetings (timed, not called off) and the all-day entries (S-1306).
     const once = (list: Entry[]) => new Set(list.map((e) => `${e.kind}|${e.snapshot}`)).size;
-    const meetings = once(week.days.flatMap((d) => d.timed).filter((e) => e.kind !== "due" && e.kind !== "delivery"));
-    const allDayCount = once(week.days.flatMap((d) => d.all_day).filter((e) => e.kind !== "due" && e.kind !== "delivery"));
+    const meetings = once(week.days.flatMap((d) => d.timed).filter((e) => e.kind !== "delivery"));
+    const allDayCount = once(week.days.flatMap((d) => d.all_day).filter((e) => !["due", "delivery", "target", "fact"].includes(e.kind)));
     const summary = page.locator("main [data-meetings]");
     await expect(summary).toBeVisible(LOADED);
     await expect(summary).toContainText(meetings === 1 ? "1 entry" : `${meetings} entries`);

@@ -121,7 +121,7 @@ test("with no AI account, or only the practice assistant, the connections say th
     expect(within(row).getByText("Not read yet: there is no AI account.")).toBeInTheDocument();
     expect(dialog).not.toHaveTextContent("Nothing wrong with mail");
     expect(dialog.querySelector("[data-state='fine']")).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Open AI account setup" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Add an AI account" })).toBeInTheDocument();
     cleanup();
   }
 });
@@ -406,7 +406,7 @@ test("an assistant with no account says so and what to do, with a button, and no
   const dialog = await open(user);
   expect(within(dialog).getByText("The assistant isn't set up yet")).toBeInTheDocument();
   expect(dialog).not.toHaveTextContent(/cockpit /);
-  await user.click(within(dialog).getByRole("button", { name: "Open AI account setup" }));
+  await user.click(within(dialog).getByRole("button", { name: "Add an AI account" }));
   await waitFor(() => expect(onOpenGuide).toHaveBeenCalledWith("ai"));
 });
 
@@ -568,7 +568,7 @@ test("older mail still being read with both accounts healthy: Connections never 
   show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false }, assistant: { reading: { phase: "reading", held: [], queued: [], partial: [] } } }), {
     "GET watch": () => [
       source({ id: "a", label: "Inbox, alex@example.com", account: "alex@example.com", account_state: "signed_in", last: tried("ok"), read_at: "2026-10-13T10:00:00Z", looked_back_to: "2026-10-05", reading }),
-      source({ id: "b", label: "Inbox, sam@example.com", account: "sam@example.com", account_state: "signed_in", last: tried("ok"), read_at: "2026-10-13T10:00:00Z", looked_back_to: "2026-10-12" }),
+      source({ id: "b", label: "Inbox, sam@example.com", account: "sam@example.com", account_state: "signed_in", last: tried("ok"), read_at: "2026-10-13T10:00:00Z", looked_back_to: "2026-10-12", look_back_choices: [30] }),
     ],
   });
   await chipIs("reading_behind");
@@ -576,9 +576,13 @@ test("older mail still being read with both accounts healthy: Connections never 
   const connections = dialog.querySelector('[data-state="connections"]') as HTMLElement;
   expect(connections).not.toBeNull();
   expect(within(connections).queryByText(/needs a look/)).toBeNull();
-  expect(await within(dialog).findByText(/^alex@example\.com: mail from before .* has not been read yet$/)).toBeInTheDocument();
+  expect(await within(dialog).findByText(/^alex@example\.com: mail from before .* is being read now$/)).toBeInTheDocument();
   expect(within(dialog).getByText(/^sam@example\.com: mail from before .* has not been read yet$/)).toBeInTheDocument();
   expect(within(dialog).queryByText(/^Mail from before/)).toBeNull();
+  // The one that isn't being read has the way to read it; the one that is, nothing to press (S-3237).
+  expect(within(dialog).getAllByRole("link", { name: /^Read older mail/ })).toHaveLength(1);
+  await user.click(within(dialog).getByRole("link", { name: "Read older mail of sam@example.com" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
 test("a source the brief calls not up to date is never All good in the header, and the menu names it (S-1291)", async () => {
@@ -646,7 +650,7 @@ test("when every connection was read the chip says all good", async () => {
 test("the popover holds what was checked: how many connections were read and when, and any that were not looked at before a day", async () => {
   const user = userEvent.setup();
   show(statusFixture({}, { backup: { configured: true, age_hours: 0.5, needs_attention: false } }), {
-    "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z", looked_back_to: "2026-10-06" })],
+    "GET watch": () => [source({ last: tried("ok"), read_at: "2026-10-13T10:00:00Z", looked_back_to: "2026-10-06", look_back_choices: [30] })],
   });
   const dialog = await open(user);
   await waitFor(() => expect(within(dialog).getByText(/Checked 1 connection/)).toBeInTheDocument());

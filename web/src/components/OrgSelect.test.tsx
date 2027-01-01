@@ -6,7 +6,7 @@ import type { S } from "../lib/api";
 import { Refuse, fakeApi, renderApp, optionsOf } from "../test-utils";
 import { OrgSelect } from "./OrgSelect";
 
-const org = (id: string, name: string): S["OrganizationView"] => ({ id, version: 1, name, aliases: [], notes: null, people: 0 });
+const org = (id: string, name: string): S["OrganizationView"] => ({ id, version: 1, name, aliases: [], notes: null, people: 0, addresses: [], open_items: 0, can_go: true, can_join: false });
 const one = org("ORG-1", "Org one");
 const two = org("ORG-2", "Org two");
 

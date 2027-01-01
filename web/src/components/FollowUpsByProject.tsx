@@ -8,6 +8,7 @@ import { isDueSoon } from "../lib/due-soon";
 import { TitleText } from "../ui/TitleText";
 import { useRowKeys } from "../lib/keys";
 import { useListChoice, type ListChoice } from "../lib/list-choice";
+import { cut, cutGroups, usePages } from "../lib/pages";
 import { useSideFilter, type Side } from "../lib/sides";
 import { todayOn } from "../lib/dates";
 import { dueState } from "../lib/due-state";
@@ -15,6 +16,7 @@ import { useWords } from "../lib/wording";
 import { EmptyState } from "../ui/EmptyState";
 import { ListDetail } from "../ui/ListDetail";
 import { OriginLink } from "./Origin";
+import { Paged } from "../ui/Pager";
 import { RowList } from "../ui/RowList";
 import { ItemList, Item } from "../ui/ItemList";
 import { ExpandableRow } from "../ui/Row";
@@ -135,7 +137,7 @@ export function groupBySide(sections: Section[], sideOrder: Array<{ id: Side; na
 }
 
 
-export function FollowUpsByProject(props: { /** What to say when no section holds an item. */ empty: string; sections: Section[]; everything?: Section[]; compact: boolean; beside?: boolean; onOpenPerson: (person: string) => void }) {
+export function FollowUpsByProject(props: { /** What to say when no section holds an item. */ empty: string; sections: Section[]; everything?: Section[]; /** What was chosen (the tab): another choice starts at the first page. */ reset?: string; compact: boolean; beside?: boolean; onOpenPerson: (person: string) => void }) {
   const words = useWords();
   const { t } = words;
   const filter = useSideFilter();
@@ -146,7 +148,9 @@ export function FollowUpsByProject(props: { /** What to say when no section hold
   const soonOnly = (props.everything ?? props.sections).map((s) => ({ ...s, questions: [], later: [], later_actions: [], actions: s.actions.filter(isDueSoon) }));
   const soon = new Map(groupBySide(soonOnly, filter.options, words).flatMap((s) => s.groups).map((g) => [g.key, g.items] as const));
   const soonOf = (g: Group) => (soon.get(g.key) ?? []).filter((item) => !g.items.some((i) => i.id === item.id));
-  const choice = useListChoice({ keys: groups.map((g) => g.key), beside: !!props.beside });
+  const keys = groups.map((g) => g.key);
+  const pages = usePages({ keys, reset: props.reset });
+  const choice = useListChoice({ keys: cut(keys, pages), beside: !!props.beside });
   const selected = groups.find((g) => g.key === choice.chosen) ?? null;
   if (groups.length === 0) return <EmptyState text={props.empty} />;
   // With one group there is nothing to choose between: its items are shown where the list would be.
@@ -166,20 +170,22 @@ export function FollowUpsByProject(props: { /** What to say when no section hold
       detailKey={selected?.key}
       detail={selected ? <ProjectItems group={selected} soon={soonOf(selected)} onOpenPerson={props.onOpenPerson} /> : null}
     >
-      {bySide.map((s) => {
+      <Paged by={pages} label={t("followups.title")}>
+      {cutGroups(bySide.map((s) => ({ side: s.side, name: s.name, rows: s.groups })), pages).map((s) => {
         // With several sides each has a heading; what is on no side has its own, so it is never read as the side above it.
         const heading = bySide.length > 1 && !noProjects ? s.name || t("followups.by_project.no_side") : "";
         return (
           <section key={s.side ?? "none"} className="by-side" aria-labelledby={heading ? `by-side-${s.side ?? "none"}` : undefined}>
             {heading && <h2 id={`by-side-${s.side ?? "none"}`}>{heading}</h2>}
             <RowList as="ol" aria-label={heading ? undefined : t("followups.by_project.list")} aria-labelledby={heading ? `by-side-${s.side ?? "none"}` : undefined}>
-              {s.groups.map((g) => (
+              {s.rows.map((g) => (
                 <ProjectLine key={g.key} group={g} choice={choice} />
               ))}
             </RowList>
           </section>
         );
       })}
+      </Paged>
     </ListDetail>
   );
 }
@@ -206,6 +212,7 @@ function ProjectLine(props: { group: Group; choice: ListChoice }) {
  * comes first, under its own heading, with the same button. */
 function ProjectItems(props: { group: Group; soon: Item[]; onOpenPerson: (person: string) => void }) {
   const { t, tn } = useWords();
+  const pages = usePages({ total: props.group.items.length, name: null });
   // One anatomy for every line: the words, then who it is with (their name opens their messages) and where it stands.
   const row = (item: Item, soon: boolean) => (
     <Item single key={item.id}>
@@ -229,7 +236,9 @@ function ProjectItems(props: { group: Group; soon: Item[]; onOpenPerson: (person
           <ItemList>{props.soon.map((item) => row(item, true))}</ItemList>
         </section>
       )}
-      <ItemList>{props.group.items.map((item) => row(item, false))}</ItemList>
+      <Paged by={pages} label={props.group.title}>
+        <ItemList>{cut(props.group.items, pages).map((item) => row(item, false))}</ItemList>
+      </Paged>
     </>
   );
 }

@@ -2,7 +2,8 @@
    Ask and the buttons; below 1440px the assistant's state is in the chip's popover. The workspace's name keeps its room: the
    Ask field gives up width first. The Ask field becomes an icon below 1024px, and on a phone one row remains with the logo,
    the status chip and the user menu. Below 1440px the chip shows only its word; width is given up by the Ask field first,
-   then, below 1024px, by the workspace's name. The chip's word and every button keep their size. */
+   then, below 1024px, by the workspace's name. The chip's word and every button keep their size: the search field narrows, down to its
+   icon, before the word would be cut. */
 /* The header is never wider than the window because its parts give way, and never because it clips: some versions of the engine of the Mac
    app's window cut what drops below a header that clips sideways, and the search results drop below it. */
 .header {
@@ -39,6 +40,13 @@
 .spacer { flex: 1 1 0; min-width: 0; }
 /* At its narrowest it still holds an everyday word of the chip whole. */
 .status { display: flex; align-items: center; gap: var(--space-1); flex: 0 1000 430px; min-width: 9.25rem; }
+/* A longer word is held whole too, and the search field gives up the room for it. With the assistant's line drawn there is always room for
+   both, so there the width goes on being the same whatever is said. The empty box keeps the least width under the chip. */
+@media (min-width: 640px) {
+  .status:not(:has([data-line-slot])) { display: grid; grid-template-columns: minmax(0, auto); min-width: max-content; }
+  .status:not(:has([data-line-slot]))::before { content: ""; grid-area: 1 / 1; width: 9.25rem; max-width: 100%; height: 0; }
+  .status:not(:has([data-line-slot])) > [data-status] { grid-area: 1 / 1; justify-self: start; }
+}
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .end { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 .avatar {
@@ -54,7 +62,9 @@
 }
 
 @media (max-width: 1023px) {
-  .ask { min-width: 96px; flex: 1 10 96px; }
+  .ask { min-width: var(--tap-min); flex: 1 10 96px; }
+  .ask { grid-template-columns: minmax(0, 1fr); }
+  .ask [data-search] input { padding-inline-end: var(--space-3); }
   /* The search field is never drawn over "Filter by side": the keycap goes, so its words have the room. */
   .ask [data-key-hint] { display: none; }
   .ask input { width: 100%; min-width: 0; }
@@ -63,10 +73,21 @@
   .header { gap: var(--space-2); }
   /* With no Ask field to give up width, the name does. */
   .brand { flex: 0 1 auto; }
-  /* The status chip gives up room after the name above: a long state ("Backup waiting for your answer") is cut with an
-     ellipsis, its full words staying its name and its popover, so no control is covered or pushed out of the window. */
+  /* The status chip's room comes after the name above and the search field: a long state ("Backup waiting for your answer") stands whole. */
   .brand { flex-shrink: 10000; }
-  .status { flex: 0 1 176px; min-width: 88px; }
+  .status { flex: 0 1 176px; }
+  /* The person who types gets a field to type in: while the cursor is in it, the word is what is cut, with an ellipsis (its full words stay
+     its name and its popover), so no control is covered or pushed out of the window. */
+  .ask:focus-within { min-width: 11rem; }
+  .header:has(.ask:focus-within) .status { min-width: 88px; }
+}
+/* At the largest text in half a window the row gives its last: the edges narrow, "Filter by side" and the chip's own edges a little, and
+   the empty room between, which has no width here, no longer takes a gap. */
+@media (min-width: 640px) and (max-width: 719.98px) {
+  .header { padding-inline: var(--space-3) calc(var(--space-3) + var(--bar-room, 0px)); }
+  .header > [data-side-control] { min-width: 8rem; }
+  .spacer { display: none; }
+  .status > [data-status] { padding-inline: var(--space-2); }
 }
 /* In half a window the hand-in button keeps its icon and its name for screen readers, and its words are not drawn. */
 @media (max-width: 859.98px) {

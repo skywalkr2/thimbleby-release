@@ -66,6 +66,19 @@ def test_the_chooser_starts_at_home_refuses_system_folders_and_gives_a_trail(tmp
         assert refused.status_code == 400 and "belongs to the computer" in refused.json()["detail"], system
 
 
+def test_a_macs_app_is_not_offered_as_a_folder(tmp_path, monkeypatch):
+    """S-3116: an app is a folder on the disk and no place for copies; a folder that only has such a name is still
+    offered."""
+    home = tmp_path / "home"
+    with_home(monkeypatch, home)
+    (home / "Example Tool.app" / "Contents").mkdir(parents=True)
+    for folder in ("Documents", "Notes on the new.app"):
+        (home / folder).mkdir()
+    ws, cfg, store = make(tmp_path)
+    c, api = client(ws, cfg, store)
+    assert c.get(f"{api}/setup/folders").json()["folders"] == ["Documents", "Notes on the new.app"]
+
+
 def test_a_backup_folder_in_a_system_folder_is_refused_with_a_plain_reason(tmp_path, monkeypatch):
     with_home(monkeypatch, tmp_path / "home")
     ws, cfg, store = make(tmp_path)

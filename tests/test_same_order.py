@@ -8,11 +8,12 @@ from __future__ import annotations
 import pytest
 
 from engine import project_knows, same_order
-from engine.applier import Context, Inputs, apply_as_person, apply_changeset, undo
+from engine.applier import JUDGMENT_LINTS, Context, Inputs, apply_as_person, apply_changeset, check, undo
 from engine.names import People
 from engine.ops import CHANGESET
 from engine.secrets_readable import Cover
 from engine.sides import word
+from engine.storage import WriteContext
 from engine.storage.export import export_data
 from tests import test_sides as shared
 from tests.test_sides import _PM, BUSINESS_ID, NOW, PERSONAL_ID
@@ -286,3 +287,150 @@ def test_the_readable_files_leave_out_the_number_a_fact_kept_before(env):
     kept = {"text": f"Your password is {word(env[1], 'secrets.in_message')}", "numbers": ["KQ7731XZ"]}
     assert cover.value(kept) == {**kept, "numbers": []}
     assert cover.value({"text": "The order is late", "numbers": ["QX7731KZ"]})["numbers"] == ["QX7731KZ"]
+
+
+# ---- one fact, wherever it was said again ----
+
+OUT = "The atlas came out on December 1 as a hardback."
+OUT_AGAIN = "The atlas came out on December 1."
+
+
+def findings(env, op: dict) -> list:
+    _, cfg, store = env
+    ctx = Context(
+        store, cfg, People(store, cfg), tuple(store.plugins.ops), Inputs(None, None, op["text"], "", "untrusted")
+    )
+    changeset = CHANGESET.validate_python({"ops": [op]}, context={"op_models": store.plugins.ops})
+    return [p for p in check(changeset, ctx) if p.check == "fact-repeated"]
+
+
+def test_a_fact_another_message_says_again_is_put_to_the_assistant_once_with_the_one_on_file(env):
+    (fact,) = facts(env, read(env, mail("Out now", OUT), [a_fact(OUT, PERSONAL_ID)], key="a"))
+    (one,) = findings(env, a_fact(OUT_AGAIN, PERSONAL_ID))
+    assert one.severity == "return" and fact.id in one.message and OUT in one.message
+    assert "fact-repeated" in JUDGMENT_LINTS
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "The atlas did not come out on December 1 as a hardback.",
+        "The bookshop is closed on Mondays.",
+    ],
+)
+def test_a_fact_that_turns_it_around_or_is_about_something_else_is_not_taken_for_a_repeat(env, other):
+    facts(env, read(env, mail("Out now", OUT), [a_fact(OUT, PERSONAL_ID)], key="a"))
+    assert findings(env, a_fact(other, PERSONAL_ID)) == []
+
+
+def test_a_fact_said_again_is_kept_once_with_one_more_source_until_undone(env):
+    _, cfg, store = env
+    (fact,) = facts(env, read(env, mail("Out now", OUT), [a_fact(OUT, PERSONAL_ID)], key="a"))
+    again = read(env, mail("In the shops", OUT_AGAIN), [a_fact(OUT_AGAIN, PERSONAL_ID, repeats=fact.id)], key="b")
+    (kept,) = facts(env, again)
+    assert (kept.id, kept.data["text"]) == (fact.id, OUT)
+    (more,) = kept.data["more_evidence"]
+    assert more["quote"] == OUT_AGAIN and more["source"] != fact.data["source"]
+    assert [r["id"] for r in project_knows.knows(store.read(), PERSONAL_ID, cfg)["facts"] if "atlas" in r["text"]] == [
+        fact.id
+    ]
+    undo(store, again, None)
+    assert store.read().get("fact", fact.id).data["more_evidence"] == []
+
+
+def test_undo_of_either_message_leaves_what_the_other_says_and_of_both_nothing(env):
+    """S-3274"""
+    _, cfg, store = env
+    first = read(env, mail("Out now", OUT), [a_fact(OUT, PERSONAL_ID)], key="a")
+    (fact,) = facts(env, first)
+    again = read(env, mail("In the shops", OUT_AGAIN), [a_fact(OUT_AGAIN, PERSONAL_ID, repeats=fact.id)], key="b")
+    (other,) = store.read().get("fact", fact.id).data["more_evidence"]
+    assert undo(store, first, None).skipped == []
+    kept = store.read().get("fact", fact.id).data
+    assert (kept["evidence"]["quote"], kept["source"], kept["more_evidence"]) == (OUT_AGAIN, other["source"], [])
+    assert undo(store, again, None).skipped == [] and store.read().get("fact", fact.id) is None
+
+
+def test_a_fact_the_person_reworded_stays_when_the_messages_that_said_it_are_undone(env):
+    _, cfg, store = env
+    first = read(env, mail("Out now", OUT), [a_fact(OUT, PERSONAL_ID)], key="a")
+    (fact,) = facts(env, first)
+    again = read(env, mail("In the shops", OUT_AGAIN), [a_fact(OUT_AGAIN, PERSONAL_ID, repeats=fact.id)], key="b")
+    mine = "The atlas came out on December 1, in hardback only."
+    version = store.read().get("fact", fact.id).version
+    change = {"op": "record.edit", "record": {"kind": "fact", "id": fact.id}, "fields": {"text": mine}}
+    apply_as_person(store, cfg, [{**change, "read_version": version}], "Reworded")
+    undo(store, first, None)
+    undo(store, again, None)
+    assert store.read().get("fact", fact.id).data["text"] == mine
+
+
+def test_what_the_person_says_themselves_takes_the_place_of_the_same_from_somebody_else(env):
+    _, cfg, store = env
+    (fact,) = facts(env, read(env, mail("Out now", OUT), [a_fact(OUT, PERSONAL_ID)], key="a"))
+    apply_as_person(store, cfg, [a_fact(OUT_AGAIN, PERSONAL_ID, repeats=fact.id)], "Said it", note=OUT_AGAIN)
+    (shown,) = [f for f in store.read().find("fact", {"project": PERSONAL_ID}) if f.data["supersedes"] == fact.id]
+    assert (shown.data["text"], shown.data["basis"]) == (OUT_AGAIN, "person")
+
+
+def test_a_repeat_names_only_a_fact_of_the_same_project(env):
+    """S-3274"""
+    _, _, store = env
+    with store.transaction() as tx:
+        w = WriteContext(actor="engine", trust="trusted", op="test")
+        one, other = (
+            tx.create("project", {"name": name, "parent": PERSONAL_ID}, w).id for name in ("The atlas", "The garden")
+        )
+    (fact,) = facts(env, read(env, mail("Out now", OUT), [a_fact(OUT, one)], key="a"))
+    read(env, mail("In the shops", OUT_AGAIN), [a_fact(OUT_AGAIN, other, repeats=fact.id)], key="b")
+    assert not store.read().get("fact", fact.id).data["more_evidence"]
+
+
+def test_a_repeat_never_keeps_words_with_another_sides_fact_or_a_fact_that_is_not_there(env):
+    (fact,) = facts(env, read(env, mail("Out now", OUT), [a_fact(OUT, PERSONAL_ID)], key="a"))
+    _, cfg, store = env
+    for named in (fact.id, "FACT-999999"):
+        changeset = read(
+            env, mail("Shops", OUT_AGAIN), [a_fact(OUT_AGAIN, BUSINESS_ID, repeats=named)], key=f"x{named}"
+        )
+        (op,) = store.read().get("changeset", changeset).data["ops"]
+        assert not op["records"], op
+    assert not store.read().get("fact", fact.id).data["more_evidence"]
+
+
+def test_looking_only_where_a_rare_word_is_shared_misses_no_likely_pair():
+    """Held against every pair compared one by one, over made-up words with longer forms of them."""
+    import random
+
+    rng = random.Random(7)
+    words = ["".join(rng.choices("abcde", k=5)) for _ in range(18)]
+    words += [w + "ed" for w in words[:6]] + ["tea", "ink", "oar"]
+    turns = [frozenset(), frozenset(), frozenset({"not"})]
+    said = {f"F{n}": (frozenset(rng.sample(words, rng.randint(1, 7))), rng.choice(turns)) for n in range(300)}
+    keys = list(said)
+    each = {(a, b) for i, a in enumerate(keys) for b in keys[i + 1 :] if same_order.alike(said[a], said[b])}
+    assert each and same_order.alike_pairs(said) == each
+
+
+@pytest.mark.parametrize(
+    "newer",
+    ["The atlas came out on December 8 as a hardback.", "The atlas came out on December 1, 312 pages."],
+)
+def test_a_fact_with_another_day_or_number_is_never_kept_as_a_repeat(env, newer):
+    """S-3273: a wrong "the same" would quietly keep the old day."""
+    _, _, store = env
+    (fact,) = facts(env, read(env, mail("Out now", OUT), [a_fact(OUT, PERSONAL_ID)], key="a"))
+    changeset = read(env, mail("Shops", newer), [a_fact(newer, PERSONAL_ID, repeats=fact.id)], key="b")
+    (op,) = store.read().get("changeset", changeset).data["ops"]
+    assert not op["records"] and "in supersedes" in op["reason"], op
+    assert not store.read().get("fact", fact.id).data["more_evidence"]
+
+
+def test_a_fact_that_holds_a_marked_code_is_never_shown_to_the_run_of_another_mail(env):
+    """S-3273: the line that points at a likely repeat carries the older fact's words."""
+    _, _, store = env
+    (fact,) = facts(env, read(env, mail("Out now", OUT), [a_fact(OUT, PERSONAL_ID)], key="a"))
+    assert findings(env, a_fact(OUT_AGAIN, PERSONAL_ID))
+    with store.transaction() as tx:
+        tx.create("kept_secret", {"name": "Door", "value": "plum-harbor", "stands_in": fact.id}, _PM)
+    assert findings(env, a_fact(OUT_AGAIN, PERSONAL_ID)) == []

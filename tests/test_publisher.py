@@ -843,3 +843,50 @@ def test_an_empty_message_approved_before_never_reaches_the_channel(env):
     with pytest.raises(StoreError, match="says nothing yet"):
         env.publisher.send(act_id)
     assert env.fake.calls == []
+
+
+def _edit(env, act_id: str, **fields: Any) -> str:
+    """Edit the act's record as the person, and give why it was refused ("" when it applied)."""
+    found = env.store.read().get("act", act_id)
+    op = {"op": "record.edit", "record": {"kind": "act", "id": act_id}, "fields": fields, "read_version": found.version}
+    try:
+        apply_as_person(env.store, env.cfg, [op], "An edit")
+    except StoreError as refused:
+        return str(refused)
+    return ""
+
+
+def test_no_edit_writes_a_yes_the_person_never_gave(env):
+    """An edit of the record, such as one an add-on's button proposes, can't approve an act, mark it sent, send it to
+    somebody else or change what was approved. It can still put the words of a draft right."""
+    act_id = env.draft()
+    view = env.store.read()
+    now, covers = acts.current_fingerprint(view, env.store.plugins, view.get("act", act_id).data)
+    forged = {
+        "fingerprint": now,
+        "covers": covers,
+        "by": "PER-1",
+        "at": "2026-10-05T12:00:00+00:00",
+        "acknowledged": [],
+        "limited": [],
+        "standing_yes": None,
+        "shown": {},
+    }
+    before = env.act(act_id)
+    for fields in (
+        {"status": "approved", "approved": forged},
+        {"status": "sent"},
+        {"target": before["target"]},
+        {"parts": before["parts"], "status": "approved"},
+    ):
+        assert "its own buttons" in _edit(env, act_id, **fields)
+        assert env.act(act_id) == before
+
+    words = {**before["parts"], "body": "Put right before anyone said yes."}
+    assert _edit(env, act_id, parts=words) == ""
+    assert env.act(act_id)["parts"] == words and env.act(act_id)["status"] == "draft"
+
+    env.yes(act_id)
+    approved = env.act(act_id)
+    assert "its own buttons" in _edit(env, act_id, parts={**words, "body": "Words nobody approved."})
+    assert env.act(act_id) == approved

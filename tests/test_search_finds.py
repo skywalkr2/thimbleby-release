@@ -249,10 +249,27 @@ def test_older_messages_that_were_not_looked_through_are_said_so(env, monkeypatc
         saved(ws, store, f"Parking note number {n}.", received=NOW - timedelta(days=n))
     before = len(store.read().list("source")) - 3
     text = rendered(env, "glacier lantern", "inputs")
-    assert "Not everything was searched" in text and f"{before} older one" in text
+    assert "Not everything was searched" in text and f"{before} older message" in text
     assert "Nothing in the workspace matches" not in text
+    # Nothing answered, so it is said, and in words the person uses: never "inputs" (S-3227).
+    assert "say in plain words that older messages weren't looked through" in text.lower()
+    assert "inputs" not in text and "past input" not in text
     asked = conversation.say(store, "action", ACTION["id"], "What about the glacier lantern?")
     assert "Not everything was searched" in packets.build(ws, store, cfg, asked, NOW.date()).task.request
+
+
+def test_what_was_not_looked_through_is_only_said_when_what_was_found_does_not_answer(env, monkeypatch):
+    """S-3227: with something newer found, the reader is asked to leave the older messages out of the answer."""
+    ws, _, store = env
+    monkeypatch.setattr(workspace_search, "MAX_INPUTS", 3)
+    saved(ws, store, "The glacier lantern was quoted.", received=NOW - timedelta(days=90))
+    saved(ws, store, "The glacier lantern is paid.", received=NOW)
+    for n in range(1, 3):
+        saved(ws, store, f"Parking note number {n}.", received=NOW - timedelta(days=n))
+    text = rendered(env, "glacier lantern", "inputs")
+    assert "The glacier lantern is paid." in text and "message or note" in text
+    assert "When what was found answers the question, don't mention this." in text
+    assert "inputs" not in text and "past input" not in text
 
 
 def test_the_count_of_older_messages_never_tells_of_ones_the_work_may_not_see(env, monkeypatch):

@@ -92,7 +92,7 @@ HARMLESS_FLAGS = frozenset(
 _CLEARS_WHEN_LEFT_OUT = {"series.link": "series", "action.repeat": "repeat"}
 #: The parts of a new item that say how it is kept (a choice from a list, a rule worked out from words beside it, the
 #: words it quotes), never what it says.
-_HOW_KEPT = _OP_FIELDS | {"asks_about", "basis", "on_kind", "role", "rule", "quote"}
+_HOW_KEPT = _OP_FIELDS | {"asks_about", "basis", "on_kind", "on_asks", "role", "rule", "quote", "cant_wait"}
 #: The fields of a new item that hold only who, whose every word is a name.
 _WHO = _PEOPLE_FIELDS | {"promised_to", "said_by", "asker"}
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}|--\d{2}-\d{2}")
@@ -164,6 +164,11 @@ _SENTENCE_END = re.compile(r"(?<=[.!?])(?<![ap]\.m\.)(?<!e\.g\.)(?<!i\.e\.)\s+|\
 _CLAUSE_END = re.compile(r"[,;:]\s|\s+(?:and|or|but)\s+")
 
 
+def sentences(text: str) -> list[str]:
+    """The sentences and lines of what somebody typed."""
+    return [part for part in _SENTENCE_END.split(text) if part and part.strip()]
+
+
 @lru_cache(maxsize=256)
 def _phrases(phrases: tuple[str, ...], between: int = 0) -> re.Pattern[str]:
     """A pattern for any of these phrases as whole words, with up to `between` other words inside one of several."""
@@ -191,7 +196,7 @@ class _Limits:
     def sentences(self, typed: str) -> list[str]:
         """The sentences of a note; one that starts with an exception ("Except the big ones.") goes with the last."""
         found: list[str] = []
-        for part in (p for p in _SENTENCE_END.split(typed) if p and p.strip()):
+        for part in sentences(typed):
             narrows = any(self._words[m].match(normalize(part)) for m in self._words if m not in ("no", "only"))
             if found and narrows:
                 found[-1] += f" {part}"
@@ -272,9 +277,14 @@ def limited(text: str, language: Any) -> bool:
 def drawn_from(text: str, there: str, language: Any) -> bool:
     """Whether every word of a text is in another, in some form, but for the plainest words and the verbs a to-do
     starts with, whatever "not" or "only" stands beside them there."""
+    return any(_counts(w) for w in stems(text)) and no_more_than(text, there, language)
+
+
+def no_more_than(text: str, there: str, language: Any) -> bool:
+    """`drawn_from`, also for a text of plain words alone, which says nothing of its own."""
     verbs = frozenset(w for verb in language_words(language, "task_verbs") for w in stems(verb))
     wanted, said = {w for w in stems(text) if _counts(w)}, _Said(_typed_stems(there))
-    return bool(wanted) and all(said.forms(w) or _base_in(w, verbs | _NAMES_NOTHING) for w in wanted)
+    return all(said.forms(w) or _base_in(w, verbs | _NAMES_NOTHING) for w in wanted)
 
 
 def worded(text: str, typed: str, language: Any) -> bool:

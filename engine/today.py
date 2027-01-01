@@ -188,16 +188,18 @@ def agenda(
     return _one_entry_when_same(
         view,
         [*_one_invitation_each(found, uids), *_own_entries(store, days, here, today, undated, cfg, every_date)],
-        cfg.steward.clashes.same_words_percent,
+        cfg,
     )
 
 
-def _one_entry_when_same(view: Any, items: list[AgendaItem], percent: int) -> list[AgendaItem]:
+def _one_entry_when_same(view: Any, items: list[AgendaItem], cfg: Any) -> list[AgendaItem]:
     """An own entry the person said is the same appointment as a calendar event is listed once, as that event, which
     keeps the entry's source in `also_in`. An entry whose event isn't in the list stays. An own entry that was read from
-    a calendar event's own text and stands at that event's own moment is that event, with nothing to ask."""
+    a calendar event's own text and stands at that event's own moment, or where the event stood before it moved, is that
+    event, with nothing to ask; a place only the entry has is the event's then."""
     from engine import entry_same
 
+    percent = cfg.steward.clashes.same_words_percent
     events = {f"{i.snapshot}#{i.start}": i for i in items if not i.own}
     at: dict[str, list[AgendaItem]] = {}
     for item in events.values():
@@ -208,7 +210,13 @@ def _one_entry_when_same(view: Any, items: list[AgendaItem], percent: int) -> li
         if twin is None and item.own and item.source and not item.delivery:
             beside = at.get(_instant(item), ())
             twin = next((e for e in beside if entry_same.is_copy(view, item.title, item.source, e, percent)), None)
-            if twin is not None:
+            moved = None
+            if twin is None:
+                moved = entry_same.copied_before(view, item.title, item.source, item.start, cfg)
+                twin = next((e for e in events.values() if moved and e.snapshot == moved), None)
+            if twin is not None and item.where and not twin.where:
+                twin.where = item.where
+            if twin is not None or moved:
                 continue
         if twin is None:
             out.append(item)

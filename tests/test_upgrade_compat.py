@@ -61,6 +61,14 @@ def test_a_workspace_from_the_previous_installer_opens_with_its_settings_and_all
     assert {p: p.read_bytes() for p in (root / "config").rglob("*.yaml")} == before_files
 
 
+def nothing_lost(before: dict[str, list], after: dict[str, list]) -> bool:
+    """Whether every row is as it was. The tables this version added are made, empty, and the format the work is saved
+    in is noted in `record_schema`."""
+    new = {name for name in after if name not in before}
+    same = {n: r for n, r in after.items() if n not in new and n != "record_schema"}
+    return same == {n: r for n, r in before.items() if n != "record_schema"} and not any(after[n] for n in new)
+
+
 def alpha_database(tmp_path: Path) -> Path:
     """The database of a workspace the first alpha build made, with one side, two to-dos and a waiting request."""
     path = tmp_path / "thimbleby.db"
@@ -93,7 +101,7 @@ def test_the_database_the_alpha_build_saved_opens_and_every_read_by_index_works(
     store = Store(path)
     assert read_through_its_indexes(store) == (1, 2, 1)
     store.close()
-    assert tables(path) == before
+    assert nothing_lost(before, tables(path))
     assert {n: s for n, s in kept_indexes(path).items() if n in INDEXES} == {
         n: f"CREATE INDEX {n} {d}" for n, d in INDEXES.items()
     }
@@ -116,7 +124,7 @@ def test_an_index_kept_with_an_older_definition_is_made_again_and_the_reads_work
     assert (
         kept_indexes(path)["request_unfinished"] == f"CREATE INDEX request_unfinished {INDEXES['request_unfinished']}"
     )
-    assert tables(path) == before
+    assert nothing_lost(before, tables(path))
 
 
 def test_a_workspace_whose_indexes_are_right_is_opened_without_the_write_lock(tmp_path):

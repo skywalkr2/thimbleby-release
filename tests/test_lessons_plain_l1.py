@@ -114,7 +114,8 @@ def test_a_lesson_whose_evidence_is_the_apps_own_reason_is_refused_and_one_quoti
 def test_a_lesson_from_a_changed_field_never_quotes_the_apps_record_of_it_and_may_quote_what_the_person_typed(env):
     """What a lesson quotes is shown to the person under it, so the record's form and its ids are never quoted."""
     ws, cfg, store = env
-    moved = f"project: was None, now {PROJECT['id']!r}; text: was 'Pay it', now 'Pay the yearly boat fee'"
+    moved = f"project: was None, now {PROJECT['id']!r}; text: was 'Pay it', now 'Pay the yearly boat fee'; "
+    moved += "minutes: was 30, now 45; due: was 2026-11-02, now 2026-11-05; on_hold: was False, now True"
     signal(store, "edited", [], moved, now=NOW)
     (queued,) = [r for r in store.read().list("request") if r.data["task"] == learn.TASK]
     request = packets.build(ws, store, cfg, queued.id, NOW.date()).task.request
@@ -125,7 +126,8 @@ def test_a_lesson_from_a_changed_field_never_quotes_the_apps_record_of_it_and_ma
     assert len(asked) == 2 and "the app's own wording" in asked[1].request
     (made,) = store.read().list("lesson")
     assert made.data["evidence"]["quote"] == "Pay the yearly boat fee"
-    refused = ("was None, now", f"now {PROJECT['id']!r}", PROJECT["id"], "text: was 'Pay it'")
+    bare = ("was 30, now 45", "was 2026-11-02, now 2026-11-05", "was False, now True", "was 30, now")
+    refused = (*bare, "was None, now", f"now {PROJECT['id']!r}", PROJECT["id"], "text: was 'Pay it'")
     for quote in refused:
         op = LessonAddOp(op="lesson.add", text=text, evidence={"quote": quote})
         assert learn.evidence_is_app_words(store.read(), queued.data, op), quote

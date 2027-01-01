@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from engine import not_added
 from engine.action_reads import open_only
 from engine.reply_lines import QUOTED_BELOW
 from engine.storage import Store, WriteContext
@@ -61,22 +62,63 @@ def routine(line: Any) -> bool:
     return line.kind in ("review", "intake_review") and only_done(line.outcome)
 
 
-#: What is only worth knowing: when it can't be recorded from someone else's message, nothing waits on it.
-_ONLY_TO_KNOW = ("fact", "note", "glossary.add", "glossary.update", "lesson.add", "style.add")
+#: What the person would miss when it can't be recorded from someone else's message, and can add themselves: something
+#: to do, its day, and what is on the calendar.
+_WOULD_BE_MISSED = ("action.add", "action.repeat", "action.move", "event.add", "event.set", "event.cancel")
+#: The reasons (`not_added.WHY`) that say the person settled it before, or that it is asked elsewhere already.
+_SETTLED = frozenset({"asked", "asked_before", "deleted", "later", "left_as_is", "said_no", "settled"})
 
 
-def _only_to_know(op: dict[str, Any]) -> bool:
-    return op.get("op") in _ONLY_TO_KNOW or (op.get("op") == "event.add" and bool(op.get("delivery")))
+def _would_be_missed(outcome: dict[str, Any]) -> bool:
+    """Whether a step refused from someone else's message is one the person can put right themselves and hasn't settled.
+    A parcel, a fact or an end that couldn't be recorded isn't."""
+    op = outcome.get("op") or {}
+    if op.get("op") not in _WOULD_BE_MISSED or op.get("delivery"):
+        return False
+    return (not_added.why(outcome) or {}).get("why") not in _SETTLED
 
 
 def already_there(view: Any, outcome: dict[str, Any]) -> bool:
     """Whether a to-do that wasn't recorded is one the person has open in the very same words: there is nothing to add
-    or to say about it, and adding it would make a second one."""
+    or to say about it, and adding it would make a second one. One with another owner or project, or another day, is
+    another to-do that only reads alike, and so is one that is paused."""
     op = outcome.get("op") or {}
     if view is None or outcome.get("status") != "refused" or op.get("op") != "action.add":
         return False
     words = _plain(op.get("text"))
-    return bool(words) and any(_plain(a.data.get("text")) == words for a in open_only(view))
+    return bool(words) and any(
+        _plain(a.data.get("text")) == words and _same_otherwise(view, op, a.data) for a in open_only(view)
+    )
+
+
+def mine_alike(view: Any, outcome: dict[str, Any], me: str | None) -> str | None:
+    """The person's own open to-do in the very same words as one that wasn't recorded, when it differs in something else
+    (its day, its project): adding the words would make a second one, so the row opens this one instead."""
+    op = outcome.get("op") or {}
+    words = _plain(op.get("text")) if op.get("op") == "action.add" else ""
+    if not words or not me:
+        return None
+    for found in open_only(view):
+        owners = [o["person"] for o in found.data.get("owners") or []]
+        if me in owners and _plain(found.data.get("text")) == words:
+            return found.id
+    return None
+
+
+def _same_otherwise(view: Any, op: dict[str, Any], on_file: dict[str, Any]) -> bool:
+    """Whether what a step says beside a to-do's words (its project, owners and day) is what the one on file has; what
+    it leaves out is no difference."""
+    if on_file.get("on_hold"):
+        return False
+    if op.get("project") and op["project"] != on_file.get("project"):
+        return False
+    if op.get("due") and str(op["due"]) != str(on_file.get("due") or ""):
+        return False
+    held = [o["person"] for o in on_file.get("owners") or []]
+    named = [p.data for p in view.get_many("person", held).values()]
+    known = {_plain(n) for n in (*held, *(n for d in named for n in (d["full_name"], *(d.get("aliases") or []))))}
+    first = {_plain(d["full_name"]).partition(" ")[0] for d in named}
+    return all(_plain(o) in known | first for o in op.get("owners") or [])
 
 
 def _plain(text: Any) -> str:
@@ -86,13 +128,14 @@ def _plain(text: Any) -> str:
 def look_word(outcome: dict[str, Any], *, outside: bool = False) -> str | None:
     """The word an op's outcome is counted under when it needs a look, or None when it is filed quietly. A held op needs
     the person's yes and a refused one says that work didn't happen, so both count; an answer changed nothing, so
-    reading it is enough. With `outside` (the change was read from someone else's message), a refused step that was only
-    worth knowing (a fact, a word, a parcel) is told in what the assistant did and never asks for a look."""
+    reading it is enough. With `outside` (the change was read from someone else's message), a refused step asks for a
+    look only when the person would miss it and can add it (`_would_be_missed`); the rest is told in what the assistant
+    did."""
     op = (outcome.get("op") or {}).get("op", "")
     if op == "answer":
         return None
     status = outcome.get("status")
-    if status == "refused" and outside and _only_to_know(outcome.get("op") or {}):
+    if status == "refused" and outside and not _would_be_missed(outcome):
         return None
     if status == "refused" and any(p.get("check") == QUOTED_BELOW for p in outcome.get("problems") or []):
         return None  # someone else's words below the person's own reply: they were read when that message came
@@ -223,9 +266,12 @@ class Dismissed:
     signals: list[str]
 
 
-def dismiss(store: Store, changeset_ids: list[str], now: datetime | None = None) -> Dismissed:
+def dismiss(
+    store: Store, changeset_ids: list[str], now: datetime | None = None, *, only_read: bool = False
+) -> Dismissed:
     """The person's "Dismiss" for a batch in which something was refused: they saw it and let it go. Each changeset is
-    marked reviewed (its request done, so the line leaves Today) and one `dismissed` signal is recorded for its request;
+    marked reviewed (its request done, so the line leaves Today) and one `dismissed` signal is recorded for its request,
+    unless they opened the line, read it and closed it (`only_read`), which says nothing about what it held;
     what was applied stays as it is. A changeset that still holds something for the person's yes is refused, since that
     is answered, not dismissed; one already reviewed is left as it is. Undo is `bring_back`."""
     from engine.dispatcher import looks_good, signal
@@ -240,7 +286,8 @@ def dismiss(store: Store, changeset_ids: list[str], now: datetime | None = None)
         if any(o.get("status") == "held" for o in found.data.get("ops") or []):
             raise ValueError("this has something only you can answer, so it can't be dismissed")
         looks_good(store, changeset_id, "dismissed")
-        signals.append(signal(store, "dismissed", [found.data["request"]], now=now, changeset=changeset_id))
+        if not only_read:
+            signals.append(signal(store, "dismissed", [found.data["request"]], now=now, changeset=changeset_id))
         done.append(changeset_id)
     return Dismissed(done, signals)
 

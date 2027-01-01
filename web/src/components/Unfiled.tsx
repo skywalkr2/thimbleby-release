@@ -38,6 +38,10 @@ export function useFile() {
         message: found?.side ? (found.id === personal ? tn("unfiled.filed_in", items.length, { project: where }) : tn("unfiled.filed_side", items.length, { project: where })) : tn("unfiled.filed", items.length, { project: where }),
         undo: () => api.undo(done.changeset),
       }),
+      undefined,
+      // A second press while the first is still out, or just after it, files nothing twice. One that Undo brought back is another
+      // version of itself, so a press right after the Undo files it.
+      { once: `file:${items.map((i) => `${key(i)}@${i.version}`).join(",")}`, settle: true },
     );
   };
 }
@@ -54,6 +58,43 @@ const SHOWN = 5;
 /** With more sides than this a row has the list of places alone, so its buttons never fill it. */
 const MOST_BUTTONS = 4;
 
+/** The places one item can go, as buttons (one press files it, with Undo), and one that opens the list of every project
+ * (`FilePicker`). The one control for it wherever an item with no place is shown. */
+export function FileButtons(props: { item: Item; open: boolean; onOpen: (open: boolean) => void }) {
+  const { t } = useWords();
+  const file = useFile();
+  const places = useSideChoices();
+  const { item } = props;
+  return (
+    <>
+      {(places.length <= MOST_BUTTONS ? places : []).map((place) => (
+        <Button key={place.id} size="sm" aria-label={t("unfiled.put_in", { place: place.name, text: item.text })} onClick={() => void file([item], place.id)}>
+          {place.name}
+        </Button>
+      ))}
+      <Button size="sm" variant="quiet" aria-expanded={props.open} aria-label={t("unfiled.project_for", { text: item.text })} onClick={() => props.onOpen(!props.open)}>
+        {t("unfiled.file_under")}
+      </Button>
+    </>
+  );
+}
+
+/** Every project one item can go under, as a list to choose from. */
+export function FilePicker(props: { item: Item; onFiled: () => void }) {
+  const { t } = useWords();
+  const file = useFile();
+  return (
+    <ProjectPicker
+      label={t("unfiled.project_for", { text: props.item.text })}
+      value=""
+      autoFocus
+      onChange={(project) => {
+        void file([props.item], project).then(props.onFiled);
+      }}
+    />
+  );
+}
+
 export function Unfiled() {
   const { t, tn } = useWords();
   const unfiled = useQuery({ queryKey: ["unfiled"], queryFn: api.unfiled });
@@ -64,7 +105,6 @@ export function Unfiled() {
   const [all, setAll] = useState(false);
   const items = unfiled.data?.items ?? [];
   if (items.length === 0) return null;
-  const buttons = places.length <= MOST_BUTTONS ? places : [];
   const chosen = items.filter((i) => picked.has(key(i)));
   const toggle = (item: Item) =>
     setPicked((now) => {
@@ -76,7 +116,7 @@ export function Unfiled() {
     <Panel title={t(places.length > 1 ? "unfiled.title.side" : "unfiled.title")} count={items.length} className="unfiled" flush>
       <div data-unfiled="">
         <p className="hint unfiled-why">{t("unfiled.why")}</p>
-        {chosen.length > 1 && (
+        {chosen.length > 0 && (
           <div className="bar" role="group" aria-label={t("unfiled.selected_label")}>
             <ProjectPicker
               id="unfiled-selected"
@@ -95,29 +135,9 @@ export function Unfiled() {
               lead={items.length > 1 ? <input type="checkbox" checked={picked.has(key(item))} onChange={() => toggle(item)} aria-label={t("unfiled.select", { text: item.text })} /> : undefined}
               title={<SafeText text={shortTitle(item.text)} />}
               meta={[t(`unfiled.kind.${item.kind}`), item.created_at ? t("unfiled.added_on", { when: whenText(item.created_at) }) : ""].filter(Boolean).join(" · ")}
-              actions={
-                <>
-                  {buttons.map((place) => (
-                    <Button key={place.id} size="sm" aria-label={t("unfiled.put_in", { place: place.name, text: item.text })} onClick={() => void file([item], place.id)}>
-                      {place.name}
-                    </Button>
-                  ))}
-                  <Button size="sm" variant="quiet" aria-expanded={filing === key(item)} aria-label={t("unfiled.project_for", { text: item.text })} onClick={() => setFiling(filing === key(item) ? null : key(item))}>
-                    {t("unfiled.file_under")}
-                  </Button>
-                </>
-              }
+              actions={<FileButtons item={item} open={filing === key(item)} onOpen={(open) => setFiling(open ? key(item) : null)} />}
             >
-              {filing === key(item) && (
-                <ProjectPicker
-                  label={t("unfiled.project_for", { text: item.text })}
-                  value=""
-                  autoFocus
-                  onChange={(project) => {
-                    void file([item], project).then(() => setFiling(null));
-                  }}
-                />
-              )}
+              {filing === key(item) && <FilePicker item={item} onFiled={() => setFiling(null)} />}
             </Row>
           ))}
         </RowList>

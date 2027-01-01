@@ -242,7 +242,7 @@ def handled_app(tmp_path):
     )
     ui = ws.config_dir / "ui.yaml"
     ui.write_text(
-        ui.read_text(encoding="utf-8") + "\nhandled_rows_shown: 5   # the smallest page, so the longer list pages\n",
+        ui.read_text(encoding="utf-8") + "\nlist_rows: 5   # the smallest page, so the longer list pages\n",
         encoding="utf-8",
     )
     cfg = load_config(ws.config_dir, env={})
@@ -328,10 +328,10 @@ def test_the_handled_badge_is_the_new_rows_of_the_lists_it_opens_for_all_and_for
 
 def test_the_handled_badge_counts_every_page_of_a_list_longer_than_a_page_and_never_a_page(handled_app):
     ws, cfg, store, client = handled_app
-    page = client.get("/api/handled", params={"tab": "set_aside"}).json()["page_rows"]
+    page = cfg.ui.list_rows
     groups = client.get("/api/handled", params={"tab": "set_aside"}).json()["groups"]
     assert max(g["count"] for g in groups) > page, "one group runs past its first page"
-    # The screen shows `page_rows` of a group and the rest behind Show more; the badge is the rows of all pages.
+    # The screen shows a page of rows at a time; the badge is the rows of all pages.
     listed = len(handled_rows(client))
     assert handled_badge(client)[0] == listed > page
 

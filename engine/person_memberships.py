@@ -202,6 +202,16 @@ def let_go(data: dict[str, Any], side: str) -> dict[str, Any]:
     return changes
 
 
+def without_organization(data: dict[str, Any], org: str) -> dict[str, Any]:
+    """The changes that leave a person working for an organization nowhere, on any side; everything else they have on a
+    side stays."""
+    held = [dict(m) for m in person_facts.memberships(data)]
+    changes: dict[str, Any] = {"org": None} if data.get("org") == org else {}
+    if any(m.get("org") == org for m in held):
+        changes["memberships"] = [{**m, "org": None} if m.get("org") == org else m for m in held]
+    return changes
+
+
 def stance_target(data: dict[str, Any], side: str | None) -> str | None:
     """The side whose membership a stance goes on: the side named, else a person's only membership. None for a person
     with no memberships, whose stance stays a flat value. Raises when they have several and no side is named."""

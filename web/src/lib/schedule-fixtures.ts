@@ -23,6 +23,8 @@ export function entry(over: Partial<Entry> & Pick<Entry, "title">, date = TODAY)
     slot: "timed",
     begins: `${date}T10:00:00+00:00`,
     kind: "event",
+    state: "open",
+    in_project: false,
     side: null,
     ...over,
   };
@@ -33,6 +35,12 @@ export const allDay = (title: string, date = TODAY, over: Partial<Entry> = {}): 
 
 /** The due date of a to-do. */
 export const due = (title: string, date = TODAY, action = `ACT-${title}`): Entry => allDay(title, date, { kind: "due", action, snapshot: action, source: "" });
+
+/** A saved day: what kind of day it is and, when a message told it, the input it was read from. */
+export const saved = (title: string, date = TODAY, over: Partial<Entry> = {}): Entry => allDay(title, date, { kind: "fact", day_kind: "renewal", snapshot: `FACT-${title}`, source: "", ...over });
+
+/** A project's target day. */
+export const target = (title: string, date = TODAY, project = `PRJ-${title}`): Entry => allDay(title, date, { kind: "target", snapshot: project, source: "", in_project: true });
 
 /** Where each day's entries come from: a function of the date. */
 export type Content = (date: string) => { all_day?: Entry[]; timed?: Entry[] };
@@ -101,7 +109,7 @@ type Item = S["TimelineItemView"];
 
 /** A thing on a timeline lane, on one day unless it says otherwise. */
 export function item(over: Partial<Item> & Pick<Item, "title">, start = TODAY): Item {
-  return { kind: "todo", id: `ACT-${over.title}`, start, end: start, state: "open", owners: [], ...over };
+  return { kind: "todo", id: `ACT-${over.title}`, start, end: start, state: "open", owners: [], short: over.title, must: false, ...over };
 }
 
 /** A project's lane with what is on it. */

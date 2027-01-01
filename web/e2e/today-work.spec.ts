@@ -4,6 +4,7 @@
 // shows every word of a line and the opened review without anything over anything, and no account is named by its address.
 // It runs on the layout server (long made-up text, setup unfinished); the lines it needs that the server doesn't hold are
 // answered by the page's own route.
+import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 import { handOneIn } from "./journey-helpers";
 import { test } from "./test";
@@ -138,6 +139,9 @@ test.describe("Today and the work screens", () => {
     for (const line of text) {
       expect(line).not.toMatch(/Your Your|\(address|\(its private|\(\d\)/);
     }
+    // Each is an item of the list to a screen reader, with its row inside (S-3175).
+    const seen = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+    expect(seen.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
   });
 
   test("on a phone every line shows its whole title with its mark after the words, and the opened review has nothing over anything (X92)", async ({ page }) => {

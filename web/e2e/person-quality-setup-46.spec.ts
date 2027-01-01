@@ -180,6 +180,9 @@ test.describe("A person's page, Quality and setup to the 4.6 mockups", () => {
       await openAiStep(page);
       const covered: string[] = [];
       for (const [screen, title] of [["ai", "Your AI account"], ["mail", "Mail and calendar"], ["people", "People"], ["backup", "Backups"]]) {
+        // On a small window the list of steps is folded behind its button.
+        const steps = page.locator('button[aria-controls="walkthrough-steps"]');
+        if ((await steps.count()) > 0 && (await steps.first().getAttribute("aria-expanded")) === "false") await steps.first().click();
         await page.getByRole("navigation", { name: /steps/i }).locator(`button[data-screen="${screen}"]`).click();
         await expect(page.getByRole("heading", { level: 2, name: title, exact: true })).toBeVisible(LOADED);
         const found = await page.evaluate(() =>
@@ -189,8 +192,8 @@ test.describe("A person's page, Quality and setup to the 4.6 mockups", () => {
               el.scrollIntoView({ block: "center" });
               const box = el.getBoundingClientRect();
               const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-              const rail = document.querySelector("nav button[data-screen]")!.closest("nav")!;
-              return top && rail.contains(top) ? (el.textContent || el.getAttribute("aria-label") || el.tagName).trim() : "";
+              const rail = document.getElementById("walkthrough-steps")?.closest("nav");
+              return top && rail?.contains(top) ? (el.textContent || el.getAttribute("aria-label") || el.tagName).trim() : "";
             })
             .filter(Boolean),
         );

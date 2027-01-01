@@ -29,6 +29,8 @@ import { useEstimate } from "../lib/money";
 import { SendBackForm } from "./WhatChanged";
 import { SourceReader } from "../ui/SourceReader";
 import styles from "./BatchDetail.module.css";
+import { useOneChange } from "../lib/change-details";
+import { didSomething, notAddedWords } from "../lib/not-added";
 import { undoInOrder, undone } from "../lib/undo-outcome";
 
 /** The keys of the batches drawn in this page: one that arrives naming one of them in `replaces` is a correction settling, which the
@@ -85,9 +87,11 @@ export function BatchDetail(props: { line: QueueLine; sendBack?: boolean }) {
   const parts = folded ? (line.parts ?? []) : [line];
   // Send back with a note, from the line's menu, is for the whole of one change: its note opens above the batch.
   const [sending, setSending] = useState(!!props.sendBack);
+  const change = useOneChange(line.request, sending);
+  const did = change.isError || didSomething(change.data?.changeset?.ops ?? []);
   return (
     <div className={styles.batches} data-batch-detail="">
-      {sending && line.changeset && <SendBackForm cs={line.changeset} onDone={() => setSending(false)} />}
+      {sending && line.changeset && <SendBackForm cs={line.changeset} did={did} onDone={() => setSending(false)} />}
       {parts.map((part) => (
         <Batch key={part.key} part={part} named={folded} />
       ))}
@@ -122,7 +126,7 @@ function Batch(props: { part: QueueLine; named: boolean }) {
   // The mails something still waits from, or failed in: what else was recorded from each is said here.
   const requests = [...new Set([part.request, ...[...held, ...refused].map((item) => item.request)].filter((id): id is string => !!id))];
   const oneMail = requests.length <= 1;
-  const listed = new Set(seen.map((item) => `${item.changeset}:${item.op}`));
+  const listed = new Set(seen.flatMap((item) => [`${item.changeset}:${item.op}`, ...(item.record ? [`${item.record.kind}:${item.record.id}`] : [])]));
   // Each kind of row has its count above it where there is more than one kind, or where the title above says something else.
   const sections = [held, refused, seen].filter((rows) => rows.length > 0).length;
   const Section = props.named ? "h5" : "h4";
@@ -463,7 +467,7 @@ function NotAdded(props: { items: QueueLine[]; heading?: "h4" | "h5"; fromSaid: 
     <>
       {Heading && <Heading className={styles.heading}>{tn("queue.batch.section.refused", props.items.length)}</Heading>}
       <p className="hint" data-nothing-done="">
-        {t("queue.batch.refused_note")}
+        {t(props.items.every((item) => item.record) ? "queue.batch.refused_note_known" : "queue.batch.refused_note")}
       </p>
       <ul className={styles.items}>
         {props.items.map((item) => {
@@ -473,6 +477,7 @@ function NotAdded(props: { items: QueueLine[]; heading?: "h4" | "h5"; fromSaid: 
           return (
             <li key={item.key} className={styles.missed} data-batch-item="refused" data-item-key={item.key} tabIndex={-1} aria-label={words}>
               <span className={styles.text}>{words}</span>
+              {item.not_added && <span className={styles.from}>{notAddedWords(item.not_added, t)}</span>}
               {(from || item.evidence_source) && (
                 <span className={styles.from}>
                   {from}

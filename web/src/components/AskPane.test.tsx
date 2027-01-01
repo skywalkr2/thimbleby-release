@@ -39,6 +39,7 @@ const rc = (extra: Partial<S["RuntimeConfig"]> = {}): S["RuntimeConfig"] => ({
   heavy_day_from: 30,
   group_rows: 5,
   twin_window_minutes: 10,
+  list_rows: 25,
   time_format: "auto",
   short_wait_minutes: 5,
   time_step: 15,

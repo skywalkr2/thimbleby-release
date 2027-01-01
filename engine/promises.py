@@ -5,7 +5,7 @@ Reads, except `correct`, which applies the person's own edit."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
@@ -23,6 +23,12 @@ ENDING_NAMES = ("action.close", "action.drop", "action.move", "action.part", "qu
 def is_promise(data: dict[str, Any]) -> bool:
     """Whether an action was read as a promise: it says who it was promised to, or how it is known."""
     return bool(data.get("promised_to")) or data.get("basis") is not None
+
+
+def promised(data: Mapping[str, Any]) -> bool:
+    """Whether somebody said they would do it, outright or between the lines (`basis`). A to-do somebody only asked for
+    names whom it is for (`promised_to`) and is no promise, so nothing on screen calls it one."""
+    return data.get("basis") is not None
 
 
 @dataclass(frozen=True)
@@ -195,13 +201,14 @@ def view(store: Any, cfg: Any, action_id: str) -> dict[str, Any] | None:
     names = [people.owner(o, d) for o in owners]
     news = [
         {
+            "place": place,
             "on": n["on"],
             "text": n["text"],
             "quote": n.get("quote"),
             "delivered": bool(n.get("delivered")),
             "credited": names if n.get("delivered") else [],
         }
-        for n in sorted(d.get("news") or [], key=lambda n: str(n["on"]), reverse=True)
+        for place, n in sorted(enumerate(d.get("news") or []), key=lambda heard: str(heard[1]["on"]), reverse=True)
     ]
     return {
         "action": record.id,
@@ -212,6 +219,7 @@ def view(store: Any, cfg: Any, action_id: str) -> dict[str, Any] | None:
         "owners": [{"id": o["person"], "name": n} for o, n in zip(owners, names, strict=True)],
         "mine": people.pm is not None and any(o["person"] == people.pm for o in owners),
         "promised_to": [{"id": p, "name": people.name(p)} for p in d.get("promised_to") or []],
+        "promised": promised(d),
         "due": d.get("due"),
         "due_words": d.get("due_words"),
         "due_check": bool(d.get("due_check")),
@@ -220,6 +228,33 @@ def view(store: Any, cfg: Any, action_id: str) -> dict[str, Any] | None:
         "origin": origins(reader, "action", [action_id]).get(action_id),
         "news": news,
     }
+
+
+def not_about(store: Any, cfg: Any, action_id: str, place: int, read_version: int, now: datetime | None = None) -> str:
+    """Take one piece of news off a to-do because it is about something else: the person's own change, with Undo, and a
+    correction the assistant learns from. The message it came from stays where it came in. A part that was delivered
+    changed the to-do's words as well, so that is taken back with Undo where it was done. Returns the change's id."""
+    from engine.applier import apply_as_person
+    from engine.dispatcher import signal
+    from engine.route_words import said
+    from engine.sides import word
+
+    record = store.read().get("action", action_id)
+    heard = list(record.data.get("news") or []) if record is not None else []
+    if not 0 <= place < len(heard) or heard[place].get("delivered"):
+        raise ValueError(said("routes.nothing_to_change"))
+    gone = heard[place]
+    op = {
+        "op": "record.edit",
+        "record": {"kind": "action", "id": action_id},
+        "fields": {"news": [n for at, n in enumerate(heard) if at != place]},
+        "read_version": read_version,
+    }
+    change = apply_as_person(store, cfg, [op], word(cfg, "promises.news_off"), edit_signals="none")
+    note = f"news on this to-do that is not about it, taken off by the person: {gone['text']!r}"
+    refs = [action_id, *([gone["source"]] if gone.get("source") else [])]
+    signal(store, "edited", refs, note=note, now=now or datetime.now(UTC), changeset=change)
+    return change
 
 
 def _owners_after(owners: list[dict[str, Any]], part: str | None, owner: str) -> list[dict[str, Any]]:

@@ -123,7 +123,10 @@ async function show(brief: Brief, extra: Routes = {}, over: { unnamed?: boolean 
   return { calls, onOpenRecord, client: shown.client };
 }
 
-beforeEach(() => window.localStorage.clear());
+beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
 afterEach(() => cleanup());
 
 /** The day's one sentence at the top of the card. */
@@ -368,14 +371,26 @@ test("Done reading closes the card for that day only: nothing is drawn, its name
   expect(await screen.findByRole("heading", { level: 2, name: "Evening wrap-up" })).toBeInTheDocument();
 });
 
-test("there is no way back to a brief that isn't there: none due, or one with nothing in it", async () => {
-  window.localStorage.setItem("brief-closed:ws:morning:2026-10-20", "1");
+test("there is no way back to a brief that isn't there: none due, or one with nothing in it that was never closed", async () => {
   for (const brief of [{ ...QUIET, form: null, forms: [] }, QUIET]) {
     const calls = (await show(brief as Brief)).calls;
     await waitFor(() => expect(calls.some((c) => c.route === "GET brief")).toBe(true));
-    expect(document.querySelector("[data-brief-link], [data-brief]")).toBeNull();
+    expect(document.querySelector("[data-brief-link]")).toBeNull();
+    expect(hasBrief(brief as Brief, "ws")).toBe(false);
     cleanup();
   }
+});
+
+test("after Done reading the way back stays when the last thing in the brief is finished, and the card says so (S-3177)", async () => {
+  const user = userEvent.setup();
+  await show(told(owed(1)));
+  await user.click(await screen.findByRole("button", { name: "Done reading" }));
+  cleanup();
+  const over = told(owed(1, { closed: true }));
+  await show(over);
+  await user.click(await screen.findByRole("button", { name: "Morning brief" }));
+  expect(hasBrief(over, "ws")).toBe(true);
+  expect(sentenceOf()).toHaveTextContent("Everything this brief told you about is finished.");
 });
 
 test("the morning form is named by the time of day: Morning brief before noon, Afternoon brief after", async () => {
@@ -643,6 +658,25 @@ test("a week with no goals to propose offers to set them, and confirmed goals ar
   expect(screen.queryByRole("button", { name: "Confirm these goals" })).toBeNull();
 });
 
+test("a goal whose to-do moved, was finished or is no longer needed says so under its words (S-3155)", async () => {
+  const kept = ["Receive the floor plan", "Get the hall booked", "Close the case", "Rest"];
+  await show({
+    ...MONDAY,
+    goals: {
+      ...GOALS_PROPOSED,
+      confirmed: true,
+      goals: kept,
+      proposed: [],
+      changed: { [kept[0]!]: { state: "moved", day: "2026-10-09" }, [kept[1]!]: { state: "done" }, [kept[2]!]: { state: "dropped" } },
+    },
+  });
+  const row = async (words: string) => (await screen.findByText(words)).closest("li")!;
+  expect(await row(kept[0]!)).toHaveTextContent(/Now .*Oct 9/);
+  expect(await row(kept[1]!)).toHaveTextContent("Finished");
+  expect(await row(kept[2]!)).toHaveTextContent("No longer needed");
+  expect((await row(kept[3]!)).querySelector("[data-goal-changed]")).toBeNull();
+});
+
 test("the goals offered are the assistant's run: nothing is offered by a rule while the run is under way, held for the go, read as none or not asked yet", async () => {
   const user = userEvent.setup();
   const none = { ...GOALS_PROPOSED, proposed: [] };
@@ -655,6 +689,10 @@ test("the goals offered are the assistant's run: nothing is offered by a rule wh
   cleanup();
   await show({ ...MONDAY, goals: { ...none, offer: "empty" } });
   expect(await screen.findByText("Nothing in the week stands out as a goal. Set the ones that matter.")).toBeInTheDocument();
+  cleanup();
+  await show({ ...MONDAY, goals: { ...none, offer: "over", can_offer: true } });
+  expect(await screen.findByText("What was offered is finished or has changed. Ask again, or set your own.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Offer goals" })).toBeInTheDocument();
   cleanup();
   // With no offer made, the goals are not guessed from what is due; the person may ask the assistant for one.
   const calls = (await show({ ...MONDAY, goals: { ...none, offer: "none", can_offer: true } }, { "POST brief/goals/offer": () => ({ request: "REQ-1" }) })).calls;
@@ -1194,6 +1232,15 @@ test("the card says the day in one sentence: the first changed line with the con
   expect(sentence).not.toHaveTextContent("Not up to date");
 });
 
+test("part of a to-do that came is a sentence with what is still open, never the bare name of the part (S-3237)", async () => {
+  const part = line({ key: "since:CS-1:0", kind: "news", state: "part", text: "Send the inside proofs", detail: "The cover proofs.", person_name: "Maud Orrin", link: { kind: "action", id: "ACT-1" } });
+  const other = { ...part, key: "since:CS-2:0", text: "Order the paper", detail: "Two of the four boxes", link: { kind: "action", id: "ACT-2" } } as typeof part;
+  await show({ ...QUIET, quiet: false, coverage: READY, sections: [{ key: "changed", more: 0, lines: [part, other] }] });
+  await waitFor(() => expect(sentenceOf()).toHaveTextContent(/^Part is done: The cover proofs\. Still to do: Send the inside proofs\.$/));
+  // As a row under it, it says so too.
+  expect(await screen.findByText("Part is done: Two of the four boxes")).toBeInTheDocument();
+});
+
 test("a day with nothing changed names the next meeting to prepare for", async () => {
   await show({ ...QUIET, quiet: false, coverage: READY, sections: [{ key: "prepare", more: 0, lines: [{ ...PREPARE, related: [] }] }] });
   expect(await screen.findByText(/Next to prepare: Planning call at .*2 open commitments/)).toBeInTheDocument();
@@ -1273,6 +1320,13 @@ test("several sources behind are counted in one line beside the title, which ope
   expect(onOpenView).toHaveBeenCalledWith("briefing/morning");
 });
 
+test("mailboxes just checked whose older mail waits for the choice are never called out of date (S-3120)", async () => {
+  const mail = { source: "SRC-2", label: "Your inbox", status: "needs_action" as const, last_checked_at: READY.checked_by, why: "choice", unprocessed: 3, tied_older: 0 };
+  await show({ ...QUIET, quiet: false, coverage: { ...BEHIND, sources: [READY.sources![0], mail], gaps: ["SRC-2"] } });
+  expect(await screen.findByText("Older mail waits for your choice.")).toBeInTheDocument();
+  expect(screen.queryByText(/Not up to date/)).toBeNull();
+});
+
 test("a verified quiet morning says so on what it rests on, and is drawn; a day with nothing relevant and nothing to say is not", async () => {
   await show({ ...QUIET, coverage: READY });
   expect(await screen.findByText(/^No decisions need you right now\. Based on Mail, checked by/)).toBeInTheDocument();
@@ -1345,6 +1399,48 @@ test("a to-do finished while the card is read keeps its line, marked, and nothin
   await show(now, extra);
   await waitFor(() => expect(cardText()).toContain("drawing 4"));
   expect(cardText()).not.toMatch(/sketch 1|drawing 2/);
+});
+
+test("lines that came while the card is read are offered on it, and one press shows them with the cursor on the card's name (S-3177)", async () => {
+  const user = userEvent.setup();
+  let now = told(owed(1), owed(2));
+  const { client } = await show(now, { "GET brief": () => now });
+  await waitFor(() => expect(cardText()).toContain("drawing 2"));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.queryByRole("button", { name: /new line/ })).toBeNull();
+  now = told(owed(1), owed(2), owed(3), owed(4), line({ key: "waiting:ACT-8", kind: "waiting", text: "the measurements", person_name: "Dana Lark" }));
+  await client.invalidateQueries({ queryKey: ["brief"] });
+  const more = await screen.findByRole("button", { name: "Show 2 new lines" });
+  expect(cardText()).not.toContain("drawing 3");
+  await user.click(more);
+  await waitFor(() => expect(cardText()).toContain("drawing 4"));
+  expect(screen.queryByRole("button", { name: /new line/ })).toBeNull();
+  expect(screen.getByRole("heading", { level: 2, name: "Morning brief" })).toHaveFocus();
+});
+
+test("a reminder offer keeps its line and its button when a line before it is about the same to-do (S-3177)", async () => {
+  const offer = line({ key: "remind:ACT-2", kind: "yes", change: "reminder_offer", text: "drawing 2", when: "2026-10-20T15:00:00+00:00", day: "2026-10-20", at: "15:00", link: { kind: "action", id: "ACT-2" } });
+  await show({ ...MORNING, sections: [{ key: "risk", more: 0, lines: [owed(1), owed(2)] }, { key: "yes", more: 0, lines: [offer] }] });
+  await waitFor(() => expect(beside("Dana Lark: drawing 2")).toBe("A day late"));
+  expect(screen.getByRole("button", { name: "Remind me" })).toBeInTheDocument();
+});
+
+test("the card's first lines show once the brief and the list have each been in, though one of them is asked again meanwhile (S-3177)", async () => {
+  let asked = 0;
+  let letQueue = (_: unknown) => {};
+  const waits = new Promise((done) => (letQueue = done));
+  const { client } = await show(told(owed(1), owed(2)), {
+    "GET today/queue": () => waits,
+    // The first answer comes, and the one asked for after it never does.
+    "GET brief": () => (asked++ === 0 ? told(owed(1), owed(2)) : new Promise(() => {})),
+  }, {}, false);
+  const body = () => document.querySelector("[data-settling]");
+  await waitFor(() => expect(body()).not.toBeNull());
+  void client.invalidateQueries({ queryKey: ["brief"] });
+  await waitFor(() => expect(asked).toBe(2));
+  letQueue([]);
+  await waitFor(() => expect(body()).toBeNull());
+  expect(cardText()).toContain("drawing 2");
 });
 
 test("what the person does to the brief itself shows at once: a reminder they set is no longer offered", async () => {

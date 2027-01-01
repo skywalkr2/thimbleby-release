@@ -2,6 +2,7 @@
 // steps are done. One answer (`GET /api/setup`), so the setup line, Today's heading and its empty state never disagree.
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
+import { settingsView, type View } from "./views";
 import { useWords } from "./wording";
 
 export interface NextSetupStep {
@@ -31,6 +32,35 @@ export function useSetupSteps(): SetupStep[] {
       label: s.label || (has(`setup_step.${s.id}`) ? t(`setup_step.${s.id}`) : s.id),
       why: s.explanation || (has(`setup_step.${s.id}.explanation`) ? t(`setup_step.${s.id}.explanation`) : ""),
     }));
+}
+
+/** Whether setup is known to have a counted step left. Every way back to setup (the Help menu, Settings, You, the button on a page setup
+ * opened) is offered only then: once setup is finished each thing it does has its own place (`placeAfterSetup`). */
+export function useSetupLeft(): boolean {
+  return useSetupSteps().length > 0;
+}
+
+/** Whether setup is known to be finished: every counted step is done or left out. False until the answer has loaded, so words that say "setup"
+ * change only on an answer. */
+export function useSetupFinished(): boolean {
+  const setup = useQuery({ queryKey: ["setup"], queryFn: api.setup });
+  const counted = (setup.data?.steps ?? []).filter((s) => s.counted);
+  return counted.length > 0 && counted.every((s) => s.done || s.skipped);
+}
+
+/** Where what a step of setup does is done on its own, whether or not setup is finished. */
+const PLACES: Record<string, View> = {
+  workspace: settingsView("you"),
+  work: settingsView("business"),
+  ai: settingsView("ai"),
+  mail: settingsView("connections"),
+  backup: settingsView("backups"),
+  people: "records/people",
+};
+
+/** The place for a step; an add-on's own step, a template and a first note are under Optional extras on You. */
+export function placeAfterSetup(step: string): View {
+  return PLACES[step] ?? settingsView("you");
 }
 
 /** The step setup asks for next while any counted step is neither done nor left out, or nothing once they all are, and

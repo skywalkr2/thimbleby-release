@@ -132,7 +132,7 @@ def test_the_worker_reports_a_taken_workspace_as_a_line_to_settle(store, monkeyp
     first = Lease(store, holder="first", ttl_seconds=60)
     first.acquire()
     first.guard_writes()
-    worker = SimpleNamespace(store=store, sync_held=False, sync_lost=False)
+    worker = SimpleNamespace(store=store, sync_held=False, sync_lost=False, sync_newer=False)
     assert Worker.handover_state(worker) is None
     _later(monkeypatch, 10)
     other = Store(store.path)

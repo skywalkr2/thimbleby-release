@@ -117,16 +117,24 @@ class Found(list[Hit]):
         #: Whether the request held no word to search by, only the language's plainest ones, and no id.
         self.no_words = no_words
 
-    def caveats(self) -> list[str]:
-        """What to say with the results, or instead of "nothing matches": each a sentence."""
+    def caveats(self, shown: bool | None = None) -> list[str]:
+        """What to say with the results, or instead of "nothing matches": each a sentence. `shown` is whether any result
+        is given with them, when that differs from whether the search found any."""
         said = []
         if self.no_words:
             said.append("Nothing was searched: the words asked for are only everyday ones. Use a name or a topic.")
         if self.unsearched:
-            older = f"{self.unsearched} older one{'s were' if self.unsearched != 1 else ' was'}"
+            older = f"{self.unsearched} older message{'s were' if self.unsearched != 1 else ' was'} not"
+            # What was found may settle the question by itself; whether it does is for the reader to judge.
+            answered = (
+                "When what was found answers the question, don't mention this. When it doesn't, say"
+                if (bool(self) if shown is None else shown)
+                else "Say"
+            )
             said.append(
-                f"Not everything was searched: only the newest {MAX_INPUTS} past inputs were looked through, and "
-                f"{older} not. Say so rather than that there is nothing."
+                f"Not everything was searched: the newest {MAX_INPUTS} messages and notes were looked through, and "
+                f"{older}. {answered} in plain words that older messages weren't looked through, never that there is "
+                "nothing."
             )
         return said
 
@@ -763,7 +771,7 @@ def line_of(hit: Hit, day: str = "") -> str:
 
 def render(hits: list[Hit], query: Query, number: int, left: int) -> str:
     """Results as the request part of the next run: one line per result, outside material marked, and what is left."""
-    where = ", ".join(query.kinds)
+    where = ", ".join("messages and notes" if kind == "inputs" else kind for kind in query.kinds)
     what = " ".join(part for part in (f"“{query.words}”" if query.words else "", " ".join(query.ids)) if part)
     lines = [f"# Search results (search {number})", f"You searched for {what or 'nothing in particular'} in {where}."]
     caveats = hits.caveats() if isinstance(hits, Found) else []
@@ -781,6 +789,6 @@ def render(hits: list[Hit], query: Query, number: int, left: int) -> str:
 
 
 def _label(hit: Hit) -> str:
-    names = {"source": "past input", "glossary_entry": "glossary entry", "routing_entry": "routing entry"}
+    names = {"source": "message or note", "glossary_entry": "glossary entry", "routing_entry": "routing entry"}
     label = names.get(hit.record_kind, hit.record_kind.replace("_", " "))
     return f"{label}, project {hit.project}" if hit.project else label

@@ -317,13 +317,17 @@ def header(env, request: str, message: dict) -> None:  # noqa: F811
         (NO, "oak@example.org", True, "held"),  # somebody else of the company
         ("We can't say yet whether we offer a full copyright transfer.", WREN, True, "held"),
         ("We don't sell mugs.", WREN, True, "held"),
+        # S-3221: the answer is put off in the sentence after the one that is quoted
+        (f"{NO}|I'm looking into what one would cost and will get back to you on Friday.", WREN, True, "held"),
     ],
 )
 def test_a_no_from_the_one_asked_answers_what_was_asked(post, said, sender, follows, ends):
     env, known = post  # noqa: F811
     _, _, store = env
     item = asked_about_rights(env, known)
-    request = arrives(env, mail(f"Help desk <{sender}>", ME, said, "[Covers] Request #48213", NOW), proved=True)
+    said, *more = said.split("|")
+    text = "\n\n".join([said, *more])
+    request = arrives(env, mail(f"Help desk <{sender}>", ME, text, "[Covers] Request #48213", NOW), proved=True)
     header(env, request, {"references": ["<asked@example.com>"] if follows else []})
     outcomes = run(env, request, [{"op": "action.close", "id": item, "evidence": {"quote": said}}])
     assert statuses(outcomes) == [ends], why(outcomes)
@@ -425,13 +429,16 @@ def test_what_was_asked_is_due_a_nudge_after_the_usual_wait(post):
     [
         (f"Inkwell <{COMPANY}>", False),  # the same address wrote both
         ("Inkwell <hello@example.net>", True),  # another one's name is only the same word
+        # S-3221: so is one that was also sent to the real one's address
+        (f"Inkwell <hello@example.net>|{ME}, {COMPANY}", True),
     ],
 )
 def test_a_company_put_on_file_from_mail_isnt_asked_about_any_more(post, later, asked):
     env, known = post  # noqa: F811
     _, cfg, store = env
     known += [contact(COMPANY, "Inkwell", to=0), contact("hello@example.net", "Inkwell", to=0)]
-    outcomes = run(env, arrives(env, mail(later, ME, PROMISE), proved=True), [owed(cfg)])
+    sender, _, to = later.partition("|")
+    outcomes = run(env, arrives(env, mail(sender, to or ME, PROMISE), proved=True), [owed(cfg)])
     assert statuses(outcomes) == ["held"], why(outcomes)
     assert len(who_asks(store)) == 1
     known[0] = contact(COMPANY, "Inkwell", to=1)

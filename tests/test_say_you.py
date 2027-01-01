@@ -45,6 +45,14 @@ def say(env):  # noqa: F811
         ("{first} asked them to send her the form.", "You asked them to send you the form."),
         # Somebody else is in the sentence, so who "he" is can't be told.
         ("{first} met a friend and his dog.", "You met a friend and his dog."),
+        (
+            "{first} agreed with the tenant that he leaves on May 1.",
+            "You agreed with the tenant that he leaves on May 1.",
+        ),
+        (
+            "{first} booked the photographer, and he comes at noon.",
+            "You booked the photographer, and he comes at noon.",
+        ),
         ("{first} wrote to Gideon about his order.", "You wrote to Gideon about his order."),
         ("After Gideon called, {first} sent his order.", "After Gideon called, you sent his order."),
         ("{first} says he's away on Friday.", "You say he's away on Friday."),

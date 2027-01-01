@@ -7,8 +7,8 @@ list is read: no record changes). Opened (`detail`), it names every single step 
 now, so a fact, a field, an item, a thing learned and a question asked are all there with their own way back. Reading it
 changes nothing; **View source** opens the input the result cites, read-only, at the quote the item rests on.
 
-What the engine settled of what the assistant had learned is listed the same way (`_settled_learning`), so nothing about
-it is only in a log.
+What the engine settled of what the assistant had learned is listed the same way (`_settled_learning`), and so are the
+facts brought together in the one look at what was on file twice (`engine.facts_tidy`), so neither is only in a log.
 
 **Ask to reconsider** starts one rerun of that work, named after it: a new request that redoes the result (as a
 send-back does, with the earlier work as its `previous`), recorded as a signal. While that rerun waits for a go, is
@@ -28,6 +28,7 @@ from typing import Any, Literal
 from engine import (
     change_account,
     change_rows,
+    facts_tidy,
     knowledge,
     redo,
     reversal,
@@ -138,8 +139,9 @@ def is_result(
 ) -> tuple[Any, dict[str, Any]] | None:
     """The request's changeset and the request's data when it is a result: finished work on something that came in or
     that the person handed over or asked for (an edit they made on a screen themselves is not the assistant's work), or
-    what the engine settled of what was learned, with a step to show, that What changed would list
-    (`change_rows.hidden`). `changes` holds the changes already read, by id, for a caller that read them together."""
+    what the engine settled of what was learned or brought together of what was known twice, with a step to show, that
+    What changed would list (`change_rows.hidden`). `changes` holds the changes already read, by id, for a caller that
+    read them together."""
     d = request.data
     if d.get("state") not in ("done", "review") or not d.get("changeset") or d.get("dismissed"):
         return None
@@ -149,7 +151,7 @@ def is_result(
     origin = d.get("origin")
     if origin == "pm" and not (d.get("source") or cs.data.get("run")):
         return None
-    if origin not in ("input", "pm") and not _settled_learning(cs.data):
+    if origin not in ("input", "pm") and d.get("task") != facts_tidy.TASK and not _settled_learning(cs.data):
         return None
     if change_rows.hidden(d, cs.data, cfg) or not _items(cs.data):
         return None
@@ -184,8 +186,8 @@ def results(
     query: str = "",
 ) -> list[dict[str, Any]]:
     """Every result, newest first, left out when it is older than `watch.handled_keep_days`. With a `side`, only what
-    came from a source serving that side (`sides.watch_source_in_side`); `query` keeps the results whose words (title,
-    sentence, source, items) hold every word of it."""
+    came from a source serving that side (`sides.watch_source_in_side`) or is about a project on it; `query` keeps the
+    results whose words (title, sentence, source, items) hold every word of it."""
     now = now or datetime.now(UTC)
     view = store.read()
     cutoff = kept_since(cfg, now)
@@ -216,7 +218,13 @@ def results(
         source = sources.get(d["source"]) if d.get("source") else None
         watched = (source.data.get("watched") if source is not None else None) or {}
         source_id = watched.get("source")
-        if side is not None and not sides.watch_source_in_side(view, cfg, source_id, side):
+        # What no input brought is on the side of the project it is about.
+        own_side = (
+            sides.side_of_project(view, cfg, d["about"]["id"])
+            if d["task"] == facts_tidy.TASK and d.get("about")
+            else None
+        )
+        if side is not None and own_side != side and not sides.watch_source_in_side(view, cfg, source_id, side):
             continue
         items = _items(cs.data)
         if source_id and source_id not in side_of:
@@ -235,7 +243,7 @@ def results(
             "named": [asdict(n) for n in told.named],
             "source": labels.get(source_id or "", source_id or ""),
             "source_id": source_id,
-            "side": side_of[source_id] if source_id else None,
+            "side": side_of[source_id] if source_id else own_side,
             "at": str(d["created_at"]),
             "steps": len(items),
             "standing": standing(cs.data),

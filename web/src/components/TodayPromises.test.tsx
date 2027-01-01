@@ -41,7 +41,7 @@ const promise = (): S["PromiseView"] => ({
   quote: "I will send the floor plan by Tuesday.",
   owners: [{ id: "PER-2", name: "Robin Sample" }],
   mine: false,
-  promised_to: [{ id: "PER-1", name: "Ana Person" }],
+  promised_to: [{ id: "PER-1", name: "Ana Person" }], promised: true,
   due: "2026-10-13",
   due_words: "by Tuesday",
   due_check: false,
@@ -321,6 +321,13 @@ test("a promise said again with a new date keeps only the new words on the line;
   const row = await rowOf("Move 'Send the floor plan' to October 30?");
   expect(row).toHaveTextContent("“I will send the floor plan by October 30.”");
   expect(row).not.toHaveTextContent("Said before");
+});
+
+test("a yes to a cancellation says it was called off, never that it is done (S-3134)", async () => {
+  const user = userEvent.setup();
+  show([ending({ ask: "step", step: "event_cancel", item: "Glass Orchard delivery" })], { "POST changesets/CS-1/ops/0/release": () => ({ ok: "CS-1" }) });
+  await user.click(await screen.findByRole("button", { name: "Call it off" }));
+  expect(await screen.findByText("Called off: 'Glass Orchard delivery'")).toBeInTheDocument();
 });
 
 test("Close it releases the ending and says what happened, with Undo", async () => {

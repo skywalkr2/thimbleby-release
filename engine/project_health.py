@@ -29,9 +29,11 @@ def read(
     target: str | None,
     today: date,
     quiet_after_weeks: int,
+    finished: bool = False,
 ) -> Health:
     """The health of one project. `meaning` is what its typed status means (none when it has no status); a finished
-    project, and one whose status already says it is at risk or blocked, never disagrees."""
+    project, and one whose status already says it is at risk or blocked, never disagrees. `finished`
+    says that a day it was published, launched or done is on file, so its target day is met and no longer passed."""
     quiet: int | None = None
     if last_change:
         try:
@@ -39,7 +41,7 @@ def read(
         except ValueError:
             quiet = None
     passed = False
-    if target:
+    if target and not finished:
         try:
             passed = date.fromisoformat(str(target)) < today
         except ValueError:

@@ -77,7 +77,6 @@ const view = (tab: Tab, group: Grouping) => {
     query: "",
     item: null,
     kept_days: 30,
-    page_rows: 25,
     more_groups: 0,
     counts,
     kinds: [...new Set(rows.map((r) => r.item))].map((item) => ({ item, count: rows.filter((r) => r.item === item).length })),
@@ -171,7 +170,6 @@ test("S-1265, S-1266: 90 sales messages from 30 senders fit in under two screens
         query: "",
         item: null,
         kept_days: 30,
-        page_rows: 25,
         more_groups: 0,
         counts: { work: 0, set_aside: tab === "set_aside" ? SALE_ROWS.length : 0, read: 0 },
         kinds: [{ item: "mail", count: SALE_ROWS.length }],
@@ -199,16 +197,26 @@ test("S-1265, S-1266: 90 sales messages from 30 senders fit in under two screens
   const group = page.locator("[data-group='kind:sales']");
   await expect(group).toBeVisible(LOADED);
   if ((await group.locator("> h2 button").getAttribute("aria-expanded")) === "false") await group.locator("> h2 button").click();
-  // Five senders at first, then all thirty with the groups shut.
+  // A page of senders, each one line with its messages shut, and the rest of the thirty on the next page.
   const senders = group.locator("[data-senders] > li[data-sender]");
-  await expect(senders).toHaveCount(5);
-  await group.getByRole("button", { name: "Show 25 more senders" }).click();
-  await expect(senders).toHaveCount(SHOPS);
-  const height = await group.evaluate((el) => el.getBoundingClientRect().height);
+  const PAGE = 25;
+  await expect(senders).toHaveCount(PAGE);
+  const text: string[] = [];
+  const read = async () => text.push(...(await senders.evaluateAll((els) => els.map((e) => (e as HTMLElement).innerText))));
+  const tall = () => group.evaluate((el) => el.getBoundingClientRect().height);
+  await read();
+  let height = await tall();
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(senders).toHaveCount(SHOPS - PAGE);
+  await read();
+  // The group's heading stands again on the second page: only its rows are added.
+  height += await group.locator("[data-senders]").evaluate((el) => el.getBoundingClientRect().height);
+  await page.getByRole("button", { name: "Previous page" }).click();
+  await expect(senders).toHaveCount(PAGE);
   const screen = 1000;
   console.log(`set-aside list height with the groups shut: ${Math.round(height)}px (a screen is ${screen}px)`);
   expect(height, "30 senders fit under two screens").toBeLessThan(2 * screen);
-  const text = await senders.evaluateAll((els) => els.map((e) => (e as HTMLElement).innerText));
+  expect(text).toHaveLength(SHOPS);
   for (const line of text) {
     expect(line, "no row holds an address").not.toContain("@");
     expect(line, "no row holds the reason").not.toMatch(/sorted it|Set aside because|never sent/i);

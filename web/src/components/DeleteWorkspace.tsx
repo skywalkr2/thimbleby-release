@@ -20,6 +20,7 @@ const STAYS: Partial<Record<S["EraseItemView"]["kind"], string>> = {
   synced_folder: "erase.stays",
   backup_place_away: "erase.stays_away",
   backup_place_earlier: "erase.stays_earlier",
+  unowned_backup: "erase.stays_unowned",
   set_aside_folder: "erase.stays_set_aside",
 };
 

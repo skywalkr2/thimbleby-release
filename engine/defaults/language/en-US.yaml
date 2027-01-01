@@ -182,6 +182,9 @@ move_words:
   and_half: [and a half]
   more: [more, whole, full]
   it: [it, that one, this one]
+# Words in an answer about a message that plainly say it is from who it says, or is wanted.
+yes_words: ['yes', yeah, yep, yup, sure, correct, right, real, genuine, legit, legitimate, "that's them", that is them, "that's him",
+  "that's her", "it's them", it is them, "that's my", "it's my", i know them, i know him, i know her]
 # Words that take a value away, and the words that say which field, or which yes, a note asks about.
 clearing_words: [remove, removed, clear, cleared, delete, scrap, drop, take off, taken off, take out, no longer, stop, stopped,
   stops, untie, unlink]
@@ -376,6 +379,8 @@ secrets:
   # How the keys services give out begin, in their exact capitals.
   key_starts: [sk-, sk_, rk_, pk_, ghp_, gho_, ghu_, ghs_, ghr_, github_pat_, glpat-, xoxa-, xoxb-, xoxp-, xoxr-, xoxs-, xapp-, AKIA, ASIA, AIza, ya29,
     hf_, npm_, pypi-, dop_v1_, shpat_, shpss_, whsec_, SG., key-, AGE-SECRET-KEY-]
+  # Words for a service's key that people give a name ("the API key Release Test").
+  named_key_labels: [api key, api keys, access key, access token, api token, deploy key, personal access token]
   # The names of the parts of a link that carry a token or a password ("?token=...").
   link_names: [token, access_token, id_token, refresh_token, auth_token, auth, key, api_key, apikey, api-key, code, sig, signature, secret,
     client_secret, session, sessionid, sid, ticket, otp, pwd, passwd, password, pass]
@@ -423,8 +428,8 @@ to_you:
   # What the person is called in words that aren't said to them.
   person_words: [the user]
   # Words right after one of those that show it is the person who is meant ("sent the user a form", never "the user guide").
-  after_person: [to, and, or, but, in, "on", for, with, by, from, at, about, of, as, a, an, the, that, who, will, can, may, must, should,
-    would, could, had, did, bought, sent, got, paid, made, wrote, said, told, asked, went, took, gave, when, if, because, until, before, after]
+  after_person: [to, and, or, but, in, out, into, onto, "off", tomorrow, tonight, "on", for, with, by, from, at, about, of, as, a, an, the,
+    that, who, will, can, may, must, should, would, could, had, did, bought, sent, got, paid, made, wrote, said, told, asked, went, took, gave, when, if, because, until, before, after]
   # A verb as it goes with a name, and as it goes with "you".
   verbs: [is are, was were, has have, does do, goes go, isn't aren't, wasn't weren't, hasn't haven't, doesn't don't, wants want, needs need,
     owes owe, owns own, pays pay, plans plan, prefers prefer, likes like, uses use, lives live, works work, follows follow, collects collect,
@@ -436,7 +441,12 @@ to_you:
   pronouns: [he you, she you, him you, his your, her you/your, himself yourself, herself yourself]
   # Words for people: a sentence that holds one may mean them by "he" or "she", so its words stay.
   somebody_else: [friend, man, woman, guy, boy, girl, someone, somebody, anyone, person, colleague, partner, client, customer, seller,
-    buyer, author, writer, owner, lawyer, accountant, agent, editor, child, baby, parent]
+    buyer, author, writer, owner, lawyer, accountant, agent, editor, child, baby, parent, tenant, landlord, lodger, neighbor, neighbour,
+    roommate, flatmate, contractor, builder, plumber, electrician, painter, carpenter, designer, photographer, illustrator, translator,
+    narrator, artist, musician, doctor, dentist, nurse, therapist, vet, teacher, tutor, coach, driver, courier, cleaner, gardener,
+    sitter, manager, boss, director, assistant, employee, worker, intern, candidate, applicant, student, pupil, patient, guest, visitor,
+    host, supplier, vendor, reader, reviewer, hero, character, brother, sister, son, daughter, mother, father, mom, mum, dad, wife,
+    husband, uncle, aunt, cousin, nephew, niece, grandmother, grandfather, grandma, grandpa, dog, puppy, cat, kitten, horse, pet]
   # Words a part of a sentence starts with, right before who does what.
   clause_words: [that, because, when, if, while, since, until, after, before, once, where, whether, as, so, but, and, though, although, which, what,
     how, sure, confirm, check]
@@ -472,6 +482,9 @@ due_ordinal_suffixes: [st, nd, rd, th]
 # Words that tie a due to something that happens, so it has no date ("once the keys arrive").
 due_condition_words: [once, after, before, when, whenever, until, till, if, unless, upon, as soon as, of receiving,
   of receipt, sometime, soon, eventually]
+# Due words that name no day at all: a to-do keeps them and gets no date.
+due_vague_words: [soon, very soon, shortly, eventually, sometime, sometime soon, at some point, in a bit, in a while,
+  in due course, before long, later, at a later date, when you can, when you get a chance, whenever you can]
 # Of those, the ones that put a promise on hold from the start.
 due_hold_words: [once, after, when, whenever, until, till, if, unless, upon, as soon as, of receiving, of receipt]
 # Of those, the ones after which a calendar entry may be named ("before the print sync").
@@ -493,8 +506,10 @@ title_day_hint_words:
 message_request_verbs: [draft, write, compose, prepare, send]
 message_request_nouns: [message, email, e-mail, reply, mail, text, letter, note, reminder]
 code_label_words: [room, suite, floor, level, gate, seat, row, table, page, unit, apt, ste, terminal, platform, usd, eur, gbp, cad, aud, nzd, jpy, chf, cny, inr, mxn, brl]
-code_lead_words: [confirmation, booking, reservation, order, reference, ref, conf, ticket, itinerary, invoice]
+code_lead_words: [confirmation, booking, reservation, order, purchase, reference, ref, conf, ticket, itinerary, invoice]
+second_number_words: [reference, ref, confirmation, conf, invoice, tracking, refund]
 case_lead_words: [request, case, ticket, claim, dispute, inquiry, enquiry, complaint, incident]
+other_number_words: [account, customer, member, membership, policy, meter, phone, telephone, tel, mobile, cell, fax, call, ring]
 message_request_alone: [email, e-mail, text, reply to, message, write]
 message_request_not: [write down, note down, jot down, mail merge, text for, text of, note to remember, note to self, note for myself, a note of]
 hold_request_words: [hold, park, pause, on ice, wait on, wait for, don't send, do not send, don’t send]
@@ -526,6 +541,9 @@ answer_later_fill_words:
   polite: [please, thanks, thank you]
   meeting: [meeting, the, our]
   not_yet: [not yet, not just yet]
+  cannot_say: [can't answer yet, cannot answer yet, can't answer this yet, can't answer that yet, can't say yet, cannot say yet,
+    can't tell yet, don't know yet, do not know yet, not sure yet, no news yet, nothing yet, too early to say, too soon to say]
+  cannot_say_beside: [i, we, it, still, sorry, just, this, that, "it's", is]
 # The words of an answer that says the person doesn't know what a word means, and those that may stand beside them.
 not_known_words:
   phrases: [i don't know, i do not know, don't know, do not know, dont know, dunno, idk, no idea, no clue, i'm not sure, i am not sure,
@@ -561,6 +579,7 @@ due_phrase_words:
   weeks: [weeks, week]
   one: [a]
   time_leads: [at, by, around, about]
+  emphasis: [very, damn, damned, darn, goddamn, bloody, freaking, frigging, fucking, effing]
 # The number words read in "within two working days", each with its number.
 due_number_words: {one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12}
 # Time zone abbreviations and plain names, and the zone each names ("5pm ET").
@@ -619,6 +638,8 @@ closed_words: [close, closed, closing, close out, closed out]
 unsure_words: [maybe, perhaps, might, may be, may have, may not, could, would, should, probably, possibly, likely, if, unless, whether, almost, nearly, not yet, partly, hopefully, hope, i think, think, guess, proposed, propose, suggest, tentative, tentatively, wondering, depends, subject to, let me know]
 # Words that speak of something still to come, so a message that holds one doesn't say it is done.
 not_yet_words: [will, i'll, we'll, they'll, he'll, she'll, you'll, it'll, that'll, shall, going to, to be, get, getting, once, when, until, after, about to, expect, expected, plan to, plans to, planning to, need, needs, must, has to, have to, had to, please, can you, make sure, ensure, waiting, awaiting, soon]
+# Words that put an answer off: a reply that holds one hasn't given it yet, whatever else it says.
+answer_put_off_words: [get back to you, getting back to you, come back to you, let you know, looking at it, looking at this, looking into, look into it, look into this, checking with, will check, i'll check, we'll check, more soon, more information soon, hear from us, hear from me, in due course, as soon as we can, as soon as i can]
 # Words that speak of a part of something or of its rest, so a message that holds one doesn't say the whole of it is done.
 part_words: [the first, some of, most of, part of, half of, half the, the rest, the last one, the others, remaining, still missing, to follow]
 # Words that say a project has ended.
@@ -632,6 +653,8 @@ dated_deadline_words: [due, deadline]
 dated_renewal_words: [renew, renews, renewing, renewal, auto-renews]
 # Words that make a date an expiry.
 dated_expiry_words: [expire, expires, expiring, expiry, expiration]
+# Words that say something ends, closes or begins on a date: what a saved day's short title may end on.
+dated_end_words: [ends, ending, closes, closing, runs out, stops, lapses, starts, begins, opens]
 # Words that make a sentence's date doubtful, so the sentence is not read as a fact.
 dated_doubt_words: [not, ignore, superseded, incorrect, previous, formerly, may, might, could, if, proposed,
   estimated, tentative, subject to, unless, would]
@@ -647,6 +670,10 @@ receipt_next_words: [next, upcoming, following, future, second, third, another, 
 receipt_earlier_words: [last, previous, prior, earlier, former]
 # Plain words that may stand in the line of a bill beside its amount, its number and its day.
 receipt_line_words: [a, an, the, this, your, our, is, was, are, of, for, 'on', by, in, to, at, and, with, from, be, will, has, have, been, it, date, issue, issued, day, usd, eur, gbp, cad, aud, nzd]
+# Words that say a line is a payment, and never which one.
+payment_words: [pay, pays, paying, payment, payments, autopay, auto-pay, subscription]
+# Words that say money is coming back, so the line is never the same one as a payment of that amount.
+money_back_words: [refund, refunds, refunded, reimbursement, reimbursed, credited]
 
 # Settings search: words a person may type that no setting uses, each with the words that find the same things. A typed
 # word finds everything whose label, description or page name holds one of its words, besides what holds the typed word

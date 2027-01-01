@@ -22,6 +22,8 @@ export interface Shown {
   line?: Line;
   /** For a row of the week ahead: the page it opens. */
   href?: string;
+  /** The line asks something of its own, so it shows even when a line before it is about the same thing. */
+  asks?: boolean;
 }
 
 export interface ShownGroup {
@@ -69,13 +71,13 @@ export function recordOf(line: Line): string | null {
 }
 
 /** The groups with each record in the first of them that has it, and nothing the sentence says already. Another change to the thing the
- * sentence is about stays in the sentence's own group: it is news of its own. */
+ * sentence is about stays in the sentence's own group: it is news of its own. A line that asks something of its own always stays. */
 export function withoutRepeats(groups: ShownGroup[], lead: Shown | null, said: readonly string[] = []): ShownGroup[] {
   const seen = new Set<string>(lead?.record ? [lead.record] : []);
   const out: ShownGroup[] = [];
   for (const group of groups) {
     const own = !!lead && group.lines.some((x) => x.key === lead.key);
-    const lines = group.lines.filter((x) => x.key !== lead?.key && !said.includes(x.key) && !(x.record && seen.has(x.record) && !(own && x.record === lead.record)));
+    const lines = group.lines.filter((x) => x.key !== lead?.key && !said.includes(x.key) && !(!x.asks && x.record && seen.has(x.record) && !(own && x.record === lead.record)));
     for (const x of lines) if (x.record) seen.add(x.record);
     if (lines.length > 0 || group.more > 0) out.push({ ...group, lines });
   }
@@ -95,6 +97,21 @@ export function opening(groups: ShownGroup[], most = MOST_LINES): { groups: Show
   });
   const hidden = count(groups) - count(shown);
   return hidden <= 1 ? { groups, hidden: 0 } : { groups: shown, hidden };
+}
+
+/** Kinds that say how things stand, or what the person did themselves: one that turns up while the card is read is no news. */
+const STANDING = new Set(["on_today", "carried", "carried_late", "moved_ahead", "waiting"]);
+
+/** The lines of the brief that are open now. */
+const openLines = (data: Brief): Line[] => data.sections.flatMap((s) => s.lines).filter((x) => !x.closed);
+
+/** Every line a brief has now, by key: what the card was drawn from. */
+export const linesOf = (data: Brief): string[] => openLines(data).map((x) => x.key);
+
+/** How many of the lines the card would draw now came after the ones it was drawn from. */
+export function newSince(now: ShownGroup[], lead: Shown | null, had: ReadonlySet<string>): number {
+  const lines = [...(lead ? [lead] : []), ...now.flatMap((g) => g.lines)].flatMap((x) => (x.line ? [x.line] : []));
+  return new Set(lines.filter((x) => !had.has(x.key) && !STANDING.has(x.kind) && !(x.kind === "done" && x.you)).map((x) => x.key)).size;
 }
 
 const NEWS = new Set(["news", "moved", "requested_action", "invitation"]);

@@ -1,12 +1,12 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useSortingCostWords } from "./sorting-cost";
+import { useDayCostWords, useSortingCostWords } from "./sorting-cost";
 import { WordingProvider } from "./wording";
 import { api } from "./api";
 
 const wrap = ({ children }: { children: ReactNode }) => (
-  <WordingProvider>
+  <WordingProvider base={{ assistant: "Reginald" }}>
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{children}</QueryClientProvider>
   </WordingProvider>
 );
@@ -22,6 +22,14 @@ afterEach(() => vi.restoreAllMocks());
 
 test("a pay-per-use account's day is an estimate in money for the day's messages", async () => {
   expect(await words({ kind: "money", messages: 60, runs: 3, estimate_usd: 0.4, measured: true })).toBe("Sorting about 60 messages a day costs about $0.40. Reading the ones that matter and working on them costs more, up to your limit for the day.");
+});
+
+test("from the third day with work, the sorting's cost stands beside what my own days cost (S-3112)", async () => {
+  const day = { kind: "money", messages: 60, runs: 3, measured: true, day_usd: 0.85, days: 5 };
+  expect(await words({ ...day, estimate_usd: 0.4 })).toBe("Sorting about 60 messages a day costs about $0.40. Everything Reginald did cost about $0.85 a day over your last 5 days with work.");
+  expect(await words({ ...day, estimate_usd: 0.001 })).toBe("Sorting about 60 messages a day costs less than a cent. Everything Reginald did cost about $0.85 a day over your last 5 days with work.");
+  const { result } = renderHook(() => useDayCostWords(), { wrapper: wrap });
+  await waitFor(() => expect(result.current).toBe("Everything Reginald did cost about $0.85 a day over your last 5 days with work."));
 });
 
 test("a plan's day is runs a day from the plan, with no money", async () => {

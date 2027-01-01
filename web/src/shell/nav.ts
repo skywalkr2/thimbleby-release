@@ -2,15 +2,16 @@
 // Work (its tab is `work`) or Records (`people`). Panels for Settings and Today do not appear here. What waits to go out is
 // a tab of Follow-ups, and Connections and Add-ons are sections of Settings, so none of the three has an entry. An entry with
 // something waiting for the person shows how many, and says in words what the number counts: Today's come from its own
-// lines, the others from the one answer of what waits on each screen.
+// lines, the others from the one answer of what waits on each screen. Under a side chosen in the header each number is that
+// side's, as its page is.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api, type S } from "../lib/api";
 import { panelView, type View } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { useTodayCount } from "../lib/today";
-import { useWaiting } from "../lib/waiting";
-import { useSides, useStableJustMe } from "../lib/sides";
+import { useWaiting, waitingUnder } from "../lib/waiting";
+import { useSideFilter, useSides, useStableJustMe } from "../lib/sides";
 import { recordView } from "../lib/views";
 import type { IconName } from "../ui/Icon";
 
@@ -104,7 +105,11 @@ export function useNav(): NavModel {
   const { t, tn } = useWords();
   const panels = useStablePanels();
   const waiting = useWaiting();
-  const needsYou = useTodayCount();
+  // Each number is what its page shows under the side the person chose in the header, so the menu and the page say the same.
+  const { picked } = useSideFilter();
+  const needsYou = useTodayCount(picked);
+  const followUps = waitingUnder(waiting?.followups, picked);
+  const toDos = waitingUnder(waiting?.open, picked);
   const { personal } = useSides();
   const justMe = useStableJustMe();
   const plugin = (tab: string, group: "work" | "records"): NavEntry[] =>
@@ -132,8 +137,8 @@ export function useNav(): NavModel {
       // A number in the menu is something that waits for the person, never what was done for them: those lists have none.
       // One entry for what the assistant did; its three tabs (Since yesterday, Changes, Set aside) are inside it.
       { view: "work/changed", label: t("nav.did"), icon: "inbox" },
-      { view: "work/followups", label: t("nav.followups"), icon: "send", count: some(waiting?.followups.total), countWords: waiting?.followups.total ? tn("nav.count.followups", waiting.followups.total) : undefined },
-      { view: "work/open", label: t("nav.open"), icon: "check", count: some(waiting?.open.total), countWords: waiting?.open.total ? tn("nav.count.open", waiting.open.total) : undefined },
+      { view: "work/followups", label: t("nav.followups"), icon: "send", count: some(followUps), countWords: followUps ? tn("nav.count.followups", followUps) : undefined },
+      { view: "work/open", label: t("nav.open"), icon: "check", count: some(toDos), countWords: toDos ? tn("nav.count.open", toDos) : undefined },
       ...wait,
       ...plugin("work", "work"),
     ],

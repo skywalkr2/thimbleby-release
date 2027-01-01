@@ -16,12 +16,13 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from api.app import create_app
-from engine import contact_tally
+from engine import contact_tally, sides
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.applier import PROJECT_WAITS, apply_as_person, release, undo, unrelease_held
 from engine.dispatcher import process
 from engine.intake import hand_in
+from engine.names import People
 from engine.next_steps import (
     NewPersonForm,
     add_new_person,
@@ -74,9 +75,9 @@ def answers(*ops: dict) -> None:
     set_responder(lambda task: json.dumps({"summary": "Done.", "ops": list(ops)}))
 
 
-def run(env, pasted: str) -> str:
+def run(env, text: str, *, typed: bool = False) -> str:
     ws, cfg, store = env
-    handed = hand_in(ws, store, note="", pasted=pasted, now=NOW)
+    handed = hand_in(ws, store, note=text if typed else "", pasted="" if typed else text, now=NOW)
     return process(ws, store, cfg, Router(cfg, store, env={}), handed.request, now=NOW)
 
 
@@ -104,11 +105,12 @@ def two_actions_for(name: str) -> list[dict]:
     ]
 
 
-def held_for_a_stranger(env, *extra: dict) -> tuple[str, str]:
-    """A run whose two to-dos name someone unknown: the changeset and its one question."""
+def held_for_a_stranger(env, *extra: dict, typed: bool = False) -> tuple[str, str]:
+    """A run whose two to-dos name someone unknown, from pasted text or a note the person typed: the changeset and its
+    one question."""
     _, _, store = env
     answers(*two_actions_for(STRANGER), *extra)
-    cs_id = run(env, RAW)
+    cs_id = run(env, RAW, typed=typed)
     first, second = outcomes(store, cs_id)[:2]
     assert first["status"] == second["status"] == "applied" and first["question"] == second["question"]
     return cs_id, first["question"]
@@ -296,6 +298,52 @@ def test_the_new_person_routes_prefill_answer_and_undo_in_order(api):
         assert client.post(f"/api/changesets/{change}/undo", json={}).json()["skipped"] == []
     assert people_named(store, STRANGER) == []
     assert client.post("/api/questions/Q-404/new-person", json={"full_name": "A"}).status_code == 404
+
+
+@pytest.fixture
+def sided(tmp_path):
+    """The api on a workspace with a side beside Personal."""
+    ws = init_workspace(tmp_path / "ws", template=DEMO_B, git=False)
+    cfg = ws.config(env={}, flags={"storage.backups.automatic": False, "workspace.project.business": PROJECT["id"]})
+    app = create_app(ws, cfg, TOKEN, ui_dist=tmp_path / "no-ui", start_worker=False)
+    with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
+        yield client, app.state.store, ws, cfg
+    set_responder(None)
+
+
+def test_a_new_person_goes_on_the_side_given_with_them_which_files_what_waited_and_undo_takes_it_all_back(sided):
+    client, store, ws, cfg = sided
+    cs_id, qid = held_for_a_stranger((ws, cfg, store), typed=True)
+    todos = [o["records"][0]["id"] for o in outcomes(store, cs_id)[:2]]
+    side = PROJECT["id"]
+    assert [data(store, "action", t).get("project") for t in todos] == [None, None]
+    wrong = client.post(f"/api/questions/{qid}/new-person", json={"full_name": STRANGER, "sides": ["PRJ-404"]})
+    assert wrong.status_code == 409 and people_named(store, STRANGER) == []  # nothing is half done
+
+    done = client.post(f"/api/questions/{qid}/new-person", json={"full_name": STRANGER, "sides": [side]}).json()
+    assert done["placed"] and done["filed"] == 2
+    assert sides.sides_of_person(store.read(), cfg, People(store, cfg), done["person"]) == [side]
+    for todo in todos:
+        saved = data(store, "action", todo)
+        assert saved["project"] == side and [o["person"] for o in saved["owners"]] == [done["person"]]
+
+    assert client.post(f"/api/changesets/{done['placed']}/undo", json={}).json()["skipped"] == []
+    assert client.post(f"/api/questions/{qid}/answer/undo").status_code == 200
+    for change in done["undo"]:
+        assert client.post(f"/api/changesets/{change}/undo", json={}).json()["skipped"] == []
+    assert people_named(store, STRANGER) == []
+    assert data(store, "question", qid)["status"] == "open"
+    for todo in todos:
+        assert data(store, "action", todo).get("project") is None and data(store, "action", todo)["owners"] == []
+
+
+def test_a_new_person_added_with_no_side_is_on_none_and_what_waits_for_it_still_waits(sided):
+    client, store, ws, cfg = sided
+    cs_id, qid = held_for_a_stranger((ws, cfg, store), typed=True)
+    done = client.post(f"/api/questions/{qid}/new-person", json={"full_name": STRANGER}).json()
+    assert done["placed"] is None and done["filed"] == 0
+    assert sides.sides_of_person(store.read(), cfg, People(store, cfg), done["person"]) == []
+    assert data(store, "action", outcomes(store, cs_id)[0]["records"][0]["id"]).get("project") is None
 
 
 # ---- a contact detail ------------------------------------------------------------------------------------------------

@@ -229,7 +229,8 @@ def settled_with(view: Any, cfg: Any, people: People, question: str, *, business
 
 
 def _with_them(view: Any, read: Callable[[Any], str], ask: NameAsk, addresses: set[str]) -> bool:
-    """Whether the message a question came from was written by, or went to, one of these addresses."""
+    """Whether the message a question came from was written by, or went to, one of these addresses. When the name asked
+    about is the one its sender goes by, only who wrote it counts: another address showing that name may be anybody."""
     request = view.get("request", ask.request) if ask.request else None
     source = view.get("source", request.data["source"]) if request is not None and request.data.get("source") else None
     if source is None or (source.data.get("watched") or {}).get("sender_verified") is False:
@@ -237,7 +238,9 @@ def _with_them(view: Any, read: Callable[[Any], str], ask: NameAsk, addresses: s
     message = reply_lines.read_message(read(source), None, source.data.get("watched"))
     if message is None or len(message.senders) > 1:
         return False
-    return bool(addresses & {a.email.casefold() for a in (message.sender, *message.to) if a.email})
+    by_it = name_key(message.sender.name or "") == name_key(ask.name)
+    with_whom = (message.sender,) if by_it else (message.sender, *message.to)
+    return bool(addresses & {a.email.casefold() for a in with_whom if a.email})
 
 
 def settled_by_adding(

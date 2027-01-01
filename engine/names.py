@@ -125,6 +125,20 @@ def header_entries(text: str) -> list[str]:
     return entries
 
 
+def without_sent_line(text: str) -> str:
+    """A message's text without the line of its leading header block that says when it was sent, which is no date the
+    message speaks of. The block ends at the first blank line, as `header_entries` reads it."""
+    lines = handed_in(text).lstrip("\n").splitlines()
+    kept: list[str] = []
+    for at, line in enumerate(lines):
+        found = _HEADER.match(line)
+        if not line.strip() or (found is None and line[0] not in " \t"):
+            return "\n".join([*kept, *lines[at:]])
+        if found is None or found.group(1).lower() != "date":
+            kept.append(line)
+    return "\n".join(kept)
+
+
 def input_entries(store: Store, request_id: str, text: str) -> list[str]:
     """The people an input says it is from and to, each as written: the header lines of its text, then the saved sender
     and participants of a watched message."""

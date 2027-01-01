@@ -176,10 +176,11 @@ ANSWER_MAX = 19000
 ANSWER_HEADING_ROOM = 1000
 
 
-def answer_block(answer: str, made: str) -> str:
+def answer_block(answer: str, made: str, *, gaps: Callable[[str], str] | None = None) -> str:
     """The assistant's last answer as a report carries it: a heading line saying which request, then the answer as
-    kept, cut at `ANSWER_MAX`. Not masked: the person sees exactly this text before choosing to send it."""
-    cut = answer
+    kept, cut at `ANSWER_MAX`. Names and addresses stay, since the person sees exactly this text before choosing to
+    send it; a password or a code the app knows has a gap (`gaps`)."""
+    cut = gaps(answer) if gaps is not None else answer
     while units(cut) > ANSWER_MAX:
         cut = cut[: ANSWER_MAX - (units(cut) - ANSWER_MAX)]
     return f"The assistant's last answer, from the request made {made}:\n{cut}"
@@ -225,11 +226,25 @@ def with_answer(details: str, answer: str) -> str:
     return "\n\n".join(part for part in (details, answer) if part)
 
 
+def hides_for(masker: Callable[[str | None], str], gaps: Callable[[str], str]) -> Callable[[str | None], str]:
+    """The report's mask with a gap for each password or code the app knows, left out first, so no name or address
+    hidden inside one leaves the rest of it standing."""
+    return lambda text: masker(gaps(text or ""))
+
+
 def details_for(
-    ws: Any, store: Any, cfg: Any, *, error: BaseException | None = None, answer_offered: bool = False
+    ws: Any,
+    store: Any,
+    cfg: Any,
+    *,
+    gaps: Callable[[str], str] | None = None,
+    error: BaseException | None = None,
+    answer_offered: bool = False,
 ) -> str:
-    """The details for this workspace: the end of its own log file, scrubbed with the workspace's own names. When an
-    answer is offered with the report, the log lines leave room for it."""
+    """The details for this workspace: the end of its own log file, scrubbed with the workspace's own names, with a gap
+    for each password or code the app knows (`gaps`). When an answer is offered with the report, the log lines leave
+    room for it."""
+    from engine import secrets_kept
     from engine.app_log import log_path
 
     path = log_path(ws)
@@ -251,7 +266,8 @@ def details_for(
         hide = problems_mod.Masker()
     folders = {str(Path.home()): "~", str(ws.root): "<workspace>"}
     room = ANSWER_MAX + ANSWER_HEADING_ROOM if answer_offered else 0
-    return details_text("\n".join(lines), error=error, masker=hide, folders=folders, limit=LIMITS["details"] - room)
+    hides = hides_for(hide, gaps or secrets_kept.door(store, cfg).known)
+    return details_text("\n".join(lines), error=error, masker=hides, folders=folders, limit=LIMITS["details"] - room)
 
 
 def send(

@@ -5,6 +5,7 @@
 // it has the server of Today's capacity, which no other scenario has added lines to.
 import { expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { shownDay } from "./clock";
 import { test } from "./test";
 import { openScreen } from "./open-screen";
 
@@ -213,9 +214,9 @@ test("a list of twenty mixed things says of each what is asked, why and what a y
     await page.reload();
     const one = page.locator('[data-queue-line="held"]');
     await expect(one).toBeVisible();
-    await one.getByText("Change the due date of 'Return the signed lease' to Fri, Oct 23?").click();
+    await one.getByText(`Change the due date of 'Return the signed lease' to ${shownDay("2026-10-23")}?`).click();
     const decision = page.locator("[data-held-decision]");
-    await expect(decision).toContainText("Yes: Its due date changes from Tue, Oct 20 to Fri, Oct 23.");
+    await expect(decision).toContainText(`Yes: Its due date changes from ${shownDay("2026-10-20")} to ${shownDay("2026-10-23")}.`);
     // It opens under its own row, not in the panel.
     await expect(one.locator("[data-inset] [data-held-decision]")).toHaveCount(1);
     await expect(page.locator("[data-review-sheet]")).toHaveCount(0);

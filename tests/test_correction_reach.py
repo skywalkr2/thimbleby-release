@@ -38,11 +38,11 @@ def make(store, cfg):
     ana = other_of(cfg)
     bea = other_of(cfg, skip=(ana,))
     with store.transaction() as tx:
-        first = question(tx, ana, "Is the cover final?", projects=[PROJECT["id"]], source="SRC-1")
+        first = question(tx, ana, "Is the cover final?", projects=[PROJECT["id"]], source="SRC-901")
         same_person = question(tx, ana, "Is the spine final?")
         answered = question(tx, ana, "Is the back final?", status="answered")
         same_project = question(tx, bea, "Is the layout final?", projects=[PROJECT["id"]])
-        same_source = question(tx, bea, "Is the blurb final?", source="SRC-1")
+        same_source = question(tx, bea, "Is the blurb final?", source="SRC-901")
         unrelated = question(tx, bea, "Is the index final?")
         action = tx.create(
             "action", {"text": "Send the cover files", "owners": [{"person": ana}], "status": "open"}, _TEST

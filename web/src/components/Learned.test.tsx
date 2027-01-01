@@ -1,11 +1,11 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { learnedEntry, learnedLine, project } from "../lib/learned-fixtures";
+import { learnedEntry, learnedLine, opOf, project, told } from "../lib/learned-fixtures";
 import { fakeApi, Refuse, renderApp, type Routes, snapshotOf } from "../test-utils";
 import { LearnedLines } from "./Learned";
 
-function show(lines: S["LearnedLine"][], routes: Routes = {}, props: { changesets?: string[]; records?: string[] } = { changesets: ["CS-1"] }) {
+function show(lines: S["LearnedLine"][], routes: Routes = {}, props: { changesets?: string[]; records?: string[]; page?: boolean } = { changesets: ["CS-1"] }) {
   const calls = fakeApi({
     "GET knowledge/learned": () => ({ lines }),
     "GET projects": () => [project("PRJ-1", "Spring launch")],
@@ -17,6 +17,11 @@ function show(lines: S["LearnedLine"][], routes: Routes = {}, props: { changeset
   });
   renderApp(<LearnedLines {...props} />);
   return calls;
+}
+
+/** The lines of a to-do, with what came of its corrections. */
+function onTodo(corrections: S["CorrectionTold"][], lines: S["LearnedLine"][] = [], routes: Routes = {}) {
+  return show(lines, { "GET knowledge/learned": () => ({ lines, corrections }), ...routes }, { records: ["ACT-1"], page: true });
 }
 
 const posted = (calls: { route: string; body: unknown }[], route: string) => calls.find((c) => c.route === route)?.body;
@@ -85,7 +90,7 @@ test("with no guesses to take back, That's wrong offers nothing more", async () 
 });
 
 test("the person's own words are quoted as theirs", async () => {
-  show([learnedLine({ entry: learnedEntry({ learned_from: "person", evidence: { quote: "should be created as to-dos for fixes" } }) })]);
+  show([learnedLine({ entry: learnedEntry({ learned_from: "assistant", quotes_you: true, evidence: { quote: "should be created as to-dos for fixes" } }) })]);
   const line = (await screen.findByText(/should be created as to-dos/)).closest("[data-learned]")!;
   expect(line).toHaveTextContent("You said: should be created as to-dos for fixes");
   expect(line).not.toHaveTextContent(/from outside|not from you/i);
@@ -177,4 +182,88 @@ test("where it applies, picked after it changed somewhere else, is not written o
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(posted(calls, "POST knowledge/LES-1/narrow")).toMatchObject({ read_version: 3 });
   expect(await screen.findByText("Interior files go to the printer first.")).toBeInTheDocument();
+});
+
+const correction = (id: string) => waitFor(() => {
+  const line = document.querySelector<HTMLElement>(`[data-correction="${id}"]`);
+  expect(line).not.toBeNull();
+  return line!;
+});
+
+test("a correction just sent shows its first words, that it is being worked on, and what it waits for", async () => {
+  onTodo([told({ state: "working", ops: [], changeset: null, waiting: "Paused until 5:00 PM: the account reached its limit" })]);
+  const line = await correction("REQ-1");
+  expect(line).toHaveTextContent("You said: It goes out a week later");
+  expect(within(line).getByRole("status")).toHaveTextContent("is working on it.Paused until 5:00 PM: the account reached its limit");
+  expect(within(line).queryByRole("button")).not.toBeInTheDocument();
+});
+
+test("what a correction changed is named, with Undo that takes back that change", async () => {
+  const user = userEvent.setup();
+  const calls = onTodo([told()], [], { "POST changesets/CS-4/undo": () => ({ restored: [1], skipped: [] }) });
+  const line = await correction("REQ-1");
+  expect(within(line).getByRole("listitem")).toHaveTextContent(/^Moved a to-do's date \u00b7 due /);
+  await user.click(within(line).getByRole("button", { name: /^Undo/ }));
+  await waitFor(() => expect(calls.map((c) => c.route)).toContain("POST changesets/CS-4/undo"));
+  await waitFor(() => expect(line).toHaveFocus());
+});
+
+test("a row in a list keeps a correction that is over for a day, and one still open until it is settled (S-2992)", async () => {
+  const at = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const lines = [learnedLine({ refs: ["ACT-1"], changeset: null, under: "REQ-1" })];
+  const corrections = [told({ at }), told({ id: "REQ-2", at, state: "working", ops: [], changeset: null }), told({ id: "REQ-3", at: new Date().toISOString() })];
+  show(lines, { "GET knowledge/learned": () => ({ lines, corrections }) }, { records: ["ACT-1"] });
+  await correction("REQ-2");
+  await correction("REQ-3");
+  expect(document.querySelector('[data-correction="REQ-1"]')).toBeNull();
+  expect(document.querySelector("[data-learned]")).toBeNull();
+});
+
+test("undoing a correction that changed several things asks first", async () => {
+  const user = userEvent.setup();
+  const calls = onTodo([told({ ops: [opOf(0), opOf(1, { op: "action.add", title: "Order the envelopes", record: { kind: "action", id: "ACT-2" } })] })]);
+  const line = await correction("REQ-1");
+  expect(within(line).getAllByRole("listitem")[1]).toHaveTextContent("Added a to-do \u00b7 Order the envelopes");
+  await user.click(within(line).getByRole("button", { name: /^Undo/ }));
+  expect(await screen.findByRole("dialog", { name: "Undo everything it did?" })).toBeInTheDocument();
+  expect(calls.some((c) => c.route.endsWith("/undo"))).toBe(false);
+});
+
+test("a correction that changed nothing says why, one undone says so, and one that stopped leads to what to do", async () => {
+  onTodo([
+    told({ id: "REQ-3", state: "stopped", ops: [], waiting: "No AI account may read this" }),
+    told({ id: "REQ-2", state: "undone", ops: [opOf(0, { status: "undone" })] }),
+    told({ state: "nothing", ops: [], why: "The letters already go out a week later." }),
+  ]);
+  const nothing = await correction("REQ-1");
+  expect(nothing).toHaveTextContent("Nothing changed.The letters already go out a week later.");
+  expect(nothing).not.toHaveTextContent("What changed:");
+  const undone = await correction("REQ-2");
+  expect(undone).toHaveTextContent("You undid what this changed.");
+  expect(within(undone).queryByRole("button")).not.toBeInTheDocument();
+  const stopped = await correction("REQ-3");
+  expect(stopped).toHaveTextContent("It stopped before it was done.No AI account may read this");
+  expect(within(stopped).getByRole("button", { name: "See what to do" })).toBeInTheDocument();
+});
+
+test("a correction that ended in a question leads to it", async () => {
+  onTodo([told({ state: "asks", ops: [opOf(0, { op: "question.add", record: { kind: "question", id: "Q-1" } })], asks: [{ id: "Q-1", title: "Which day does it open?" }] })]);
+  const line = await correction("REQ-1");
+  expect(within(line).getByRole("link", { name: "Which day does it open?" })).toHaveAttribute("href", expect.stringContaining("Q-1"));
+  expect(line).not.toHaveTextContent("What changed:");
+});
+
+test("what was learned stands under its own correction, and that of an earlier one says so with its day", async () => {
+  onTodo(
+    [told()],
+    [
+      learnedLine({ signal: "SIG-2", changeset: null, refs: ["ACT-1"], state: "nothing", entry: null, under: "REQ-1", still_changed: true }),
+      learnedLine({ changeset: null, refs: ["ACT-1"], earlier: true, at: "2026-10-09T14:00:00Z" }),
+    ],
+  );
+  const line = await correction("REQ-1");
+  expect(line).toHaveTextContent("Nothing in it to learn for future to-dos. This one was still changed.");
+  const earlier = document.querySelector<HTMLElement>("[data-learned]")!;
+  expect(line).not.toContainElement(earlier);
+  expect(earlier).toHaveTextContent("Learned from your earlier correction of Oct 9: Interior files go to the editor");
 });

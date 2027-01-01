@@ -156,3 +156,32 @@ def test_a_promise_whose_date_is_still_ahead_has_waited_no_days_on_the_follow_up
     make(store, [them], due=TODAY + timedelta(days=1), promised_to=[me(cfg)], basis="said")
     found = nudges(env, them)
     assert found and all(line.waiting_days == 0 for line in found)
+
+
+def test_in_a_sides_view_the_follow_up_line_says_and_dates_only_what_that_side_holds(env):
+    """S-3273: one person asked for things on three sides, the longest wait on the job. Each view names its own side's
+    work alone, dated or not, and a side with nothing of theirs names nothing."""
+    from engine.today_queue import queue
+    from tests.test_many_sides import add_side
+
+    ws, cfg, store = env
+    them = someone(env)
+    views = {add_side(env, f"Side {n}"): f"Secret of side {n}" for n in range(3)}
+    empty = add_side(env, "Side with nothing")
+    for n, (side, text) in enumerate(views.items()):
+        told = {"promised_to": [me(cfg)], "basis": "said", "project": side}
+        make(store, [them], due=PAST - timedelta(days=9 - n), text=text, **told)
+        make(store, [them], due=None, text=f"{text}, undated", made=TODAY - timedelta(days=30 - n), **told)
+
+    def shown(side):
+        found = [x for x in queue(ws, store, cfg, NOW, side=side) if x.kind == "nudge" and x.person == them]
+        return [(x.text, [str(d) for d in x.due_items]) for x in found]
+
+    for side, text in views.items():
+        others = [t for t in views.values() if t != text]
+        ((said, dated),) = shown(side)
+        assert said.startswith(text) and text in "".join(dated)
+        assert not [t for t in others if t in said + "".join(dated)]
+    assert not [t for t in views.values() if t in str(shown(empty))]
+    ((_, everything),) = shown(None)
+    assert all(t in "".join(everything) for t in views.values())

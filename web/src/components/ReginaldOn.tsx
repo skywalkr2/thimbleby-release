@@ -6,7 +6,6 @@ import { useState } from "react";
 import { api, ApiError } from "../lib/api";
 import { problemText } from "../lib/problem";
 import { accountName, accountPriceWords } from "../lib/ai-accounts";
-import { AccountRates } from "./AccountRates";
 import { useMoney } from "../lib/money";
 import { useSortingCostWords } from "../lib/sorting-cost";
 import { useWords } from "../lib/wording";
@@ -62,12 +61,10 @@ export function ReginaldOn(props: { hideWhenOn?: boolean } = {}) {
             </p>
           )}
           {working.map((a) => (
-            <div key={a.name}>
-              <p className="hint" data-account-price={a.price?.kind ?? ""}>
-                {t("reginald_on.price", { account: accountName(a, endpoints.data?.find((e) => e.id === a.kind), t), price: accountPriceWords(a.price, t, money) })}
-              </p>
-              <AccountRates price={a.price} />
-            </div>
+            // The rate of each kind of work is a fold on the account's own row above, never offered a second time here.
+            <p key={a.name} className="hint" data-account-price={a.price?.kind ?? ""}>
+              {t("reginald_on.price", { account: accountName(a, endpoints.data?.find((e) => e.id === a.kind), t), price: accountPriceWords(a.price, t, money) })}
+            </p>
           ))}
           <p className="hint">{t("reginald_on.nothing")}</p>
           <div>

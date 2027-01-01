@@ -1081,6 +1081,32 @@ def test_a_change_held_from_a_pasted_mail_still_says_something_came_in(env):
     assert reason_of(outcome) == MADE_WAITS
 
 
+def test_words_typed_beside_a_paste_are_never_said_to_have_been_pasted(env, tmp_path):
+    """A note and a change read from what the person typed alone say so on every screen; one that rests on the pasted
+    words beside them says those were pasted."""
+    from fastapi.testclient import TestClient
+
+    from api.app import create_app
+
+    ws, cfg, store = env
+    typed_words, brought = "Riley Quinn prefers the morning", "The hall is closed on Mondays"
+    todo_words = "Book the small hall"
+    asked = hand_in(ws, store, pasted=f"{brought}.", note=f"{typed_words}. {todo_words}.", now=NOW)
+    run(env, asked.request, [{"op": "note", "text": typed_words}])
+    mine = hand_in(ws, store, pasted=f"{brought}; ask the office.", note=f"{todo_words}.", now=NOW)
+    run(env, mine.request, [new_todo(cfg, todo_words, text=todo_words)])
+    other = hand_in(ws, store, pasted=f"{brought}!", note="See this.", now=NOW)
+    run(env, other.request, [{"op": "note", "text": brought}])
+    ws_cfg = ws.config(env={}, flags={"storage.backups.automatic": False, "server.base_path": "/"})
+    app = create_app(ws, ws_cfg, "typed-token", ui_dist=tmp_path / "ui", start_worker=False)
+    with TestClient(app, headers={"Authorization": "Bearer typed-token"}) as client:
+        said = {n["text"]: n["words"] for n in client.get("/api/notes").json()}
+        assert (said[typed_words], said[brought]) == ("own", "pasted")
+        for request, words, kind in ((mine.request, "own", "note"), (other.request, "pasted", "pasted")):
+            change = client.get(f"/api/changes/{request}").json()
+            assert (change["changeset"]["words"], change["title"]["kind"]) == (words, kind)
+
+
 # ---- S-2010: a note after a meeting is the person's, however the assistant words it ---------------------------------
 
 

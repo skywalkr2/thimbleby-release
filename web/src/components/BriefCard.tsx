@@ -12,7 +12,7 @@ import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useAttention } from "../lib/attention";
 import { copyMessage } from "../lib/copy";
-import { fitsLead, inOrder, leadLines, opening, recordOf, todoOf, withoutRepeats, type Lead, type Shown, type ShownGroup } from "../lib/brief-card";
+import { fitsLead, inOrder, leadLines, linesOf, newSince, opening, recordOf, todoOf, withoutRepeats, type Lead, type Shown, type ShownGroup } from "../lib/brief-card";
 import { clockDay, day, dayAndTime, partOfDay, soonDay, todayOn, wallTime, type PartOfDay } from "../lib/dates";
 import { durationWords } from "../lib/duration";
 import { chooseFilters } from "../lib/open-items";
@@ -25,7 +25,7 @@ import { useToasts } from "../lib/toasts";
 import { useQueue, type QueueLine } from "../lib/today";
 import { plainTitle, sameWords, saysDay, sentenceWords, shortTitle, wholeShortTitle, withoutDay } from "../lib/title-dates";
 import { useWords } from "../lib/wording";
-import { gapIsNoAccount, gapNames, listOf, quietWords, verifiedQuiet } from "../lib/briefing-words";
+import { gapIsChoice, gapIsNoAccount, gapNames, gapSources, listOf, quietWords, verifiedQuiet } from "../lib/briefing-words";
 import { useReadiness } from "../lib/ai-ready";
 import { AddAccountButton } from "../ui/AddAccountButton";
 import { Button } from "../ui/Button";
@@ -61,6 +61,23 @@ function closedFor(workspace: string, form: string, on: string): boolean {
 
 // What was closed when this browser won't keep it, so Undo and the way back work in that case too.
 const closedNow = new Set<string>();
+const BACK = "brief-back";
+/** Whether the card was brought back in this window: it then shows even with nothing left in it. */
+function broughtBack(workspace: string, form: string, on: string): boolean {
+  try {
+    return window.sessionStorage.getItem(`${BACK}:${workspace}:${form}:${on}`) === "1";
+  } catch {
+    return false;
+  }
+}
+function noteBack(workspace: string, form: string, on: string, back: boolean) {
+  try {
+    if (back) window.sessionStorage.setItem(`${BACK}:${workspace}:${form}:${on}`, "1");
+    else window.sessionStorage.removeItem(`${BACK}:${workspace}:${form}:${on}`);
+  } catch {
+    // Storage can be blocked; a card with nothing left in it then stays away.
+  }
+}
 const listeners = new Set<() => void>();
 let version = 0;
 const tell = () => {
@@ -69,6 +86,7 @@ const tell = () => {
 };
 
 function closeFor(workspace: string, form: string, on: string) {
+  noteBack(workspace, form, on, false);
   try {
     window.localStorage.setItem(`${KEY}:${workspace}:${form}:${on}`, "1");
   } catch {
@@ -80,6 +98,7 @@ function closeFor(workspace: string, form: string, on: string) {
 
 /** Brings a brief closed for the day back. */
 function reopenFor(workspace: string, form: string, on: string) {
+  noteBack(workspace, form, on, true);
   closedNow.delete(`${workspace}:${form}:${on}`);
   try {
     window.localStorage.removeItem(`${KEY}:${workspace}:${form}:${on}`);
@@ -120,7 +139,7 @@ export function useBrief(form: Form | null) {
  * with no message and no goals (a card with nothing in it is not drawn). */
 export function hasBrief(data: Brief | undefined, workspace: string): boolean {
   if (!data || data.form === null || closedFor(workspace, data.form, data.day)) return false;
-  return briefHasContent(data);
+  return briefHasContent(data) || broughtBack(workspace, data.form, data.day);
 }
 
 // A brief that is still preparing is drawn even with nothing in it (a quiet card would read as "nothing happened" while a source is behind),
@@ -134,15 +153,20 @@ const briefHasContent = (data: Brief) =>
 export function gapWords(coverage: Brief["coverage"], t: T): string {
   if (coverage?.state !== "preparing") return "";
   const names = gapNames(coverage);
-  if (names.length === 0) return t("brief.sentence.gap_new_mail");
+  // Mail that was fetched a moment ago and is still being read is new mail not read yet, never a mailbox out of date.
+  if (names.length === 0 || gapSources(coverage).every((s) => s.status === "processing")) return t("brief.sentence.gap_new_mail");
+  if (gapIsChoice(coverage)) return t("brief.sentence.gap_choice");
   return names.length === 1 ? t("brief.sentence.gap", { sources: names[0] }) : t("brief.sentence.gap_many", { n: names.length, total: coverage.sources?.length ?? names.length });
 }
 
-/** Whether the brief is due, has something in it and was closed for the day: the card then draws nothing, and `BriefLink` brings it back. */
+/** Whether the brief that is due was closed for the day: the card then draws nothing, and `BriefLink` brings it back. Only a card that was
+ * there can be closed, so the way back stays even when the last thing it told of is finished since. */
 export function briefClosed(data: Brief | undefined, workspace: string): boolean {
-  return !!data && data.form !== null && closedFor(workspace, data.form, data.day) && briefHasContent(data);
+  return !!data && data.form !== null && closedFor(workspace, data.form, data.day);
 }
 
+/** How a line about something open with a person says it: a promise only where somebody made one, else whom it is for. */
+const commitment = (line: Line) => (line.promised === false ? (line.change === "promised_by" ? "from" : "for") : line.change === "promised_by" ? "promised_by" : "promised_to");
 const longWeekdayFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", weekday: "long" });
 const longWeekday = (iso: string) => {
   const [y, m, d] = clockDay(iso).split("-").map(Number);
@@ -284,7 +308,7 @@ function cardWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
   const cut = (text: string | null | undefined) => lineText(withoutDay(plainTitle(text ?? "", line.day), line.day), null, CARD_LINES);
   const text = cut(line.text);
   // The words that name the day themselves are not told it again beside them.
-  const dayOf = (words: string, said: string) => ({ words, when: saysDay(words, line.day) ? "" : said });
+  const dayOf = (words: string, said: string) => ({ words, when: saysDay(words, line.day, soonDay) ? "" : said });
   const date = soonDay(line.day);
   const time = clock(line.at);
   const at = time ? t("brief.card.at", { date, time }) : date;
@@ -292,6 +316,7 @@ function cardWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
     case "closed":
       return { words: name ? t("brief.card.closed", { name, text }) : t("brief.card.closed_rule", { text }), when: "" };
     case "news":
+      if (line.detail && line.state === "part") return { words: t("brief.card.part", { part: lineText(line.detail, null, CARD_LINES) }), when: "" };
       return { words: line.detail ? lineText(line.detail, null, CARD_LINES) : lineWords(line, queue, t, tn, title, how), when: "" };
     case "fact":
       return dayOf(text, date);
@@ -326,7 +351,7 @@ function cardWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
       const [only] = open;
       if (open.length !== 1) return { words: tn("brief.card.prepare", line.count ?? open.length, { text }), when: time };
       const vars = { text, name: only.person_name ?? "", what: lineText(only.text, only.day, CARD_LINES) };
-      return { words: t(only.change === "promised_by" ? "brief.card.prepare.promised_by" : "brief.card.prepare.promised_to", vars), when: time };
+      return { words: t(`brief.card.prepare.${commitment(only)}`, vars), when: time };
     }
     case "clash":
       if (line.state === "travel") break;
@@ -338,17 +363,19 @@ function cardWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
   return { words: lineWords(line, queue, t, tn, title, how), when: "" };
 }
 
+const bareEnd = (words: string) => words.replace(/[.!]+$/, "");
+
 /** What a line says as the card's one sentence: whole, with its day in it. */
 function leadWords(line: Line, t: T, tn: Tn, title: (q: QueueLine) => string): string {
-  const bare = (words: string) => words.replace(/[.!]+$/, "");
   const how: Wording = { whole: true, day: soonDay };
-  if (line.kind === "news" && line.detail) return t("brief.sentence.changed", { what: bare(sentenceWords(line.detail)) });
+  // What was delivered of a to-do is the name of a thing, which says nothing alone: the sentence says that it came and what is still open.
+  if (line.kind === "news" && line.detail && line.state !== "part") return t("brief.sentence.changed", { what: bareEnd(sentenceWords(line.detail)) });
   if (line.kind === "dated" || line.kind === "fact") {
-    const what = bare(sentenceWords(line.text ?? ""));
+    const what = bareEnd(sentenceWords(line.text ?? ""));
     const { when } = cardWords(line, undefined, t, tn, title);
-    return t("brief.sentence.changed", { what: when && !saysDay(what, line.day) ? t("brief.card.of", { name: when, text: bare(sentenceWords(withoutDay(line.text ?? "", line.day))) }) : what });
+    return t("brief.sentence.changed", { what: when && !saysDay(what, line.day, soonDay) ? t("brief.card.of", { name: when, text: bareEnd(sentenceWords(withoutDay(line.text ?? "", line.day))) }) : what });
   }
-  const what = bare(lineWords(line, undefined, t, tn, title, how));
+  const what = bareEnd(lineWords(line, undefined, t, tn, title, how));
   return t(line.kind === "prepare" ? "brief.sentence.prepare" : "brief.sentence.changed", { what });
 }
 
@@ -366,6 +393,7 @@ function lineWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
     case "moved_ahead":
       return t("brief.line.moved_ahead", { text, date });
     case "news":
+      if (line.detail && line.state === "part") return t("brief.line.part", { part: bareEnd(line.detail), text });
       if (line.detail) return name ? t("brief.line.news", { name, text, detail: line.detail }) : t("brief.line.news_unnamed", { text, detail: line.detail });
       return name ? t("brief.line.news_bare", { name, text }) : t("brief.line.news_bare_unnamed", { text });
     case "fact":
@@ -441,7 +469,7 @@ function lineWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
     case "prepare":
       return tn("brief.line.prepare", line.count ?? 0, { text, time: clock(line.at) });
     case "commitment":
-      return t(line.change === "promised_by" ? "brief.line.commitment.promised_by" : "brief.line.commitment.promised_to", { name, text });
+      return t(`brief.line.commitment.${commitment(line)}`, { name, text });
     case "consequence": {
       const other = shortTitle(line.other ?? "");
       if (line.change === "passes") return t("brief.line.consequence.passes", { text, other, date });
@@ -458,6 +486,7 @@ function lineWords(line: Line, queue: QueueLine | undefined, t: T, tn: Tn, title
     case "on_today": {
       // What Today already has a line for is counted here, never listed again.
       const n = line.count ?? 0;
+      if (line.change === "due") return tn("brief.line.on_today.due", n);
       return line.change === "late" ? tn("brief.line.on_today.late", n) : line.change === "clash" ? tn("brief.line.on_today.clash", n) : tn("brief.line.on_today.need", n);
     }
     default:
@@ -778,7 +807,12 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]>; untitled?: bo
               <ol className={styles.goalList}>
                 {shown.map((g) => (
                   // A goal proposed from a to-do keeps its words, with any year-month-day written as a date reads.
-                  <li key={g}>{plainDates(g)}</li>
+                  <li key={g}>
+                    <div>
+                      {plainDates(g)}
+                      {goals.changed?.[g] && <div className="hint" data-goal-changed={goals.changed[g].state}>{t(`brief.goals.change.${goals.changed[g].state}`, { day: goals.changed[g].day ? soonDay(goals.changed[g].day) : "" })}</div>}
+                    </div>
+                  </li>
                 ))}
               </ol>
             </>
@@ -790,6 +824,8 @@ export function Goals(props: { goals: NonNullable<Brief["goals"]>; untitled?: bo
             </p>
           ) : goals.offer === "empty" ? (
             <p className="hint" data-goals-offer="empty">{t("brief.goals.offer.empty")}</p>
+          ) : goals.offer === "over" ? (
+            <p className="hint" data-goals-offer="over">{t("brief.goals.offer.over")}</p>
           ) : (
             <p className="hint" data-goals-offer="none">{t("brief.goals.none")}</p>
           )}
@@ -992,15 +1028,24 @@ export function WhoFor(props: { message: NonNullable<Brief["message"]>; untitled
 interface Drawn {
   lead: Lead | null;
   groups: ShownGroup[];
+  /** Every line the brief had when this was drawn, by key. */
+  had: ReadonlySet<string>;
 }
 
-/** Keeps what the card drew for as long as it is read. Once its answers are in (`settled`), what it says is held under `key` (the day, the
- * form and the side) until that changes, the card is opened again, or the person changes the brief itself (`release`): what changes from
- * outside waits for then. While nothing is held yet, or there was nothing to hold, it is what the answers say now. `opened` is whether its
+/** Keeps what the card drew for as long as it is read. Once each of its answers has been in (`idle`, one for each thing it is drawn from,
+ * never all of them at the same moment: on a busy day there may be none), what it says is held under `key` (the day, the form and the
+ * side) until that changes, the card is opened again, or the person asks for what is new or changes the brief itself (`release`): what
+ * changes from outside waits for then. While nothing is held yet, or there was nothing to hold, it is what the answers say now. `opened` is whether its
  * answers have been in once under this key. */
-function useHeld(key: string, live: Drawn, settled: boolean): { drawn: Drawn; held: boolean; opened: boolean; release: () => void } {
+function useHeld(key: string, live: Drawn, idle: boolean[]): { drawn: Drawn; held: boolean; opened: boolean; release: () => void } {
   const [turn, setTurn] = useState(0);
   const [kept, setKept] = useState<{ key: string; turn: number; drawn: Drawn | null } | null>(null);
+  const [been, setBeen] = useState<{ at: string; idle: boolean[] } | null>(null);
+  const at = `${key}|${turn}`;
+  const before = been?.at === at ? been.idle : idle.map(() => false);
+  const now = idle.map((x, n) => x || !!before[n]);
+  if (now.some((x, n) => x !== before[n])) setBeen({ at, idle: now });
+  const settled = now.every(Boolean);
   const worth = live.groups.length > 0 || !!live.lead?.about;
   const mine = kept?.key === key ? kept : null;
   if (settled && (!mine || mine.turn !== turn || (mine.drawn === null && worth))) setKept({ key, turn, drawn: worth ? live : null });
@@ -1015,12 +1060,13 @@ function useOver(todos: string[]): { over: Record<string, Over>; asking: boolean
 }
 const MOST_ASKED = 50;
 
-const NOTHING: Drawn = { lead: null, groups: [] };
+const NOTHING: Drawn = { lead: null, groups: [], had: new Set() };
 
 /** What the card says of a brief as it stands now: its sentence, then its groups in their order with each thing once, without what is closed
  * by now, what Today's list above already counts, and what the sentence says. */
 function drawnOf(data: Brief, on: { t: T; tn: Tn; title: (q: QueueLine) => string; queue: QueueLine[]; choice: string; week: ReturnType<typeof useWeek>; over: Record<string, Over> }): Drawn {
   const { t, tn, title, queue, week } = on;
+  const had = new Set(linesOf(data));
   if (data.form === "monday") {
     const lines = week.byDay().filter((row) => !(row.link.kind === "action" && on.over[row.link.id])).map(
       (row): Shown => ({
@@ -1035,12 +1081,12 @@ function drawnOf(data: Brief, on: { t: T; tn: Tn; title: (q: QueueLine) => strin
       }),
     );
     const said = [week.sentence, sentenceWords(week.sentence), week.daysOff].find(fitsLead);
-    return { lead: said ? { words: said, about: null } : null, groups: lines.length > 0 ? [{ key: "week", lines, more: 0 }] : [] };
+    return { lead: said ? { words: said, about: null } : null, groups: lines.length > 0 ? [{ key: "week", lines, more: 0 }] : [], had };
   }
   const byKey = new Map(queue.map((q) => [q.key, q]));
   const listed = new Set(queue.flatMap((q) => [q.key, ...(q.holds ?? [])]));
   const listedTodos = new Set(queue.flatMap((q) => q.actions ?? []));
-  const shownOf = (line: Line): Shown => ({ key: line.key, todo: todoOf(line), record: recordOf(line), ...cardWords(line, line.queue ? byKey.get(line.queue) : undefined, t, tn, title), side: line.side ?? null, line });
+  const shownOf = (line: Line): Shown => ({ key: line.key, todo: todoOf(line), record: recordOf(line), ...cardWords(line, line.queue ? byKey.get(line.queue) : undefined, t, tn, title), side: line.side ?? null, asks: line.kind === "yes", line });
   const groups = inOrder(
     data.form ?? "",
     data.sections.map((section) => ({
@@ -1054,7 +1100,7 @@ function drawnOf(data: Brief, on: { t: T; tn: Tn; title: (q: QueueLine) => strin
     const done = (of("done")?.lines.length ?? 0) + (of("done")?.more ?? 0);
     const open = (of("carried")?.lines ?? []).reduce((n, line) => n + (line.kind === "carried_late" ? (line.count ?? 0) : 1), of("carried")?.more ?? 0);
     const words = done && open ? t("brief.card.evening.both", { done: tn("brief.card.evening.done", done), open: tn("brief.card.evening.still_open", open) }) : done ? t("brief.sentence.changed", { what: tn("brief.card.evening.done", done) }) : open ? tn("brief.card.evening.open", open) : data.quiet ? t("brief.quiet.evening") : "";
-    return { lead: words ? { words, about: null } : null, groups: withoutRepeats(groups, null) };
+    return { lead: words ? { words, about: null } : null, groups: withoutRepeats(groups, null), had };
   }
   const onToday = (line: Line) => (line.queue ? listed.has(line.queue) : false) || listed.has(line.key) || listedTodos.has(todoOf(line) ?? "");
   for (const line of leadLines(data, onToday)) {
@@ -1065,10 +1111,10 @@ function drawnOf(data: Brief, on: { t: T; tn: Tn; title: (q: QueueLine) => strin
     const words = [both, alone].find(fitsLead);
     if (!words) continue;
     const about = shownOf(line);
-    return { lead: { words, about }, groups: withoutRepeats(groups, about, words === both && consequence ? [consequence.key] : []) };
+    return { lead: { words, about }, groups: withoutRepeats(groups, about, words === both && consequence ? [consequence.key] : []), had };
   }
   const quiet = !data.quiet ? "" : verifiedQuiet(data.coverage) ? quietWords(data.coverage, t) : t("brief.quiet.morning");
-  return { lead: quiet ? { words: quiet, about: null } : null, groups: withoutRepeats(groups, null) };
+  return { lead: quiet ? { words: quiet, about: null } : null, groups: withoutRepeats(groups, null), had };
 }
 
 /** That the brief isn't up to date, on its title's own line: it opens the full briefing, which says which sources and why. */
@@ -1130,10 +1176,14 @@ export function BriefCard(props: {
   // A reading of the week keeps its row for a to-do that was finished since, so the card asks before it draws the week.
   const ofWeek = useOver(monday ? week.every.flatMap((row) => (row.link.kind === "action" ? [row.link.id] : [])) : []);
   const live = data?.form ? drawnOf(data, { t, tn, title, queue: queue.data ?? [], choice: filter.choice, week, over: ofWeek.over }) : NOTHING;
-  const answered = !!data && !found.isFetching && (!monday || (!week.pending && !week.fetching && !ofWeek.asking));
   // A new reading of the week is news the person asked for, so the rows of the one before give way to it.
   const reading = monday ? `|${week.data?.read_at ?? ""}|${week.data?.state ?? ""}` : "";
-  const { drawn, held, opened, release } = useHeld(`${data?.day}|${data?.form}|${filter.picked}${reading}`, live, answered && !queue.isPending && !queue.isFetching);
+  const { drawn, held, opened, release } = useHeld(`${data?.day}|${data?.form}|${filter.picked}${reading}`, live, [
+    !!data && !found.isFetching,
+    !queue.isPending && !queue.isFetching,
+    !!data && (!monday || (!week.pending && !week.fetching && !ofWeek.asking)),
+  ]);
+  const fresh = held ? newSince(live.groups, live.lead?.about ?? null, drawn.had) : 0;
   const openNow = new Set([...(data?.sections ?? []).flatMap((s) => s.lines), ...(data?.next_meeting ? [data.next_meeting] : [])].filter((line) => !line.closed).map((line) => line.key));
   const keptLines = held ? [...(drawn.lead?.about ? [drawn.lead.about] : []), ...drawn.groups.flatMap((g) => g.lines)] : [];
   const { over } = useOver(keptLines.flatMap((x) => (x.todo && !openNow.has(x.key) ? [x.todo] : [])));
@@ -1150,7 +1200,9 @@ export function BriefCard(props: {
   const wrote = () => void found.refetch().then(release);
   const waitsForAccount = gapIsNoAccount(data.coverage, noAccount);
   const gap = waitsForAccount ? "" : gapWords(data.coverage, t);
-  const { lead } = drawn;
+  const allDone = drawn.had.size === 0 && data.sections.some((s) => s.lines.some((line) => line.closed));
+  // Brought back once everything it told of is finished, the card says so and is never an empty box.
+  const lead: Lead | null = drawn.lead ?? (allDone && drawn.groups.length === 0 ? { words: t("brief.card.all_done"), about: null } : null);
   const leadOver = overOf(lead?.about);
   const openLead = lead?.about?.line ? lineOpener(lead.about.line, props) : undefined;
   const first = opening(drawn.groups);
@@ -1161,6 +1213,11 @@ export function BriefCard(props: {
   const sideName = (x: Shown) => x.note ?? (manySides ? (filter.options.find((o) => o.id === x.side)?.name ?? "") : "");
   const weekNote = !monday || drawn.groups.length > 0 || week.pending ? "" : week.failed ? t("week_ahead.load_failed") : week.emptyWords;
   const goals = monday ? data.goals : null;
+  const showNew = () => {
+    release();
+    // The button goes with what it showed, so the cursor goes to the card's own name.
+    document.getElementById(`${id}-head`)?.focus();
+  };
   const close = () => {
     // The form that is due is closed with the one shown, so the card is gone and not another brief in its place.
     const closing = [...new Set([form, ...(due?.form ? [due.form] : [])])].filter((f) => !closedFor(props.workspace, f, data.day));
@@ -1245,7 +1302,7 @@ export function BriefCard(props: {
                 <AddAccountButton size="sm" label={t("queue.no_account.open")} />
               </div>
             )}
-            {(goals || groups.length > 0 || weekNote || (monday && week.status) || data.message) && (
+            {(goals || groups.length > 0 || fresh > 0 || weekNote || (monday && week.status) || data.message) && (
               <div className={styles.groups} data-brief-groups="">
                 {/* The goals ask for a decision, so on the week's briefing they come before its rows. */}
                 {goals && (
@@ -1284,6 +1341,13 @@ export function BriefCard(props: {
                     <MoreButton open={allRows} onPress={() => setAllRows(!allRows)}>
                       {allRows ? t("brief.rows.fewer") : tn("brief.rows.more", first.hidden)}
                     </MoreButton>
+                  </div>
+                )}
+                {fresh > 0 && (
+                  <div className={styles.all} data-brief-new="">
+                    <Button size="sm" onClick={showNew}>
+                      {tn("brief.rows.new", fresh)}
+                    </Button>
                   </div>
                 )}
                 {data.message && <MessageGroup message={data.message} coverage={data.coverage} />}

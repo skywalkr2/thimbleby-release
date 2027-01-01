@@ -12,17 +12,14 @@ links: [{name: Planning board, address: "https://planning-board.example.com/spri
 feedback_to: feedback@example.com   # where the feedback button writes
 report_to: ""   # where Report a problem sends a report; empty: the address built into the app
 handled_group: kind   # how Handled for you groups what it lists to start with: kind, reason, sender or account
-handled_rows_shown: 25   # how many rows a group shows before Show more
-handled_groups_shown: 20   # how many groups Handled for you lists before Show more groups
+list_rows: 25   # how many rows a page of a long list shows; Previous and Next turn the pages
 handled_preview_lines: 3   # how many lines of a message a row on Handled for you shows before Show the message
-since_rows_shown: 25   # how many rows a day on Since yesterday shows before Show more
 twin_window_minutes: 10   # how close in time the same change from two accounts must be to show as one row in What changed (0 turns it off)
 changes_recent_days: 90   # how many days back What changed lists finished work (work still open is always listed)
-open_rows_shown: 15   # how many to-dos a group on the To-dos screen shows before Show more
 done_days: 30   # how many days back the Done tab on the To-dos screen lists finished to-dos
 feedback_problem_days: 3   # how far back Send feedback offers to add failed work
 feedback_problem_max: 20   # the most failures it offers to add
-today: {mail_hours: 48, mail_max: 40, mail_always_listed_words: [deadline, expires, overdue, final notice, payment, invoice, refund, tax, recall], agenda_days_ahead: 2, schedule_days: 3, stale_after_days: 21, fold_batches_after_days: 3, fold_sends_from: 3, top_priorities_lines: 5, top_priorities_ahead_days: 14, rail_rows: 3, heavy_day_from: 30, group_rows: 5}   # what Today's agenda and what came in cover
+today: {mail_hours: 48, mail_max: 40, mail_always_listed_words: [deadline, expires, overdue, final notice, payment, invoice, refund, tax, recall], agenda_days_ahead: 2, schedule_days: 3, stale_after_days: 21, fold_batches_after_days: 3, fold_sends_from: 3, due_lines: 3, top_priorities_lines: 5, top_priorities_ahead_days: 14, rail_rows: 3, heavy_day_from: 30, group_rows: 5}   # what Today's agenda and what came in cover
 schedule: {week_starts_on: monday, day_starts: "07:00", day_ends: "19:00", event_minutes: 45, month_entries: 2, timeline_range: ten_weeks}   # the calendar page: its week, its hours and its months
 followups: {action_due_within_days: 7, undated_after_days: 14, question_after_days: 4, second_nudge_items: 2, escalate_after_chases: 2, soon_days: 3}   # when a sent item is due a follow-up, and how soon counts as due soon
 walkthrough: {first_promises: 5, suggested_people: 5, reading_names: 3, not_people_addresses: [info, support, sales, billing], not_people_domain_words: [reply, replies, bounce], not_people_names: [team, support, bank, store]}   # how many promises the first-result screen shows; how many people the people step suggests; how many unread mailboxes the first reading names; and the address, domain and name words that are never a person

@@ -29,8 +29,8 @@ let lingeringEnd: (() => void) | null = null;
 type TipState = NonNullable<ContextType<typeof TooltipTriggerStateContext>>;
 
 /** `trigger="focus"` opens it for keyboard focus only: a control whose wrapper carries the browser's own title for the pointer
- * would otherwise show two on hover. */
-export function Tooltip(props: { text: string; placement?: "top" | "bottom" | "left" | "right"; trigger?: "focus"; children: ReactNode }) {
+ * would otherwise show two on hover. `off` keeps it from opening while its control already shows the whole words. */
+export function Tooltip(props: { text: string; placement?: "top" | "bottom" | "left" | "right"; trigger?: "focus"; off?: boolean; children: ReactNode }) {
   useEffect(listen, []);
   // The open state is held here so that closing is applied before the next key or click. An open tooltip listens for Escape on the
   // whole page and takes it (closing itself); the pointer leaving is noticed by a plain page listener, whose update is otherwise
@@ -142,7 +142,7 @@ export function Tooltip(props: { text: string; placement?: "top" | "bottom" | "l
     [shown, open],
   );
   return (
-    <TooltipTrigger trigger={props.trigger} delay={400} closeDelay={0} isOpen={open} onOpenChange={(next) => onOpenChange(next)}>
+    <TooltipTrigger trigger={props.trigger} isDisabled={props.off} delay={400} closeDelay={0} isOpen={open} onOpenChange={(next) => onOpenChange(next)}>
       {props.children}
       <TooltipTriggerStateContext.Provider value={tipState}>
         <AriaTooltip className={styles.tip} placement={props.placement ?? "bottom"} offset={6}>

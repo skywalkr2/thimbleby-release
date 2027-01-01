@@ -4,7 +4,8 @@ import { vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { besidePane, fakeApi, Refuse, renderApp, snapshotOf } from "../test-utils";
+import { person, project } from "../lib/records-fixtures";
+import { besidePane, fakeApi, optionsOf, Refuse, renderApp, snapshotOf } from "../test-utils";
 import { AskChooser } from "./AskChooser";
 import { ChangeRow, WhatChanged } from "./WhatChanged";
 import { HeldDetail } from "./HeldDetail";
@@ -30,6 +31,7 @@ const done: S["NewPersonDone"] = {
   changeset: "CS-1",
   released: [0, 1],
   filled: [],
+  filed: 0,
 };
 
 const whoIs = { id: "Q-1", about: "held-op", name: "Jordan", options: [] };
@@ -91,6 +93,94 @@ test("adding the person sends the form, says what went ahead and Undo takes the 
     "POST changesets/CS-3/undo",
     "POST changesets/CS-2/undo",
   ]));
+});
+
+const sided = {
+  ...personRoutes,
+  "GET setup/business": () => ({ business: true, name: "Example Lanterns", chosen: "work", personal: "PRJ-2", sides: [{ project: "PRJ-1", name: "Example Lanterns", kind: "business" }] }),
+  "GET projects": () => [project("PRJ-1", "Example Lanterns"), project("PRJ-2", "Personal")],
+};
+const named = { ...whoIs, name: "Jordan Pike" };
+
+test("Add <name> adds them at once with what the input gave, on the side picked beside it, and Undo takes the side back first", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    ...sided,
+    "POST questions/Q-1/new-person": () => ({ ...done, placed: "CS-4", filed: 1 }),
+    "POST changesets/CS-4/undo": () => ({ restored: [0], skipped: [] }),
+  });
+  renderApp(<AskChooser ask={named} />);
+  const side = await screen.findByRole("combobox", { name: /Which side are they on/ });
+  expect((await optionsOf(side)).map((o) => o.textContent)).toEqual(["Choose a side", "Personal", "Example Lanterns"]);
+  await user.selectOptions(side, "Example Lanterns");
+  await user.click(screen.getByRole("button", { name: "Add Jordan Pike" }));
+  expect(await screen.findByText("Added Jordan Pike to Example Lanterns. Related work has resumed.")).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Full name" })).toBeNull(); // no form on the way
+  expect(calls.filter((c) => c.route === "POST questions/Q-1/new-person").map((c) => c.body)).toEqual([
+    { full_name: "Jordan Pike", first_name: "Jordan", org: "Fernhill Press", role: "Sign printer", contact_kind: "email", contact_value: "jordan@example.org", sides: ["PRJ-1"] },
+  ]);
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.filter((c) => c.route.endsWith("/undo")).map((c) => c.route)).toEqual([
+    "POST changesets/CS-4/undo",
+    "POST questions/Q-1/answer/undo",
+    "POST changesets/CS-3/undo",
+    "POST changesets/CS-2/undo",
+  ]));
+});
+
+test("the side can be left for later, and someone with one side is not asked", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi(sided);
+  const { unmount } = renderApp(<AskChooser ask={named} />);
+  await screen.findByRole("combobox", { name: /Which side are they on/ });
+  await user.click(screen.getByRole("button", { name: "Add Jordan Pike" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/new-person")?.body).not.toHaveProperty("sides"));
+  expect(await screen.findByText("Added Jordan Pike. Related work has resumed.")).toBeInTheDocument();
+  unmount();
+  fakeApi(personRoutes);
+  renderApp(<AskChooser ask={named} />);
+  expect(await screen.findByRole("button", { name: "Add Jordan Pike" })).toBeInTheDocument();
+  expect(screen.queryByRole("combobox", { name: /Which side/ })).toBeNull();
+});
+
+test("Add details opens the form with the side picked, a role already in use and one-line labels", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({ ...sided, "GET people": () => [{ ...person("PER-3", "Wren Harrow"), role: "Binder", sides: ["PRJ-1"] }] });
+  renderApp(<AskChooser ask={named} />);
+  await user.selectOptions(await screen.findByRole("combobox", { name: /Which side are they on/ }), "Example Lanterns");
+  await user.click(screen.getByRole("button", { name: "Add details" }));
+  const form = within(await screen.findByRole("form", { name: "New person" }));
+  expect(form.getByRole("checkbox", { name: "Example Lanterns" })).toBeChecked();
+  // What helps with a field stands under it, so each label is its own words alone.
+  expect(Array.from(document.querySelectorAll("form.new-person label[for]")).map((l) => l.textContent)).toEqual(["Full name", "First name", "Organization", "Role", "Contact type", "Email address or phone number"]);
+  const role = form.getByRole("combobox", { name: "Role" });
+  await user.clear(role);
+  await user.click(role);
+  await user.click(screen.getByRole("option", { name: "Binder" }));
+  const org = form.getByRole("combobox", { name: "Organization" });
+  await user.clear(org);
+  await user.type(org, "Brand New Press");
+  await user.click(form.getByRole("button", { name: "Add and use" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST questions/Q-1/new-person")?.body).toMatchObject({ role: "Binder", org: "Brand New Press", sides: ["PRJ-1"] }));
+});
+
+test("Add <name> adds nobody when someone on file has the name: the form opens and asks which it is", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({ ...sided, "GET people": () => [person("PER-3", "Jordan Pike")] });
+  renderApp(<AskChooser ask={named} />);
+  await user.click(await screen.findByRole("button", { name: "Add Jordan Pike" }));
+  const form = within(await screen.findByRole("form", { name: "New person" }));
+  expect(await form.findByRole("button", { name: /^That/ })).toBeInTheDocument();
+  expect(calls.some((c) => c.route === "POST questions/Q-1/new-person")).toBe(false);
+});
+
+test("Add <name> that is refused says why and stays, and can be pressed again", async () => {
+  const user = userEvent.setup();
+  fakeApi({ ...sided, "POST questions/Q-1/new-person": () => new Refuse(409, "That question was answered already.") });
+  renderApp(<AskChooser ask={named} />);
+  await user.click(await screen.findByRole("button", { name: "Add Jordan Pike" }));
+  expect(await screen.findByText(/That question was answered already/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add Jordan Pike" })).toBeEnabled();
 });
 
 test("a person whose answer can't be taken back stays, and the person is told why", async () => {
@@ -305,6 +395,22 @@ test("a project added from a link nothing can open says it was not read, in its 
   fakeApi(projectRoutes);
   renderRow(change);
   expect(await screen.findByText("Not read: nothing set up can open this link")).toBeInTheDocument();
+});
+
+test("a project that could be on two sides asks which, and one press adds it on that side with none of the message's words", async () => {
+  const user = userEvent.setup();
+  const change = projectChange();
+  change.changeset!.ops[1].evidence = null;
+  change.changeset!.ops[1].held = { ask: "project_side", item: "Harvest Fair", choices: [{ id: "PRJ-1", name: "Personal", detail: "" }, { id: "PRJ-8", name: "Quarry Books", detail: "" }] } as S["HeldAsk"];
+  const calls = fakeApi(projectRoutes);
+  renderRow(change);
+  expect(await screen.findByText("Which side does the project 'Harvest Fair' go on?")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Add it to Personal" })).toBeInTheDocument();
+  await user.dblClick(screen.getByRole("button", { name: "Add it to Quarry Books" }));
+  await waitFor(() => expect(document.querySelector("[data-toast]")).toHaveTextContent("Added 'Harvest Fair' to Quarry Books"));
+  const released = calls.filter((c) => c.route === "POST changesets/CS-5/ops/1/release");
+  expect(released.map((c) => c.body)).toEqual([{ person: null, side: "PRJ-8" }]);
 });
 
 test("a project whose name shares a word with the held one is offered by name in the menu, filed there in one click", async () => {

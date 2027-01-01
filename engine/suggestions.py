@@ -35,7 +35,7 @@ KINDS = ("escalate", "stale", "unfiled", "area", "pattern")
 #: The kinds of line that ask the person something and that Not now takes off Today for `question_again_days`: a step
 #: that waits for their yes, who something is from, and whether two are one person. They
 #: come back by themselves, and nothing changes meanwhile.
-QUESTIONS = ("held", "whose", "same_person")
+QUESTIONS = ("held", "endings", "whose", "same_person")
 TAKEN_BACK = "taken back"
 
 
@@ -137,7 +137,7 @@ def snoozed_by(view: Any, today: date) -> dict[str, tuple[date, str]]:
     return {key: held for key, held in found.items() if held[0] > today}
 
 
-def _off_now(view: Any, today: date) -> Callable[[Any], bool]:
+def off_now(view: Any, today: date) -> Callable[[Any], bool]:
     """Whether a line is off Today because the person put it off, and it is still only what it was then."""
     held = snoozed_by(view, today)
 
@@ -178,7 +178,7 @@ def split(cfg: Any, view: Any, lines: list[Any], now: datetime) -> Split:
     """The lines with the suggestions among them sorted by the attention rules. A line that isn't a suggestion is shown;
     a suggestion put off, or below the threshold, is dropped; one saved for the brief goes to the digest."""
     settings = cfg.steward.attention
-    put_away = _off_now(view, now.astimezone(zone(cfg)).date())
+    put_away = off_now(view, now.astimezone(zone(cfg)).date())
     lines = [line for line in lines if not put_away(line)]
     taught = attention_learning.verdicts(cfg)
     # What the person chose after being asked: a kind is kept for the brief, or not offered at all.

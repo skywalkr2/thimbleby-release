@@ -4,7 +4,8 @@
 import { useState } from "react";
 import { Link } from "react-aria-components";
 import { setDensity, setTheme, useAppearance, type Density, type Theme } from "../lib/theme";
-import { LIMITS_SECTION, openUserGuide, viewHref, type View } from "../lib/views";
+import { useSetupLeft } from "../lib/setup-next";
+import { openUserGuide, viewHref, type View } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { afterClose } from "../ui/afterClose";
 import { GroupLabel } from "../ui/GroupLabel";
@@ -39,12 +40,15 @@ export function BottomBar(props: {
   /** The keyboard list: a phone has no keyboard to speak of, so the sheet does not offer it. */
   onHelp?: () => void;
   onFeedback: () => void;
+  /** Opens the highlights of every version; left out when none has any. */
+  onWhatsNew?: () => void;
   /** Opens the person's alpha numbers. */
   onAlpha?: () => void;
   onOpenGuide: () => void;
 }) {
   const { t } = useWords();
   const nav = useNav();
+  const setupLeft = useSetupLeft();
   const { theme, density } = useAppearance();
   const [sheet, setSheet] = useState<"more" | null>(null);
   const close = () => setSheet(null);
@@ -126,14 +130,18 @@ export function BottomBar(props: {
               <Icon name="note" />
               {t("help.user_guide")}
             </button>
-            <button type="button" className={styles.link} onClick={later(() => openUserGuide(LIMITS_SECTION))}>
-              <Icon name="flag" />
-              {t("help.limits")}
-            </button>
-            <button type="button" className={styles.link} onClick={later(props.onOpenGuide)}>
-              <Icon name="book" />
-              {t("header.help_guide")}
-            </button>
+            {setupLeft && (
+              <button type="button" className={styles.link} onClick={later(props.onOpenGuide)}>
+                <Icon name="book" />
+                {t("header.help_guide")}
+              </button>
+            )}
+            {props.onWhatsNew && (
+              <button type="button" className={styles.link} onClick={later(props.onWhatsNew)}>
+                <Icon name="star" />
+                {t("whats_new.title")}
+              </button>
+            )}
             <button type="button" className={styles.link} onClick={later(props.onFeedback)}>
               <Icon name="chat" />
               {t("feedback.open")}

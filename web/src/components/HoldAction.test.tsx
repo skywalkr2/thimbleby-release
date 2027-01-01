@@ -70,6 +70,15 @@ function show(ui: React.ReactElement, lines: Line[], routes: Record<string, (bod
   return calls;
 }
 
+test("Start says that it covers the older mail still being looked up too (S-3161)", async () => {
+  const user = userEvent.setup();
+  show(<HoldAction why="go" source={SOURCE} />, [goLine({ more_coming: true })]);
+  await user.click(await screen.findByRole("button", { name: "Give the go: Your inbox" }));
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "About $0.42 in all. More older mail is still being looked up. Start covers that too, so it can cost more. Nothing is spent until you press Start.",
+  );
+});
+
 test("Give the go shows what it would read and what it would cost, and starts nothing until Start is pressed, and then exactly that source starts", async () => {
   const user = userEvent.setup();
   const calls = show(<HoldAction why="go" source={SOURCE} />, [goLine(), goLine({ key: "intake_go:other", source: "src-b", subject: "Other inbox" })], { "POST watch/src-a/intake/go": () => ({ started: 12 }) });

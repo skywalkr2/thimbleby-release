@@ -120,22 +120,23 @@ export function NoteBox(props: {
 
 /** What a toast says after an act that may have carried a note: when the server queued work from the note, the toast
  * says the assistant will read it, and the work shows in What changed at once. */
-export function useNoted(): (message: string, request?: string | null, questionsClosed?: number) => string {
+export function useNoted(): (message: string, request?: string | null, questionsClosed?: number, mail?: boolean) => string {
   const { t, tn } = useWords();
   const addOwn = useAddOwnRequest();
-  return (said, request, questionsClosed) => {
+  return (said, request, questionsClosed, mail) => {
     const message = questionsClosed ? tn("toast.with_questions_closed", questionsClosed, { message: said }) : said;
     if (!request) return message;
     addOwn(request);
-    return t("toast.with_note", { message });
+    return t(mail ? "toast.with_mail" : "toast.with_note", { message });
   };
 }
 
 /** The toast after the person answered a question. Words that only put it off until a later day say until when, with Undo
- * back to what it was held for before; any other answer says `message`, and that its note will be read when one was handed in. */
+ * back to what it was held for before; one about a message says the message is read again with it, with Undo; any other answer says
+ * `message`, and that its note will be read when one was handed in. */
 export function useAnswered(): (
   question: string,
-  done: Pick<S["Noted"], "request" | "held_until" | "held_before">,
+  done: Pick<S["Noted"], "request" | "held_until" | "held_before"> & { reads_again?: boolean },
   message: string,
 ) => { message: string; undo?: () => Promise<Undone> } {
   const { t } = useWords();
@@ -143,5 +144,5 @@ export function useAnswered(): (
   return (question, done, message) =>
     done.held_until
       ? { message: t("toast.held_for", { date: day(done.held_until) }), undo: () => undone(api.holdQuestion(question, done.held_before ?? null)) }
-      : { message: noted(message, done.request) };
+      : { message: noted(message, done.request, 0, done.reads_again), undo: done.reads_again ? () => undone(api.answerUndo(question)) : undefined };
 }

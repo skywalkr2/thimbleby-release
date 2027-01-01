@@ -2,7 +2,7 @@
 // header ("2 of 6 done"), with a button that opens the setup guide at the next step; the gaps in setup are its rows. It is not
 // counted among the things that need the person. Hiding it is remembered in this browser only.
 import { useState, type ReactNode } from "react";
-import { useNextSetupStep } from "../lib/setup-next";
+import { useNextSetupStep, useSetupFinished } from "../lib/setup-next";
 import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
@@ -49,13 +49,15 @@ export function SetupGroup(props: { workspace: string; onOpenGuide: (step: strin
   // The count is worked out from the steps the server serves, the ones that count: done is done, never skipped or still to do.
   // The group stays while any of them is not done, a skipped one included, so what was passed by is one click away.
   const next = useNextSetupStep();
+  // Once setup is finished a gap is only something worth doing: nothing says that setup is still going on.
+  const finishedAll = useSetupFinished();
   const shown = !gone && !!next;
   if (!shown && props.gaps === 0) return null;
   const { done: finished, total } = next ?? { done: 0, total: 0, label: "", id: "" };
   const group = (
     <QueueGroup
       id="queue-group-setup"
-      title={t("queue.group.setup")}
+      title={t(finishedAll ? "queue.group.setup_finished" : "queue.group.setup")}
       sentence
       meta={shown ? t("setup_line.count", { done: finished, total }) : undefined}
       actions={

@@ -3,9 +3,11 @@
 import { onAskRequest } from "./lib/ask-request";
 import { useQuery } from "@tanstack/react-query";
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { NO_RECORD_ACTS, useAct } from "./lib/act";
 import { aimPending } from "./lib/aim";
 import { api, type S } from "./lib/api";
 import { useBuildLabel } from "./lib/build-label";
+import { onWhatsNewRequest } from "./lib/whats-new";
 import { useShortcuts } from "./lib/keys";
 import { ConnectionProvider } from "./lib/connection";
 import { useLive } from "./lib/live";
@@ -23,6 +25,7 @@ import { GoAskHost } from "./components/HoldAction";
 import { RestartAnnouncer, RestartProvider, useRestart } from "./lib/restart";
 import { useRestartWhat } from "./lib/restart-for";
 import { useSignInReturn } from "./lib/sign-in-return";
+import { problemText } from "./lib/problem";
 import { useToasts } from "./lib/toasts";
 import { useUpdateLooked } from "./lib/update-look";
 import { EVENT_PAGE, canonical, entryAndDate, fromHash, movedTo, parseView, recordView, settingsView, guideView, toHash, viewHref, type SettingsSection, type View } from "./lib/views";
@@ -54,6 +57,7 @@ import { restoreFocus } from "./components/ModalPanel";
 import { type AddRequest } from "./components/Sources";
 import { Today } from "./components/Today";
 import { ShortcutHelp } from "./components/ShortcutHelp";
+import { WhatsNew, WhatsNewWelcome } from "./components/WhatsNew";
 import { WhatChanged } from "./components/WhatChanged";
 import { DidScreen } from "./components/DidScreen";
 import { BottomBar } from "./shell/BottomBar";
@@ -64,6 +68,7 @@ import { useNeedsYouNotices } from "./components/NeedsYouNotices";
 import shell from "./shell/Shell.module.css";
 import { Button } from "./ui/Button";
 import { BannerFallback, BannerHome } from "./ui/BannerSlot";
+import { placeAfterSetup, useSetupLeft } from "./lib/setup-next";
 import { useServedVersion } from "./lib/update-ready";
 import { ScreenBoundary } from "./ui/PartBoundary";
 import { Skeleton } from "./ui/Skeleton";
@@ -175,6 +180,26 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
   // The form to the makers: what is being sent, and the words it starts with (the alpha numbers a person shares, a drafted report).
   const [report, setReport] = useState<{ kind: ToMakers; words?: string } | null>(null);
   const [alpha, setAlpha] = useState(false);
+  // What's new: the versions on the page while it is open. Seen once it opens, so it keeps its own copy of what it shows.
+  const { data: news, refetch: readNews } = useQuery({ queryKey: ["whats-new"], queryFn: api.whatsNew });
+  const [highlights, setHighlights] = useState<{ releases: S["WhatsNewRelease"][]; from: "help" | "today" } | null>(null);
+  const act = useAct();
+  const openWhatsNew = (from: "help" | "today", look = news) => {
+    if (!look?.all.length) return;
+    setHighlights({ releases: from === "today" && look.show.length ? look.show : look.all, from });
+    // If this can't be kept the line on Today stays, and the page opens again the next time Today does.
+    if (look.show.length) void act(() => api.whatsNewSeen(), undefined, () => undefined, NO_RECORD_ACTS.sawWhatsNew);
+  };
+  const openFromLine = useRef<() => Promise<void>>(async () => undefined);
+  openFromLine.current = async () => {
+    if (news) return openWhatsNew("today");
+    // The line stands but the highlights couldn't be read when Today opened: they are read again now.
+    const again = await readNews();
+    if (again.data) openWhatsNew("today", again.data);
+    else push({ message: problemText(again.error, t), tone: "warn" });
+  };
+  useEffect(() => onWhatsNewRequest(() => void openFromLine.current()), []);
+  const fromHelp = news?.all.length ? () => openWhatsNew("help") : undefined;
   // The Ask box, with the question it opens on when a screen suggests one.
   const [ask, setAsk] = useState<{ question?: string; /** Enter was pressed on the question: it is sent as Ask opens. */ send?: boolean; reveal?: string; from?: S["RecordRef"] | null; n?: number } | null>(null);
   // A screen that offers a fix opens Ask with the request already written; the person sends or changes it.
@@ -202,7 +227,17 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
     setAddSource({ plugin, n: Date.now(), services });
     setView(settingsView("connections"));
   };
+  const setupLeft = useSetupLeft();
+  const statusNow = useQuery({ queryKey: ["status"], queryFn: api.status });
+  // The setup walkthrough, at a step when one is named. Once setup is finished nothing leads back to it: a step opens the place where
+  // what it does is done on its own. An account that needs a look is always looked at where the accounts are.
   const openGuide = (step?: string) => {
+    const ai = step === "ai" ? statusNow.data?.ai.state : undefined;
+    if (step && (!setupLeft || ai === "untested" || ai === "failing")) {
+      // With no account at all, the form that adds one is open there.
+      if (ai === "not_set_up" || ai === "stand_in") setAddAccount(Date.now());
+      return setView(placeAfterSetup(step));
+    }
     // The walkthrough puts focus on its own heading.
     ownFocus.current = true;
     const screen = step && setup.data ? screenOf(setup.data.steps, step) : null;
@@ -657,6 +692,21 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
           }}
         />
       )}
+      {highlights && (
+        <WhatsNew
+          releases={highlights.releases}
+          page={news?.page}
+          onClose={() => {
+            setHighlights(null);
+            restoreFocus(() => {
+              if (highlights.from === "help") return visible("[data-feedback-button]");
+              const heading = document.querySelector<HTMLElement>("main h1");
+              if (heading) heading.tabIndex = -1;
+              return heading;
+            });
+          }}
+        />
+      )}
       <ShortcutHelp open={help} onClose={() => setHelp(false)} keys={keys} />
     </>
   );
@@ -724,6 +774,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
           askFrom={askFrom}
           onHelp={() => setHelp(true)}
           onFeedback={openFeedback}
+          onWhatsNew={fromHelp}
           onAlpha={openAlpha}
           onOpenGuide={openGuide}
           onOpenQuality={() => setView("quality")}
@@ -734,7 +785,7 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
         <main id="main" className={shell.main} tabIndex={-1}>
           {/* On a phone the header has no room for "Filter by side": it is a strip of its own at the top of the page. */}
           {narrow && <SideControl strip />}
-          {fromSetup && (
+          {fromSetup && setupLeft && (
             <p className={shell.backToSetup} data-back-to-setup="">
               <Button
                 onClick={() => {
@@ -802,11 +853,18 @@ function Shell(props: { rc: S["RuntimeConfig"]; live: ReturnType<typeof useLive>
           onAsk={(question) => setAsk(question ? { question } : {})}
           onHelp={() => setHelp(true)}
           onFeedback={openFeedback}
+          onWhatsNew={fromHelp}
           onAlpha={openAlpha}
           onOpenGuide={() => openGuide()}
         />
       )}
       {overlays}
+      {shown.type === "core" && shown.view === "today" && (
+        <WhatsNewWelcome
+          busy={handIn || ask !== null || help || feedback || kinds || alpha || report !== null || highlights !== null || handedBack !== null}
+          onOpen={() => openWhatsNew("today")}
+        />
+      )}
     </OpenReportProvider>
   );
 }

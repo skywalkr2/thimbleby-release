@@ -47,7 +47,7 @@ app = BUNDLE(
         "CFBundleName": "Thimbleby",
         "CFBundleDisplayName": "Thimbleby",
         "CFBundleShortVersionString": inputs["numeric_version"],
-        "CFBundleVersion": inputs["numeric_version"],
+        "CFBundleVersion": inputs["build"],
         "CFBundleGetInfoString": "Thimbleby " + inputs["version"],
         "NSHumanReadableCopyright": maker["copyright"],
         "LSMinimumSystemVersion": "15.0",

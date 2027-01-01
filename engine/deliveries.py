@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
-from datetime import date
+from datetime import date, tzinfo
 from typing import Any
 
 from engine import order_numbers
+from engine.local_day import maybe_day
 from engine.records import DELIVERY_STATUSES, Delivery
 
 
@@ -180,6 +181,26 @@ def parts_changed(before: Any, after: Any) -> set[str]:
     return {part for part in (*PARTS, "dated") if old.get(part) != new.get(part)}
 
 
+def taken_out(view: Any, entry: Any) -> set[str]:
+    """Which of an entry's order, tracking number and carrier the person took off themselves."""
+    out: set[str] = set()
+    for row in view.ledger(kind="event", record_id=entry.id, fields=["delivery"]):
+        before, after = row["before"] or {}, row["after"] or {}
+        for part in ("order", "tracking", "carrier"):
+            if after.get(part):
+                out.discard(part)
+            elif before.get(part) and row["actor"] == "pm":
+                out.add(part)
+    return out
+
+
+def says_the_same_day(entry: Any, op: Any, here: tzinfo) -> bool:
+    """Whether a mail gives the day an entry already has, with a status that isn't behind the entry's."""
+    kept = entry.data["delivery"]
+    same = op.start is not None and maybe_day(op.start, here) == maybe_day(entry.data.get("start"), here)
+    return same and bool(kept.get("dated")) and _rank(op.delivery.status) >= _rank(kept["status"])
+
+
 def merged(
     entry: Any,
     op: Any,
@@ -233,7 +254,11 @@ def named_in(view: Any, texts: Iterable[str | None]) -> list[Any]:
     return [e for e, d in found if given & order_numbers.named(d.get("order"), d.get("tracking")).keys()]
 
 
+def carrier_of(entry: Any) -> str:
+    """Who brings the delivery of a calendar entry; empty when it isn't known, or the entry is no delivery."""
+    return str((entry.data.get("delivery") or {}).get("carrier") or "").strip()
+
+
 def carriers_of(view: Any, texts: Iterable[str | None]) -> set[str]:
     """Who brought the deliveries some words give a number of."""
-    found = (str(e.data["delivery"].get("carrier") or "").strip() for e in named_in(view, texts))
-    return {carrier for carrier in found if carrier}
+    return {carrier for e in named_in(view, texts) if (carrier := carrier_of(e))}

@@ -122,7 +122,7 @@ test("a follow-up marks as chased only what its edited words still ask", async (
   const calls = fakeApi({ ...routes, "GET followups": () => [quinn()] });
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   const area = await box(/Message to Quinn Sample/);
   await write(user, area, "Hi Quinn, do we have permission for the epigraph?");
   const card = area.closest<HTMLElement>("[data-nudge]")!;
@@ -190,7 +190,7 @@ test("an edited follow-up is open with its words after leaving and returning, an
     await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   };
   await waiting();
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   await user.type(await box(/Message to Quinn Sample/), " PS");
   cleanup();
   await waiting();
@@ -199,10 +199,10 @@ test("an edited follow-up is open with its words after leaving and returning, an
   const card = area.closest<HTMLElement>("[data-nudge]")!;
   await user.click(within(card).getByRole("button", { name: "Copy" }));
   await user.click(await within(card).findByRole("button", { name: "I've sent it" }));
-  await screen.findByRole("button", { name: "Draft a nudge" });
+  await screen.findByRole("button", { name: "Write a reminder" });
   cleanup();
   await waiting();
-  expect(await screen.findByRole("button", { name: "Draft a nudge" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Write a reminder" })).toBeInTheDocument();
 });
 
 // One press, one act (S-1438): the second press of a double press arrives before the server has answered the first.

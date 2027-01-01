@@ -66,6 +66,9 @@ def news(to: str, text: str, quote: str) -> dict:
     return {"op": "action.news", "id": to, "text": text, "evidence": {"quote": quote}}
 
 
+CLOSE = {"op": "action.close"}
+
+
 def heard(env, todo_id: str) -> str:
     return json.dumps(env[2].read().get("action", todo_id).data, default=str)
 
@@ -116,6 +119,70 @@ def test_news_that_names_one_of_the_to_dos_numbers_or_none_is_added_at_once(env,
     mine = todo(env)
     asked, done = read(env, mail, [news(mine, said, mail)])
     assert len(asked) == 1 and [o["status"] for o in done["ops"]] == ["applied"], done["ops"]
+
+
+@pytest.mark.parametrize(
+    "text, mail",
+    [
+        ("Call the hall on 0161 496 0000 about the deposit", "The deposit came in, receipt 2026101401."),
+        ("Call the hall on 555-010-4477 about the deposit", "The deposit came in, confirmation 900112233."),
+        ("Pay the Harbor Power bill, account 40021877", "Your bill is paid, confirmation 900112233."),
+    ],
+)
+def test_a_phone_or_account_number_on_a_to_do_is_no_order(env, text, mail):
+    """S-3103"""
+    mine = todo(env, text)
+    asked, done = read(env, mail, [news(mine, mail, mail)])
+    assert len(asked) == 1 and [o["status"] for o in done["ops"]] == ["applied"], done["ops"]
+
+
+def test_a_step_that_names_no_number_is_judged_by_the_order_the_message_gives(env):
+    """S-3103: "Your package is here" says nothing of which, and the message does."""
+    mine = todo(env)
+    asked, done = read(env, ARRIVED, [news(mine, "The package has arrived.", "Your package is here")])
+    assert len(asked) == 2 and OTHER in asked[1]
+    assert [o["status"] for o in done["ops"]] == ["held"]
+
+
+def test_a_message_that_also_gives_the_to_dos_own_number_is_about_it(env):
+    """S-3103: the line quoted names only the parcel, and the message names the to-do's order above it."""
+    order, parcel_number = "114-5550001-7770001", "1Z999AA10123456784"
+    mine = todo(env, f"Track the Glass Orchard parcel, order {order}")
+    line = f"Your parcel {parcel_number} leaves the depot today."
+    asked, done = read(env, f"Order {order}\n\n{line}", [news(mine, line, line)])
+    assert len(asked) == 1 and [o["status"] for o in done["ops"]] == ["applied"], done["ops"]
+
+
+@pytest.mark.parametrize(
+    "said, held",
+    [
+        ("Your order 1002 from Glass Orchard is delayed.", True),
+        ("Your order 1001 from Glass Orchard is delayed.", False),
+        ("Order no. 1001, invoice 5521: your order is delayed.", False),
+        ("Invoice 5521 for the delayed vase.", False),
+    ],
+)
+def test_a_short_order_number_speaks_against_news_only_when_it_is_another_order(env, said, held):
+    """S-3103: another number of the same kind; an invoice beside an order is no second order."""
+    mine = todo(env, "Find order 1001 from Glass Orchard")
+    _, done = read(env, said, [news(mine, said, said)])
+    assert [o["status"] for o in done["ops"]] == ["held" if held else "applied"], done["ops"]
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"op": "action.hold", "waiting_for": f"the carrier, order {OTHER}"},
+        {"op": "record.set", "kind": "action", "field": "notes", "value": f"Order {OTHER} has arrived."},
+    ],
+    ids=["a pause", "a note"],
+)
+def test_a_pause_and_a_note_on_a_to_do_are_checked_as_its_news_is(env, step):
+    """S-3103"""
+    mine = todo(env)
+    asked, done = read(env, ARRIVED, [{**step, "id": mine, "evidence": {"quote": f"Order number: {OTHER}"}}])
+    assert len(asked) >= 2 and "Is it about the same order?" in asked[1]
+    assert [o["status"] for o in done["ops"]] == ["held"] and OTHER not in heard(env, mine)
 
 
 def test_a_to_do_with_no_number_of_its_own_takes_news_as_before(env):
@@ -277,6 +344,31 @@ def test_a_carriers_own_request_number_is_no_other_order(env, sender, wording, a
     assert (order_numbers.another_order(TODO, [wording], known) is not None) is asked
 
 
+MY_ORDER = "27-10482-55310"
+
+
+@pytest.mark.parametrize(
+    "mail, said, held",
+    [
+        ("Order {mine}: we sent your refund. Your refund reference is 55108842.", "Refund sent, ref 55108842.", False),
+        ("Order {mine}. Your invoice 7741200938 is paid.", "Invoice 7741200938 is paid.", False),
+        ("Your order {mine} (tracking 5520884103376619024417) left.", "Parcel 5520884103376619024417 left.", False),
+        ("Your purchase {mine} left. Confirmation 900112233.", "It left, confirmation 900112233.", False),
+        ("Order {other}: your refund reference is 55108842.", "Refund sent, ref 55108842.", True),
+        ("Order {other}: we sent your refund.\n\nYour other orders: order {mine}", "The shop sent the refund.", True),
+        ("Order {mine}: we sent your refund.\n\nYour other orders: order {other}", "The shop sent the refund.", False),
+    ],
+)
+def test_a_second_number_beside_the_to_dos_own_order_is_no_other_order(env, mail, said, held):
+    """S-3190: and a step that leaves the number out is about the order beside the words it quotes."""
+    mine = todo(env, f"Get the refund for the lamp, order {MY_ORDER}")
+    text = mail.format(mine=MY_ORDER, other=OTHER)
+    quote = next(line for line in text.split("\n") if line).split(": ")[-1].split("). ")[-1]
+    asked, done = read(env, text, [news(mine, said, quote)])
+    assert [o["status"] for o in done["ops"]] == ["held" if held else "applied"], done["ops"]
+    assert len(asked) == (2 if held else 1)
+
+
 @pytest.mark.parametrize("named, held", [("27-10482-55310", False), (OTHER, True)])
 def test_a_help_desks_ticket_beside_the_to_dos_own_order_is_no_other_order(env, named, held):
     """The mail the to-do came from named the order; its text gives the case alone."""
@@ -370,6 +462,151 @@ def test_a_tracking_number_is_the_to_dos_order_once_a_message_gave_the_case_and_
     assert [o["status"] for o in done["ops"]] == (["held"] if held else ["applied"])
 
 
+LAMP, RUG = "27-10482-55310", "31-60917-20846"
+CHASE = f"Chase the Shelfmark lamp, order {LAMP}"
+
+
+def tied(env, mine: str, first: str = "", heard_since: str = "") -> None:
+    """The mail a to-do was made from, and one added to it as news."""
+    ws, cfg, store = env
+    source = lambda said: store.read().get("request", hand_in(ws, store, pasted=said, cfg=cfg).request).data["source"]  # noqa: E731
+    fields = {"source": source(first)} if first else {}
+    if heard_since:
+        fields["news"] = [{"on": "2026-12-23", "text": "They look into it.", "source": source(heard_since)}]
+    with store.transaction() as tx:
+        at = tx.get("action", mine).version
+        tx.update("action", mine, fields, WriteContext("engine", "trusted", "test"), read_version=at)
+
+
+@pytest.mark.parametrize("step", ["action.news", "action.close"])
+@pytest.mark.parametrize(
+    "text, first, heard_since",
+    [
+        (CHASE, "", f"Your orders {LAMP} and {RUG} are being looked into."),
+        (f"Chase the Shelfmark lamp {LAMP}", "", f"Your orders {LAMP} and {RUG} are being looked into."),
+        (CHASE, f"Your orders {LAMP} and {RUG} are being looked into.", ""),
+        (
+            f"Get the lamp delivered or refunded, case {CASE}",
+            f"Case {CASE} for order number {LAMP} is open.",
+            f"Case {CASE}: we look into order number {LAMP}. Your other order: {RUG}, tracking {MINE}.",
+        ),
+    ],
+    ids=["heard since", "a number no word leads", "the mail it was made from", "the to-do names the case"],
+)
+def test_a_mail_that_names_two_orders_does_not_vouch_for_the_other_one(env, text, first, heard_since, step):
+    """News of the rug never closes the to-do about the lamp, nor is added to it, by its order or by its parcel."""
+    mine = todo(env, text)
+    tied(env, mine, first, heard_since)
+    for said in (f"Lamp order {RUG} was delivered today.", f"Order {RUG}, parcel {MINE}, was delivered today."):
+        op = news(mine, said, said) if step == "action.news" else {**CLOSE, "id": mine, "evidence": {"quote": said}}
+        _, done = read(env, said, [op])
+        assert [o["status"] for o in done["ops"]] == ["held"], said
+        assert "Is it about the same order?" in done["ops"][0]["reason"]
+    assert env[2].read().get("action", mine).data["status"] == "open"
+
+
+def test_an_order_and_its_own_tracking_number_heard_since_are_still_one_parcel(env):
+    mine = todo(env, CHASE)
+    tied(env, mine, heard_since=f"Order {LAMP} is on its way. Tracking number: {MINE}")
+    with env[2].transaction() as tx:
+        delivery = {"status": "arrived", "order": LAMP, "tracking": MINE}
+        entry = {"title": "Corner shop delivery", "start": "2026-12-21", "delivery": delivery}
+        tx.create("event", entry, WriteContext("engine", "trusted", "test"))
+    said = f"The lamp, parcel {MINE}, was delivered today."
+    asked, done = read(env, said, [news(mine, said, said)])
+    assert (len(asked), [o["status"] for o in done["ops"]]) == (1, ["applied"]), done["ops"]
+
+
+@pytest.mark.parametrize(
+    "first, heard_since, held",
+    [
+        ("", "", True),
+        (f" about the parcel of order {LAMP}", "", False),
+        ("", f"The parcel is that of order {LAMP}.", False),
+        (f" about the parcel of order {OTHER}", "", True),
+    ],
+    ids=["the case names no parcel", "the case names it", "heard since", "the case names another"],
+)
+def test_news_of_another_parcel_the_same_carrier_brought_is_not_added_to_its_case(env, first, heard_since, held):
+    """The carrier brought two; only the one its case is known to be about lands there without a question."""
+    mine = todo(env, f"Get the Tristate Post concern (service request {REQUEST}) settled")
+    tied(env, mine, f"Your inquiry is Service Request # {REQUEST}{first}. Tristate Post", heard_since)
+    with env[2].transaction() as tx:
+        for order in (LAMP, OTHER):
+            brought = {"status": "arrived", "order": order, "carrier": "Tristate Post"}
+            entry = {"title": "Corner shop delivery", "start": "2026-12-21", "delivery": brought}
+            tx.create("event", entry, WriteContext("engine", "trusted", "test"))
+    said = f"You didn't receive the lamp. Request ID: {CASE}. Order number: {LAMP}"
+    _, done = read(env, said, [news(mine, f"The shop opened request {CASE} for the lamp.", "receive the lamp")])
+    assert [o["status"] for o in done["ops"]] == (["held"] if held else ["applied"])
+
+
+CLAIM = "88112233"
+
+
+@pytest.mark.parametrize(
+    "sender, claims, held",
+    [
+        ("help@wallet.example.net", ["We opened case {c} about your $45.00 purchase from Fernwood Supplies."], True),
+        ("help@wallet.example.net", ["We opened case {c} about your purchase from Fernwood Supplies."], True),
+        ("help@wallet.example.net", ["We opened case {c} about your $106.00 purchase."], False),
+        ("help@carrier.example.net", ["Tristate Post: we look into case {c}."], False),
+        ("help@ferry.example.net", ["Ferro Freight: we look into case {c}."], True),
+        (
+            "help@wallet.example.net",
+            ["We opened case {c} about your $106.00 purchase.", "Case {c} was given to a colleague."],
+            False,
+        ),
+    ],
+    ids=["another amount", "no amount", "its amount", "its carrier", "another carrier", "heard before"],
+)
+def test_another_companys_case_is_added_only_when_something_ties_it_to_the_to_do(tmp_path, sender, claims, held):
+    from tests.test_older_news import Mailbox, asks
+
+    box = Mailbox(tmp_path)
+    try:
+        first = f"You didn't receive your lamp, $106.00. Order number: {LAMP}. Case {CASE}."
+        text = f"Get the lamp delivered or refunded, case {CASE}"
+        add = asks(first, op="action.add", text=text, owners=[box.me])
+        (made,) = box.reads("k0", 90, first, add, sender="cases@shop.example.org")
+        mine = made["records"][0]["id"]
+        with box.store.transaction() as tx:
+            brought = {"status": "arrived", "order": LAMP, "carrier": "Tristate Post"}
+            entry = {"title": "Corner shop delivery", "start": "2026-12-21", "delivery": brought}
+            tx.create("event", entry, WriteContext("engine", "trusted", "test"))
+        for at, claim in enumerate(claims):
+            said = claim.format(c=CLAIM)
+            op = asks(said, op="action.news", id=mine, text=said)
+            (last,) = box.reads(f"c{at}", 40 - at, said, op, sender=sender, subject=f"Your case {CLAIM}")
+        assert last["status"] == ("held" if held else "applied"), last["reason"]
+        assert not held or "Is it about the same order?" in last["reason"]
+        assert held is (CLAIM not in str(box.get(mine).get("news")))
+    finally:
+        box.store.close()
+
+
+@pytest.mark.parametrize(
+    "text, said, about_it",
+    [
+        (f"Return the rug, order {LAMP}", f"The lamp in order {LAMP} was canceled.", False),
+        (f"Return the rug, order {LAMP}", f"1 lamp, order {LAMP}: canceled.", False),
+        ("Choose a broadband plan", "Your broadband renewal was canceled.", False),
+        (f"Return the rug, order {LAMP}", f"Your order {LAMP} was canceled.", True),
+        (f"Return the rug, order {LAMP}", f"The rug in order {LAMP} was canceled.", True),
+        ("Choose a broadband plan", "The broadband plan was canceled.", True),
+    ],
+)
+def test_a_line_that_calls_off_something_else_drops_no_to_do_without_a_question(env, text, said, about_it):
+    """Words the person pasted drop nothing without a yes; a line about something else is doubted for that as well."""
+    mine = todo(env, text)
+    drop = {"op": "action.drop", "id": mine, "reason": "It was canceled", "evidence": {"quote": said}}
+    _, done = read(env, said, [drop])
+    (step,) = done["ops"]
+    doubts = {p["check"] for p in step["problems"] if p["severity"] == "hold"}
+    assert step["status"] == "held" and (doubts == {"pasted-ending"}) is about_it, step["problems"]
+    assert env[2].read().get("action", mine).data["status"] == "open"
+
+
 def matter(env) -> tuple[str, str]:
     """A parcel's to-do that heard of the carrier's request, and what the carrier still owes on that request."""
     _, _, store = env
@@ -439,3 +676,77 @@ def test_two_messages_that_drop_one_to_do_for_reasons_in_their_own_words_ask_onc
     assert step_key(drop) != step_key({**drop, "id": "ACT-4"})
     assert step_key(drop) == step_key({"op": "action.close", "id": "ACT-3"})  # is it over? one question
     assert step_key(drop) != step_key({"op": "action.hold", "id": "ACT-3", "waiting_for": "the shop"})
+
+
+@pytest.mark.parametrize(
+    "text, said, asked",
+    [
+        # News of something else by its own short number, letter or kind.
+        ("Pay invoice 4471", "Invoice 4482 was paid.", True),
+        ("Get the sofa refunded, case 6182045573", "Your rug order B was delivered today.", True),
+        ("Send order no. 47 back", "Order no. 48 was received, all done.", True),
+        # The same thing.
+        ("Pay invoice 4471", "Invoice 4471 was paid.", False),
+        ("Pay invoice 4471", "Invoice #4471 was paid.", False),
+    ],
+)
+def test_a_to_do_is_never_closed_by_news_that_names_something_else_without_a_question(env, text, said, asked):
+    """S-3267"""
+    mine = todo(env, text)
+    close = {**CLOSE, "id": mine, "evidence": {"quote": said}}
+    rounds, done = read(env, said, [close])
+    assert [o["status"] for o in done["ops"]] == (["held"] if asked else ["applied"]), done["ops"]
+    assert env[2].read().get("action", mine).data["status"] == ("open" if asked else "done")
+    assert (len(rounds) > 1) is asked  # sent back first
+
+
+def test_a_close_that_names_the_order_of_the_to_dos_own_message_still_goes_through():
+    """S-3267"""
+    words = ["order", "case"]
+    step = ["Order 5512 was refunded."]
+    assert order_numbers.another_matter("Chase case 7781", step, words, "Case 7781, about order 5512.", step) is None
+    both = ["Order 5512 was refunded. That ends case 7781."]
+    assert order_numbers.another_matter("Chase case 7781", step, words, "", both) is None
+    assert order_numbers.another_matter("Chase case 7781", step, words, "", step) == ("Order 5512", "case 7781")
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Invoice INV-4471 was paid.", "Invoice 0004471 was paid.", "Invoice 4471 of 12/24/2026 was paid."],
+)
+def test_one_number_the_way_another_system_writes_it_closes_the_to_do(env, said):
+    """S-3274"""
+    mine = todo(env, "Pay invoice 4471")
+    _, done = read(env, said, [{**CLOSE, "id": mine, "evidence": {"quote": said}}])
+    assert [o["status"] for o in done["ops"]] == ["applied"], done["ops"]
+
+
+@pytest.mark.parametrize(
+    "first, said",
+    [
+        ("Case 6182045573 is open. Your other open order B is on its way.", "Lamp order B was delivered today."),
+        ("Case 6182045573 is open. Order no. 47: the sofa. Order no. 48: a lamp.", "Order no. 48 was delivered."),
+    ],
+)
+def test_the_mail_a_to_do_was_made_from_does_not_vouch_for_another_order_it_lists(env, first, said):
+    """S-3273: the to-do is about the sofa's case, and the mail it came from also names the lamp's order."""
+    mine = todo(env, "Get the sofa refunded, case 6182045573")
+    tied(env, mine, first)
+    _, done = read(env, said, [{**CLOSE, "id": mine, "evidence": {"quote": said}}])
+    assert [o["status"] for o in done["ops"]] == ["held"]
+    assert env[2].read().get("action", mine).data["status"] == "open"
+
+
+@pytest.mark.parametrize(
+    "text, said",
+    [
+        ("Pay invoice 4471", "We received your payment, thank you."),
+        ("Pay the printer", "Invoice 4482 was paid."),
+        ("Get the sofa refunded, case 6182045573", "In order I placed today, all was refunded in 2026."),
+        ("Get the sofa refunded, case 6182045573", "Your order 2026 was refunded."),
+        ("Pay invoice 4471", "Your order 25 came."),
+    ],
+)
+def test_words_that_name_nothing_of_their_own_raise_no_question(text, said):
+    """S-3267"""
+    assert order_numbers.another_matter(text, [said], ["order", "case", "invoice"], "", [said]) is None

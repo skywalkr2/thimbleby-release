@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from pydantic import ValidationError
@@ -23,10 +24,12 @@ from engine import (
     area_offers,
     booking_entries,
     cite_places,
+    common_words,
     content_log,
     delivery_arrival,
     document_author,
     entry_same,
+    facts_tidy,
     follow_on,
     guess_fit,
     learn,
@@ -81,6 +84,7 @@ from engine.applier import (
     Context,
     Inputs,
     Problem,
+    _standing,
     apply_changeset,
     asks_judgment,
     check,
@@ -99,6 +103,7 @@ from engine.learning import offered_ops, request_learns
 from engine.moments import localize_ops
 from engine.money import usd
 from engine.names import People
+from engine.new_refs import referenced
 from engine.ops import CHANGESET, OP_MODELS, ChangesetIn, WouldChange, gives_who, overwritten_by
 from engine.packet import PacketRefused, build, target_of
 from engine.packet_helpers import build_packet
@@ -402,6 +407,9 @@ def _process(
     if req.data["task"] == area_offers.TASK and (why := area_offers.skip_reason(store, cfg, req.data)) is not None:
         area_offers.close(store, request_id, why)  # nothing is left to read: no packet, no estimate, no call
         return None
+    if req.data["task"] == facts_tidy.TASK and (why := facts_tidy.skip_reason(store, cfg, req.data)) is not None:
+        facts_tidy.close(store, request_id, why)  # no repeats are left to look at: no packet, no estimate, no call
+        return None
     if req.data.get("approval") == "required":
         from engine.stages import wording
 
@@ -458,6 +466,9 @@ def _process(
             if store.plugins.active(plugin):
                 store.plugins.disable(plugin, reason)
         step.build = time.monotonic() - built
+        if req.data["task"] == facts_tidy.TASK:  # nothing is left to compare once the facts read as this side sees them
+            facts_tidy.close(store, request_id, facts_tidy.GONE)
+            return None
         return needs_you(store, request_id, str(err))
     step.build = time.monotonic() - built
     if req.data["task"] == week_ahead.TASK:
@@ -806,6 +817,8 @@ def _process(
         return stop_or_retry(store, cfg, request_id, outcome, now)
     if outcome.stop is not None:
         _keep_stopped(store, request_id, trail, req.data.get("retries", 0) + 1)
+        if _leaves_as_is(store, request_id, outcome):
+            return facts_tidy.close(store, request_id, facts_tidy.LEFT)
         return needs_you(store, request_id, outcome.stop, cause=outcome.cause)
     rounds = _rounds_with(req.data.get("stopped_rounds") or [], trail, req.data.get("retries", 0) + 1)
     return _apply_outcome(store, cfg, request_id, req, kind, ctx, outcome, now, rounds=rounds)
@@ -864,6 +877,8 @@ def _apply_outcome(
         changeset, problems = follow_on.without_lone_notes(changeset, problems)
     if kind.name == guess_fit.TASK:
         changeset = guess_fit.with_marks(changeset, req.data)  # every hand-over is a marked guess
+    if kind.name == facts_tidy.TASK:
+        changeset = facts_tidy.with_own_words(changeset, cfg, store.read(), req.data)
     if kind.name == "notes" and ctx.actor != "pm":
         # A delivery's number that still stands nowhere in the input is left out, never kept as the assistant wrote it.
         changeset = order_numbers.with_written_numbers(changeset, ctx.inputs.texts(), store.read())
@@ -948,6 +963,8 @@ def _apply_outcome(
         follow_on.finish(store, request_id, cs_id)
     if kind.name == guess_fit.TASK:
         guess_fit.finish(store, request_id, cs_id)
+    if kind.name == facts_tidy.TASK:
+        facts_tidy.finish(store, request_id, cs_id)
     if kind.name == person_look.TASK:
         person_look.finish(store, request_id, cs_id)
     if kind.name == delivery_arrival.TASK:
@@ -1592,6 +1609,9 @@ def _rounds(
     fine: list[str] | None = None
     wrong = ""
     judgment_asked = False  # a judgment lint went back once: the assistant's answer to it stands (`JUDGMENT_LINTS`)
+    first: _Outcome | None = (
+        None  # an answer that went back only for what it left unsaid: it stands if nothing better comes
+    )
     for attempt in range(cfg.dispatch.fix_rounds + 1):
         last = attempt == cfg.dispatch.fix_rounds
         if attempt and _closed(store, request_id):
@@ -1612,6 +1632,8 @@ def _rounds(
             unpriced_ok,
             step,
         )
+        if result is None and first is not None and not out.abandoned:
+            return first
         if result is None:
             return _Outcome(
                 changeset=out.changeset,
@@ -1686,6 +1708,8 @@ def _rounds(
                 unpriced_ok,
                 step,
             )
+            if result is None and first is not None and not out.abandoned:
+                return first
             if result is None:
                 return _Outcome(
                     changeset=out.changeset,
@@ -1701,6 +1725,8 @@ def _rounds(
         out.searched = searches > 0
         ctx.searched = out.searched
         trail.keep(result.text)
+        if result.refused and first is not None:
+            return first
         if result.refused:
             return _Outcome(run_id=out.run_id, stop=_refused(store, out.run_id, result.refusal or ""))
         if draft is not None:
@@ -1803,6 +1829,8 @@ def _rounds(
                 )
                 task = replace(task, request=shown + "\n\n" + why)
                 continue
+            if first is not None:
+                return first
             if result.truncated:
                 stop = (
                     f"The assistant's answer was cut off at the output limit ({limit} tokens for this kind of work). "
@@ -1826,6 +1854,8 @@ def _rounds(
             request = store.read().get("request", request_id)
             changeset = learn.link_signal(changeset, learn.signal_of(request.data) if request is not None else None)
             changeset = learn.keep_to_message(ws, store, cfg, changeset)
+        # A word everybody knows is left out before the checks too, so it costs no fix round and leaves no line.
+        changeset = common_words.without(changeset, store.read(), cfg, partial(_standing, store.read(), ctx))
         if previous_ops is not None and _ops_of(changeset) == previous_ops:
             trail.turned_down([SAME_ANSWER], ["same-answer"])
             if not last:
@@ -1833,6 +1863,8 @@ def _rounds(
                 continue
             stop = "The assistant gave the same answer again after your note. Look at it with them."
             return _Outcome(run_id=out.run_id, stop=stop)
+        if first is not None and first.changeset is not None:
+            changeset = with_what_it_had(first.changeset, changeset)
         if fine and (lost := unexplained_drops(dropped_ops(fine, changeset), changeset)):
             trail.turned_down([f"{DROPPED_WHY}: {', '.join(lost)}."], ["dropped-ops"])
             # A return round that dropped an op which was fine is refused and sent back, never applied.
@@ -1857,6 +1889,8 @@ def _rounds(
             trail.turned_down(_reasons(problems), _checks(problems))
             if not last:
                 judgment_asked = judgment_asked or asks_judgment(problems)
+                only_unsaid = {p.check for p in problems if p.severity in ("refuse", "return")} <= UNSAID
+                first = replace(out) if only_unsaid and changeset.ops else None
                 fine, wrong = fine_ops(changeset, problems), feedback(problems)
                 keep = (
                     KEEP.format(ops=", ".join(sorted({str(json.loads(t).get("op", "an op")) for t in fine})))
@@ -2096,6 +2130,31 @@ def dropped_ops(fine: list[str], changeset: ChangesetIn) -> list[str]:
         else:
             lost.append(str(json.loads(text).get("op", "an op")))
     return lost
+
+
+#: The checks that send an answer back for something it doesn't say, with nothing wrong in what it does.
+UNSAID = frozenset({"question-unanswered"})
+
+
+def with_what_it_had(first: ChangesetIn, second: ChangesetIn) -> ChangesetIn:
+    """The second answer with what it left out of the first, which went back only to be told more: nothing the
+    assistant got right is lost with no word. An op the second gives in other words (one of the same name that the
+    first didn't have), or names in `omitted`, isn't added again; neither is anything when the ops name each other by
+    their place."""
+    had, now = [_op_text(op) for op in first.ops], Counter(_op_text(op) for op in second.ops)
+    new = [op for op in second.ops if _op_text(op) not in had]
+    reworded = Counter(op.op for op in new) + Counter(entry.op for entry in second.omitted)
+    missing = []
+    for text, op in zip(had, first.ops, strict=True):
+        if now[text] > 0:
+            now[text] -= 1
+        elif reworded[op.op] > 0:
+            reworded[op.op] -= 1
+        else:
+            missing.append(op)
+    if not missing or any(referenced(json.loads(_op_text(op))) for op in [*first.ops, *second.ops]):
+        return second
+    return second.model_copy(update={"ops": [*missing, *second.ops]})
 
 
 def unexplained_drops(lost: list[str], changeset: ChangesetIn) -> list[str]:
@@ -2365,7 +2424,7 @@ def retire_earlier_attempts(store: Store, request_id: str) -> list[str]:
             tx.redact_ledger("request", rid, ["stopped_answer"])
         for cs in tx.list("changeset"):
             if cs.data["request"] in ids:
-                _close_held(tx, cs)
+                close_held_in(tx, cs)
         for kind, open_status in (("setting_proposal", "open"), ("report", "draft")):
             for record in tx.list(kind):
                 if record.data["request"] in ids and record.data["status"] == open_status:
@@ -2402,14 +2461,14 @@ def _record_resolution(store: Store, request_id: str, earlier: list[str]) -> Non
                 tx.update("signal", sig.id, {"resolved_by": covering[0]}, _ENGINE, read_version=sig.version)
 
 
-def _close_held(tx: Tx, cs: Stored) -> None:
+def close_held_in(tx: Tx, cs: Stored, why: str = SUPERSEDED) -> None:
     """Refuse the held items of a changeset, with why, and drop the open questions asked to place them."""
     ops = cs.data["ops"]
     held = [o for o in ops if o["status"] == "held"]
     if not held:
         return
     for outcome in held:
-        outcome["status"], outcome["reason"] = "refused", SUPERSEDED
+        outcome["status"], outcome["reason"] = "refused", why
         qid = outcome.get("question")
         question = tx.get("question", qid) if qid else None
         if question is not None and question.data["status"] == "open" and question.data.get("kind") == "routing":
@@ -2527,6 +2586,15 @@ def _period_end(router: Router, period: str) -> datetime:
     return span.next_month if period == "month" else span.next_day
 
 
+def _leaves_as_is(store: Store, request_id: str, outcome: _Outcome) -> bool:
+    """Whether work that stopped ends there with nothing for the person: the look at repeated facts, when the assistant
+    was reached and its answer couldn't be used. The facts stay as they are, which needs nobody. A stop that is about
+    an account or a limit is the person's to clear, as for any work."""
+    run = store.read().get("run", outcome.run_id) if outcome.run_id else None
+    answered = run is not None and run.data.get("error_kind") in (None, "invalid_output", "no_output")
+    return answered and outcome.cause is None and _request_data(store, request_id).get("task") == facts_tidy.TASK
+
+
 def stop_or_retry(store: Store, cfg: Config, request_id: str, outcome: _Outcome, now: datetime) -> None:
     """A run that ended without a changeset. One that gave no usable answer, or failed in a way another try may
     clear, is queued again after a wait that doubles each time, up to `dispatch.retries`; after that, or for any
@@ -2547,6 +2615,8 @@ def stop_or_retry(store: Store, cfg: Config, request_id: str, outcome: _Outcome,
             cause={"kind": "retry", "until": at.isoformat()},
         )
         return None
+    if _leaves_as_is(store, request_id, outcome):
+        return facts_tidy.close(store, request_id, facts_tidy.LEFT)
     stop = outcome.stop or "The assistant couldn't finish this."
     if outcome.retry and limit:
         stop = f"Tried {tries + 1} times without a usable answer. {stop}"
@@ -2786,11 +2856,13 @@ def signal(
     learned: list[str] | None = None,
     corrected: list[str] | None = None,
     pasted: bool = False,
+    request: str | None = None,
 ) -> str:
     """Record a correction. `changeset` is the changeset it corrects, and `run` the AI run whose work that was; given
     a changeset, the run is the one that produced it. Both stay empty for a correction of something no run made.
     `person` is who it is counted for, for a kind that is counted for each person. `learned` names the knowledge the
-    correction already made (so no learning run is queued for it). `pasted`: the note holds words they pasted."""
+    correction already made (so no learning run is queued for it). `pasted`: the note holds words they pasted.
+    `request` is the request that works on what the correction asks for."""
     with store.transaction() as tx:
         return signal_in(
             tx,
@@ -2805,6 +2877,7 @@ def signal(
             learned=learned,
             corrected=corrected,
             pasted=pasted,
+            request=request,
         )
 
 
@@ -2823,6 +2896,7 @@ def signal_in(
     corrected: list[str] | None = None,
     from_entry: int | None = None,
     pasted: bool = False,
+    request: str | None = None,
 ) -> str:
     """`signal` inside a transaction the caller already holds, so a correction and the change that goes with it are
     written together or not at all. `from_entry` is where the ledger stood before that change (`tx.ledger_position()`
@@ -2834,6 +2908,8 @@ def signal_in(
     data = {"kind": kind, "refs": refs, "changeset": changeset, "run": run, "note": note, "at": now.isoformat()}
     if pasted:
         data["pasted"] = True
+    if request is not None:
+        data["request"] = request
     if person is not None:
         data["person"] = person
     if learned:
@@ -2903,12 +2979,13 @@ def send_back(
     *,
     undo_first: bool = True,
     ops: list[int] | None = None,
+    brought: bool = False,
 ) -> str:
     """Queue the work again with the PM's note, first undoing what the assistant did unless the PM keeps it (then
     the old work counts as looked over, and the new run builds on it). With `ops`, the note is about those items alone:
     only they are undone, the change's other items still wait for a look, and the new request names them beside the
-    note (`about_items`): their titles are the assistant's or a stranger's words, never the person's.
-    Returns the new request id."""
+    note (`about_items`): their titles are the assistant's or a stranger's words, never the person's. `brought`: some
+    words of this note were pasted, so the whole note counts as brought. Returns the new request id."""
     if not note.strip():
         raise ValueError("Say what the assistant should change.")
     now = now or datetime.now(UTC)
@@ -2939,8 +3016,9 @@ def send_back(
         if not left:
             tx.update("request", old.id, {"state": "done", "waiting": None}, _PM, read_version=old.version)
         items = list(dict.fromkeys([*(old.data.get("about_items") or []), *about]))
-        named = {"about_items": items} if items else {}
-        again = redo.again_in(tx, old, f"Sent back by the user: {note.strip()}", _PM, now, previous=old.id, **named)
+        named: dict[str, Any] = {"about_items": items} if items else {}
+        named |= {"note_brought": True} if brought else {"typed_since": note.strip()}
+        again = redo.again_in(tx, old, f"{redo.SENT_BACK}{note.strip()}", _PM, now, previous=old.id, **named)
     if after is not None:
         after()
     return again

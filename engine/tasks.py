@@ -47,6 +47,7 @@ NOT_FROM_NOTES = (
         "week.goals",
         "area.offer",
         "person.offer",
+        "fact.join",
     }
     # The outward act's other ops are the person's, the publisher's or an add-on's action they apply; only drafting
     # a message is offered (`DRAFTED_FROM_OWN_WORDS`), and only the person's own words may use it (design 6.12).
@@ -372,6 +373,17 @@ TASKS: dict[str, TaskKind] = {
         playbook="guess-fit",
         label="Checking a guess from what you taught",
         defaults={"max_output": 600, "expected_output": 200},
+    ),
+    # The one look at facts on file that may say the same thing (engine/facts_tidy.py): the groups a plain rule found in
+    # one project in, a join for each that is one fact out. Once per workspace, low-cost tier.
+    "tidy-facts": TaskKind(
+        name="tidy-facts",
+        ops=("fact.join",),
+        prompt="tidy-facts",
+        playbook="tidy-facts",
+        label="Bringing together facts that say the same",
+        on="project",
+        defaults={"max_output": 3000, "expected_output": 300},
     ),
 }
 

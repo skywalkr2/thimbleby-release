@@ -62,7 +62,7 @@ describe("a to-do among the entries", () => {
     });
     renderApp(<Schedule />);
     const mark = await screen.findByRole("button", { name: "Mark done: Send the figures" });
-    expect(mark).toHaveAttribute("title", "Mark done");
+    expect(mark).not.toHaveAttribute("title");
     expect(screen.queryByRole("button", { name: /^Mark done: (Standup|Dentist)/ })).toBeNull();
     await user.click(mark);
     await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/status")?.body).toEqual({ status: "done" }));

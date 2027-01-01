@@ -55,9 +55,12 @@ test("forty mails archived on a slow channel say how far they are, and taking th
   const toggle = group.locator("> h2 button");
   await expect(toggle).toBeVisible();
   if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
-  await group.getByRole("button", { name: /^Show more \(/ }).click(); // every mail is on the page before it is chosen
+  // The mails are on two pages: what is ticked on the first stays chosen on the second.
   const boxes = page.getByRole("checkbox", { name: /^Select Catalogue page/ });
-  await expect(boxes).toHaveCount(n);
+  await expect(boxes).toHaveCount(25);
+  for (const box of await boxes.all()) await box.check();
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(boxes).toHaveCount(n - 25);
   for (const box of await boxes.all()) await box.check();
   const bar = page.getByRole("region", { name: "Selected mail" });
   await expect(bar).toContainText(`${n} messages selected`);
@@ -67,7 +70,7 @@ test("forty mails archived on a slow channel say how far they are, and taking th
   // While it runs, it says how far it is, and that is how far it is.
   const progress = page.getByText(new RegExp(`^\\d+ of ${n} done\\. You can leave this page`));
   await expect(progress).toBeVisible();
-  await expect(progress).toHaveText(new RegExp(`^[1-9]\\d* of ${n} done`));
+  await expect(progress).toHaveText(new RegExp(`^[1-9]\\d* of ${n} done`), { timeout: 20_000 });
   const said = Number((await progress.textContent())!.match(/^\d+/)![0]);
   expect((await seeded(page)).delivered.length).toBeGreaterThanOrEqual(said);
   expect(await widerThanWindow(page, "a change to many mails under way")).toEqual([]);

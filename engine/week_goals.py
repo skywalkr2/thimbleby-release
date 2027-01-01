@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from engine import asked_again, sides, week_ahead, week_plan
+from engine import asked_again, promises, sides, week_ahead, week_plan
 from engine.action_reads import open_only
 from engine.blocked import standing_hold
 from engine.firm_due import firm_due
@@ -83,7 +83,16 @@ def _tasks(store: Any, cfg: Any, last: date, now: datetime) -> list[Item]:
             found.append(Item(action.id, "task", day, _one_line(d["text"]), due=True))
         elif pm in (d.get("promised_to") or []):
             owners = ", ".join(people.name(o["person"]) for o in d.get("owners") or [] if o.get("person"))
-            found.append(Item(action.id, "promise", day, _one_line(d["text"]), f"promised to you by {owners}", True))
+            found.append(
+                Item(
+                    action.id,
+                    "promise",
+                    day,
+                    _one_line(d["text"]),
+                    f"{'promised to you by' if promises.promised(d) else 'for you, from'} {owners}",
+                    True,
+                )
+            )
     return found
 
 
@@ -172,7 +181,15 @@ def apply(tx: Any, op: Any, ctx: Any, w: Any) -> list[dict[str, Any]]:
     plan = tx.get("week_plan", about["id"]) if about.get("kind") == "week_plan" else None
     if plan is None:
         raise StoreError("the week this offer was for is gone")
-    offer = [{"words": _one_line(neutralize(g.words))[: week_plan.GOAL_LIMIT], "source": g.source} for g in op.goals]
+    offer = [
+        {
+            "words": _one_line(neutralize(g.words))[: week_plan.GOAL_LIMIT],
+            "source": g.source,
+            "source_words": week_plan.named(rec) if (rec := week_plan.record_of(tx, g.source)) is not None else None,
+            "source_day": when.isoformat() if rec is not None and (when := week_plan.day_of(rec, ctx.cfg)) else None,
+        }
+        for g in op.goals
+    ]
     tx.update(
         "week_plan",
         plan.id,
@@ -395,7 +412,8 @@ def build(ws: Any, store: Any, cfg: Any, req: Any, kind: Any, today: date) -> An
 @dataclass(frozen=True)
 class Offer:
     """The offer as the briefing shows it. `state`: offered (goals wait: `goals` with the side of each, none on a side
-    being None), empty (the assistant read the week and offered none), working (queued or running), needs_go (held for
+    being None), empty (the assistant read the week and offered none), over (all it offered is finished,
+    dropped or moved since), working (queued or running), needs_go (held for
     the person's go, with `estimate_usd` when there is one) or none (nothing asked yet, or it stopped). `can_ask` is
     whether the person may ask for one now."""
 
@@ -410,7 +428,7 @@ def offer_of(store: Any, cfg: Any, now: datetime) -> Offer:
     """The offer for the week `now` falls in. Reads only."""
     view = store.read()
     person = People(store, cfg).pm
-    first, _ = _week(cfg, now)
+    first, last = _week(cfg, now)
     plan = week_plan.plan_of(view, person, first)
     asked = due_items(store, cfg, now) != []
     if plan is None:
@@ -425,13 +443,12 @@ def offer_of(store: Any, cfg: Any, now: datetime) -> Offer:
     if state == "needs_you" and live.data.get("approval") == "required":
         return Offer("needs_go", estimate_usd=live.data.get("estimate_usd"))
     if plan.data.get("goals_offered_at"):
-        goals = plan.data.get("goals_offer") or []
-        found = tuple(g["words"] for g in goals)
+        goals = week_plan.offered_now(view, cfg, plan, last)
+        found = tuple(words for words, _ in goals)
         where = tuple(
-            sides.side_of_item(view, cfg, rec)
-            if (rec := view.get("action", g["source"]) if g.get("source") else None)
-            else None
-            for g in goals
+            sides.side_of_item(view, cfg, rec) if (rec := view.get("action", source) if source else None) else None
+            for _, source in goals
         )
-        return Offer("offered" if found else "empty", found, where, can_ask=asked)
+        left = "over" if plan.data.get("goals_offer") else "empty"
+        return Offer("offered" if found else left, found, where, can_ask=asked)
     return Offer("none", can_ask=asked)

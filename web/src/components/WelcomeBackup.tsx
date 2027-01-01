@@ -1,9 +1,9 @@
 // The backup step of the setup guide (design 7.8): the cloud drives found on the computer, by name, with the first
 // recommended; "Continue" makes the folder inside the drive, saves it and makes the first backup. Another
-// folder (a USB drive, a network folder) is a path behind "Choose another folder", checked before it is saved. On the
+// folder (in a cloud drive, on a USB drive or on a network drive) is a path behind "Choose another folder", checked before it is saved. On the
 // person's own computer that folder can be picked from a list.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type S } from "../lib/api";
 import { backupText } from "../lib/backup";
 import { problemText } from "../lib/problem";
@@ -79,6 +79,8 @@ export function WelcomeBackup(props: {
   const waiting = existing.length > 0 && !made && !!status.data?.backup.key_pending;
   const backup = existing.length > 0 && !made && !waiting && status.data?.backup.configured ? status.data.backup : null;
   const failed = !!backup && backup.last_success === null && !!backup.last_error;
+  // A key to save is the one thing asked until the person has it: the places, the folder's own Remove and the copies left there wait.
+  const keyFirst = !!made || (waiting && !props.settings);
 
   const check = async (at: string) => {
     setProblem("");
@@ -99,6 +101,20 @@ export function WelcomeBackup(props: {
   const picked =
     choice ?? (existing.length > 0 || looking || byButton ? null : props.settings ? (found.length > 0 ? null : OTHER) : recommended ? keyOf(recommended) : found.length > 0 ? null : OTHER);
   const ownFolder = picked === OTHER;
+  // The folder's box shows the end of its address, the folder itself, however long the way to it is and however narrow the box gets.
+  const box = useRef<HTMLInputElement>(null);
+  const showEnd = () => {
+    if (box.current) box.current.scrollLeft = box.current.scrollWidth;
+  };
+  useEffect(() => {
+    const el = box.current;
+    if (!el || !props.local) return;
+    showEnd();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(showEnd);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [path, ownFolder, props.local]);
 
   /** Makes the choice real: the drive's folder is made and saved, or the typed folder is. True when it went through. */
   const save = async (chosen?: string, sameDisk = false): Promise<boolean> => {
@@ -229,20 +245,22 @@ export function WelcomeBackup(props: {
       {existing.length > 0 && (
         <div>
           <p className="what">{t("welcome.backup.current")}</p>
-          <ul className="plain-list">
+          <ul className="plain-list tick-list">
             {existing.map((e) => (
               <li key={e.path} className="inline-field">
                 <span className="path">
                   {props.settings ? e.label || folderName(e.path) : e.label ? t("welcome.backup.target", { label: e.label, path: e.path }) : e.path}
                 </span>
-                <Button
-                  size="sm"
-                  variant="quiet"
-                  aria-label={t("backups.remove_for", { where: e.label || e.path })}
-                  onClick={() => setRemoving({ path: e.path, where: e.label || e.path })}
-                >
-                  {t("backups.remove")}
-                </Button>
+                {!keyFirst && (
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    aria-label={t("backups.remove_for", { where: e.label || e.path })}
+                    onClick={() => setRemoving({ path: e.path, where: e.label || e.path })}
+                  >
+                    {t("backups.remove")}
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
@@ -273,109 +291,120 @@ export function WelcomeBackup(props: {
         </div>
       )}
       {made && <MadeKey value={made} hint={t("welcome.backup.key_hint")} doneLabel={t("welcome.backup.key_saved")} busy={acking} noDone={hasSlot} onDone={() => void acknowledge()} />}
-      <form
-        className={styles.form}
-        onSubmit={(e) => {
-          e.preventDefault();
-        }}
-      >
-        {found.length > 0 || (existing.length > 0 && !byButton) ? (
-          <CheckboxGroup legend={t("welcome.backup.where")}>
-            <RadioCards>
-            {found.map((drive) => (
-              <RadioCard key={keyOf(drive)} name="backup-where" checked={picked === keyOf(drive)} onChange={() => setChoice(keyOf(drive))} title={driveName(drive)} description={drives.data?.shown} tag={drive.recommended && <Pill>{t("welcome.backup.recommended")}</Pill>} />
-            ))}
-            {!byButton && <RadioCard name="backup-where" checked={ownFolder} onChange={() => setChoice(OTHER)} title={t("welcome.backup.other")} description={t("welcome.backup.other_note")} />}
-            </RadioCards>
-          </CheckboxGroup>
-        ) : (
-          props.local && !looking && !byButton && <p className="hint">{t("welcome.backup.none_found")}</p>
-        )}
-        {ownFolder && (
-          <>
-            <FormField id="backup-path" label={t("welcome.backup.path")}>
-              <div className="inline-field">
-                <input
-                  id="backup-path"
-                  type="text"
-                  value={path}
-                  // On the person's own computer the folder is picked from the list, never typed; only where the app cannot list
-                  // folders (a hosted install) is the address a typed one.
-                  readOnly={props.local}
-                  autoComplete="off"
-                  aria-describedby="backup-path-hint"
-                  // The folder is checked as soon as the person leaves the box (or presses Enter), with the result in words under it.
-                  onBlur={() => {
-                    if (path.trim() && !checked) void check(path.trim());
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && path.trim()) {
-                      e.preventDefault();
-                      void check(path.trim());
-                    }
-                  }}
-                  onChange={(e) => {
-                    setPath(e.target.value);
-                    setChecked(null);
-                  }}
-                />
-                {props.local && (
-                  <Button ref={chooser} onClick={() => setPicking(true)}>
-                    {t("welcome.backup.choose")}
-                  </Button>
+      {keyFirst && problem && (
+        <p className="problem-note" role="alert">
+          {problem}
+        </p>
+      )}
+      {!keyFirst && (
+        <form
+          className={styles.form}
+          onSubmit={(e) => {
+            e.preventDefault();
+          }}
+        >
+          {found.length > 0 || (existing.length > 0 && !byButton) ? (
+            <CheckboxGroup legend={t("welcome.backup.where")}>
+              <RadioCards>
+              {found.map((drive) => (
+                <RadioCard key={keyOf(drive)} name="backup-where" checked={picked === keyOf(drive)} onChange={() => setChoice(keyOf(drive))} title={driveName(drive)} description={drives.data?.shown} tag={drive.recommended && <Pill>{t("welcome.backup.recommended")}</Pill>} />
+              ))}
+              {!byButton && <RadioCard name="backup-where" checked={ownFolder} onChange={() => setChoice(OTHER)} title={t("welcome.backup.other")} description={t(found.length > 0 ? "welcome.backup.other_note" : "welcome.backup.other_note_no_drive")} />}
+              </RadioCards>
+            </CheckboxGroup>
+          ) : (
+            props.local && !looking && !byButton && <p className="hint">{t("welcome.backup.none_found")}</p>
+          )}
+          {ownFolder && (
+            <>
+              <FormField id="backup-path" label={t("welcome.backup.path")}>
+                <div className="inline-field">
+                  <input
+                    id="backup-path"
+                    type="text"
+                    ref={box}
+                    title={path || undefined}
+                    value={path}
+                    // On the person's own computer the folder is picked from the list, never typed; only where the app cannot list
+                    // folders (a hosted install) is the address a typed one.
+                    readOnly={props.local}
+                    autoComplete="off"
+                    aria-describedby="backup-path-hint"
+                    // The folder is checked as soon as the person leaves the box (or presses Enter), with the result in words under it.
+                    onBlur={() => {
+                      // Leaving a box puts its words back at their start; one that only shows a folder goes back to the end.
+                      if (props.local) requestAnimationFrame(showEnd);
+                      if (path.trim() && !checked) void check(path.trim());
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && path.trim()) {
+                        e.preventDefault();
+                        void check(path.trim());
+                      }
+                    }}
+                    onChange={(e) => {
+                      setPath(e.target.value);
+                      setChecked(null);
+                    }}
+                  />
+                  {props.local && (
+                    <Button ref={chooser} onClick={() => setPicking(true)}>
+                      {t("welcome.backup.choose")}
+                    </Button>
+                  )}
+                </div>
+                <p className="hint" id="backup-path-hint">
+                  {!props.local || found.length === 0
+                    ? t("welcome.backup.path_hint")
+                    : (drives.data?.names ?? []).length > 0
+                      ? t("welcome.backup.path_pick", { drives: (drives.data?.names ?? []).join(", ") })
+                      : t("welcome.backup.path_pick_plain")}
+                </p>
+              </FormField>
+              <div role="status">
+                {checked && (
+                  <p className={checked.ok ? "hint" : "problem-note"}>
+                    {checked.ok
+                      ? checked.free_mb === null || checked.free_mb === undefined
+                        ? t("welcome.backup.ok")
+                        : t("welcome.backup.ok_free", { size: size(checked.free_mb, t) })
+                      : t("welcome.backup.not_ok", { problem: checked.problem ?? "" })}
+                    {/* A folder on the same disk as the work is allowed, and said plainly: a copy there is lost with the disk. */}
+                    {checked.ok && checked.same_disk && <> {t("welcome.backup.same_disk")}</>}
+                  </p>
                 )}
               </div>
-              <p className="hint" id="backup-path-hint">
-                {!props.local || found.length === 0
-                  ? t("welcome.backup.path_hint")
-                  : (drives.data?.names ?? []).length > 0
-                    ? t("welcome.backup.path_pick", { drives: (drives.data?.names ?? []).join(", ") })
-                    : t("welcome.backup.path_pick_plain")}
-              </p>
-            </FormField>
-            <div role="status">
-              {checked && (
-                <p className={checked.ok ? "hint" : "problem-note"}>
-                  {checked.ok
-                    ? checked.free_mb === null || checked.free_mb === undefined
-                      ? t("welcome.backup.ok")
-                      : t("welcome.backup.ok_free", { size: size(checked.free_mb, t) })
-                    : t("welcome.backup.not_ok", { problem: checked.problem ?? "" })}
-                  {/* A folder on the same disk as the work is allowed, and said plainly: a copy there is lost with the disk. */}
-                  {checked.ok && checked.same_disk && <> {t("welcome.backup.same_disk")}</>}
-                </p>
-              )}
-            </div>
-          </>
-        )}
-        {problem && !(refused && problem === checked?.problem) && (
-          <p className="problem-note" role="alert">
-            {problem}
-          </p>
-        )}
-        {found.some((d) => d.work) && (
-          <p className="hint" data-work-drive="">
-            {t("welcome.backup.work_note")}
-          </p>
-        )}
-        {byButton && (
-          <Actions align="start">
-            <Button ref={chooser} variant="primary" onClick={() => setPicking(true)} data-choose-folder="">
-              {t("welcome.backup.choose")}
-            </Button>
-          </Actions>
-        )}
-        {/* In Settings the button appears once there is something to save: never a disabled one before a choice. */}
-        {!hasSlot && !(props.settings && (!!missing || picked === null)) && (
-          <Actions align={props.settings ? "start" : "end"}>
-            <Button variant="primary" loading={busy} disabled={!!missing || picked === null} reason={missing || undefined} onClick={() => void save()}>
-              {props.saveLabel ?? t("welcome.backup.go_here")}
-            </Button>
-          </Actions>
-        )}
-      </form>
+            </>
+          )}
+          {problem && !(refused && problem === checked?.problem) && (
+            <p className="problem-note" role="alert">
+              {problem}
+            </p>
+          )}
+          {found.some((d) => d.work) && (
+            <p className="hint" data-work-drive="">
+              {t("welcome.backup.work_note")}
+            </p>
+          )}
+          {byButton && (
+            <Actions align="start">
+              <Button ref={chooser} variant="primary" onClick={() => setPicking(true)} data-choose-folder="">
+                {t("welcome.backup.choose")}
+              </Button>
+            </Actions>
+          )}
+          {/* In Settings the button appears once there is something to save: never a disabled one before a choice. */}
+          {!hasSlot && !(props.settings && (!!missing || picked === null)) && (
+            <Actions align={props.settings ? "start" : "end"}>
+              <Button variant="primary" loading={busy} disabled={!!missing || picked === null} reason={missing || undefined} onClick={() => void save()}>
+                {props.saveLabel ?? t("welcome.backup.go_here")}
+              </Button>
+            </Actions>
+          )}
+        </form>
+      )}
       {/* A new or reinstalled computer: copies another workspace left in the chosen folder can be restored from here. */}
-      {!props.settings && existing.length > 0 && <OtherCopies />}
+      {!props.settings && !keyFirst && existing.length > 0 && <OtherCopies />}
       {removing && (
         <ConfirmRemove
           title={t("backups.remove_title", { where: removing.where })}

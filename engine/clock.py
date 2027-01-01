@@ -32,6 +32,25 @@ def moment_words(moment: datetime, cfg: Any) -> str:
     return f"{local:%b} {local.day}, {hour}"
 
 
+#: A time of day written with its minutes, and the am or pm after it when it has one.
+_IN_WORDS = re.compile(r"(?<![\d:.])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])(\s*[ap]\.?m\b\.?)?", re.IGNORECASE)
+
+
+def on_their_clock(text: str, clock_12: bool) -> str:
+    """A line with the times in it written on the person's clock: "14:00" is "2:00 PM" on a 12-hour one, and "2:00 PM"
+    is "14:00" on a 24-hour one. A time that could be either ("9:30" with no mark) is left as it is written."""
+
+    def written(found: re.Match[str]) -> str:
+        hour, minute, mark = int(found[1]), found[2], (found[3] or "").strip().lower()
+        if clock_12 and not mark and (hour > 12 or hour == 0 or found[1].startswith("0")):
+            return f"{hour % 12 or 12}:{minute} {'PM' if hour >= 12 else 'AM'}"
+        if not clock_12 and mark and 1 <= hour <= 12:
+            return f"{hour % 12 + (12 if mark.startswith('p') else 0):02d}:{minute}"
+        return found[0]
+
+    return _IN_WORDS.sub(written, text)
+
+
 def clock_time(text: str, clock_12: bool) -> time | None:
     """The time of day the words mean ("3", "2:30", "9 pm", "0930"), or None when they are no time."""
     found = _TYPED.fullmatch(text.strip())

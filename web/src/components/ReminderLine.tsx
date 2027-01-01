@@ -11,6 +11,7 @@ import { notifyState, showNotification } from "../lib/notify";
 import { type Said } from "../lib/own-words";
 import { useWords } from "../lib/wording";
 import { NoteBox, useNoted } from "./NoteBox";
+import { DoneButton } from "./DoneWays";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import type { MenuGroup } from "../ui/MenuButton";
 import { shortTitle } from "../lib/title-dates";
@@ -173,9 +174,9 @@ function ReminderItem(props: { item: S["ReminderItemView"]; snoozes: Choice[] })
   return (
     <li ref={ref} tabIndex={-1} className="reminder-item" data-reminder={props.item.action}>
       <span>{text}</span>
-      <Button variant="primary" size="sm" aria-label={t("today.todo.done_named", { text: props.item.text })} onClick={choices.done}>
+      <DoneButton variant="primary" size="sm" aria-label={t("today.todo.done_named", { text: props.item.text })} onClick={choices.done}>
         {t("queue.reminder.done")}
-      </Button>
+      </DoneButton>
       <RowMenu label={text} actions={[choices.note]} groups={choices.groups} />
       {choices.form}
     </li>

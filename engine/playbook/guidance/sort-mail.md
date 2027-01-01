@@ -4,11 +4,12 @@ Practice for sorting mail from its headers (core playbook):
 - Sales: a newsletter or a sender that is a shop or a service writing to sell; subjects with offers, discounts,
   "newsletter" or "digest".
 - Notice: an automatic message with nothing to do or track: a routine one-time or verification code on its own, or a
-  message that only says a statement or a document is available to view, with no amount or date in its header.
+  message that only says a document or a bank account's statement is available to view, with no amount or date in its
+  header.
 - Security and account notices are cautious: one that asks for an action, reports a consequential change to the
   account (a recovery address or password changed, a new sign-in or device) or is unclear from its header is work. Only
   a clearly routine standalone code is a notice.
-- Bills, orders and deliveries are work, never sales and never notices: a statement with an amount or a date, an invoice or a bill that is due,
+- Bills, orders and deliveries are work, never sales and never notices: a statement with an amount or a date, any statement of a card or a loan, an invoice or a bill that is due,
   an order confirmation or a receipt for something bought, and "has shipped", "out for delivery" or "delivered" notices
   are all tracked for the user, even from a "do not reply" address.
 - Personal: a sender who looks like a private person writing about private matters (family, friends, a hobby, a

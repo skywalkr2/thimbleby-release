@@ -24,7 +24,6 @@ from tests.test_secrets_kept import CODE, COLLEAGUE, _typed_fact, draft, fact, r
 from tests.test_standing_yes import mail  # noqa: F401
 
 NAME = "the studio's alarm code"
-KEY = "code:studio's alarm code"
 WIFI = "Tangerine-Sofa-41"
 _PM = WriteContext("pm", "trusted", "test.yes")
 CALENDAR = {
@@ -94,15 +93,19 @@ def send(client, act: dict, *ticked: str, by: str = "send"):
     return client.post(f"/api/acts/{act['id']}/{by}", json=body)
 
 
-def assert_only_the_tick_sends(client, act: dict, *keys: str) -> None:
+def ticks(act: dict) -> list[str]:
+    return [c["key"] for c in act["codes"]]
+
+
+def assert_only_the_tick_sends(client, act: dict) -> None:
     """Without the tick nothing goes and the reason names the code, never its value; with it, the act goes out."""
-    assert [c["key"] for c in act["codes"]] == list(keys) and CODE not in json.dumps(act["codes"])
+    assert [c["name"] for c in act["codes"]] == [NAME] and CODE not in json.dumps(act["codes"])
     for by in ("approve", "send"):
         refused = send(client, act, by=by)
         assert refused.status_code == 409 and act["codes"][0]["name"] in refused.json()["detail"], refused.text
         assert CODE not in refused.text
     assert client.fake.delivered == [] and shown(client, act["id"])["status"] == "draft"
-    sent = send(client, act, *keys)
+    sent = send(client, act, *ticks(act))
     assert sent.status_code == 200 and sent.json()["status"] == "sent", sent.text
     assert len(client.fake.delivered) == 1
 
@@ -113,9 +116,11 @@ def assert_only_the_tick_sends(client, act: dict, *keys: str) -> None:
 def test_a_message_the_person_wrote_themselves_needs_the_tick_too(out):
     client, store, cfg = out
     act = made(client, store, cfg)
-    assert act["codes"] == [{"key": KEY, "name": NAME}]
-    assert_only_the_tick_sends(client, act, KEY)
-    assert store.read().get("act", act["id"]).data["approved"]["acknowledged"] == sorted([KEY, *recipients(act)])
+    assert [c["name"] for c in act["codes"]] == [NAME]
+    assert_only_the_tick_sends(client, act)
+    assert store.read().get("act", act["id"]).data["approved"]["acknowledged"] == sorted(
+        [*ticks(act), *recipients(act)]
+    )
     assert shown(client, act["id"])["codes"] == [], "it went out: there is nothing left to tick"
 
 
@@ -165,7 +170,7 @@ def test_the_same_word_where_no_password_is_talked_about_goes_as_it_is(out, body
 )
 def test_an_entry_and_a_file_need_the_tick(out, what):
     client, store, cfg = out
-    assert_only_the_tick_sends(client, made(client, store, cfg, **what), KEY)
+    assert_only_the_tick_sends(client, made(client, store, cfg, **what))
 
 
 def test_an_answer_to_an_invitation_needs_the_tick(out):
@@ -184,7 +189,7 @@ def test_an_answer_to_an_invitation_needs_the_tick(out):
         ).id
     target = {"kind": "calendar", "action": "answer", "about": [event], "answer": "accepted"}
     act = made(client, store, cfg, target=target, parts={"comment": f"Get in with {CODE}"})
-    assert_only_the_tick_sends(client, act, KEY)
+    assert_only_the_tick_sends(client, act)
 
 
 def test_the_reply_written_for_a_to_do_needs_the_tick_when_it_goes(out):
@@ -210,10 +215,10 @@ def test_the_reply_written_for_a_to_do_needs_the_tick_when_it_goes(out):
     )
     assert drafted.status_code == 200, drafted.text
     act = drafted.json()
-    assert act["channel"] == "copy" and [c["key"] for c in act["codes"]] == [KEY]
+    assert act["channel"] == "copy" and [c["name"] for c in act["codes"]] == [NAME]
     refused = send(client, act, by="approve")
     assert refused.status_code == 409 and CODE not in refused.text
-    assert send(client, act, KEY, by="approve").json()["status"] == "approved"
+    assert send(client, act, *ticks(act), by="approve").json()["status"] == "approved"
 
 
 def test_an_add_ons_act_needs_the_tick(tmp_path, monkeypatch):
@@ -308,11 +313,11 @@ def test_a_standing_yes_never_covers_a_code(mail):
 def test_an_edit_after_the_yes_asks_again(out):
     client, store, cfg = out
     act = made(client, store, cfg)
-    assert send(client, act, KEY, by="approve").status_code == 200
+    assert send(client, act, *ticks(act), by="approve").status_code == 200
     version = store.read().get("act", act["id"]).version
     parts = {"subject": "The studio", "body": f"Get in with {CODE}."}
     assert client.post(f"/api/acts/{act['id']}/edit", json={"read_version": version, "parts": parts}).status_code == 200
-    assert_only_the_tick_sends(client, shown(client, act["id"]), KEY)
+    assert_only_the_tick_sends(client, shown(client, act["id"]))
 
 
 def test_a_code_written_down_after_the_yes_stops_it_and_the_screen_says_why(out):
@@ -332,7 +337,7 @@ def test_a_yes_on_one_code_never_covers_another(out):
     client, store, cfg = out
     act = made(client, store, cfg, **message(body=f"The alarm code is {CODE}, the wifi password is {WIFI}."))
     assert [c["name"] for c in act["codes"]] == [NAME, "the wifi password"]
-    refused = send(client, act, KEY)
+    refused = send(client, act, ticks(act)[0])
     assert refused.status_code == 409 and "the wifi password" in refused.json()["detail"]
     assert NAME not in refused.json()["detail"] and WIFI not in refused.text
     assert send(client, act, *[c["key"] for c in act["codes"]]).json()["status"] == "sent"
@@ -365,7 +370,7 @@ def test_someone_not_on_file_and_a_group_are_named_beside_the_code(out):
         group = tx.create("person", {"full_name": "Studio team", "how_to_reach": {"email": "team@example.com"}}, _PM).id
     act = made(client, store, cfg, **message({"person": group}, {"address": "someone.else@example.com"}))
     assert [r["name"] for r in act["recipients"]] == ["Studio team", "someone.else@example.com"]
-    assert_only_the_tick_sends(client, act, KEY)
+    assert_only_the_tick_sends(client, act)
 
 
 # ---- the request no longer decides ---------------------------------------------------------------------------------
@@ -467,7 +472,7 @@ def test_whatever_else_the_sentence_says_the_value_is_shown_before_it_goes(out):
         for more in back:
             _sent_back(store, cfg, more, step)
         act = waits(client, store)
-        assert CODE in act["parts"]["body"] and [c["key"] for c in act["codes"]] == [KEY], note
+        assert CODE in act["parts"]["body"] and [c["name"] for c in act["codes"]] == [NAME], note
         assert send(client, act).status_code == 409, note
     assert client.fake.delivered == []
 

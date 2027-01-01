@@ -366,7 +366,7 @@ export function PersonDrawer(props: {
         )}
         {apart && <p className="hint">{twin?.by === "address" ? t("person.on_file.apart_shares", { name: twin.person.name }) : t("person.on_file.apart", { name: name.trim() })}</p>}
         {sided && (
-          <CheckboxGroup panel className={styles.sides} legend={t("person.sides")} hint={t("person.sides_hint")}>
+          <CheckboxGroup panel legend={t("person.sides")} hint={t("person.sides_hint")}>
             {places.map((pl) => (
               <label key={pl.id} className="check-line">
                 <input type="checkbox" checked={ticked.includes(pl.id)} onChange={() => toggle(pl.id)} />

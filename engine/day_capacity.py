@@ -14,7 +14,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from engine import capacity as capacity_rules
-from engine import days_off
+from engine import days_off, promises
 from engine.day_calendar import busy
 from engine.free_slots import free_slots
 from engine.lists import value_rank
@@ -144,7 +144,7 @@ def check(store: Any, cfg: Any, now: datetime) -> DayCapacity | None:
             m.todo_id,
             kept[m.todo_id].data["text"],
             m.minutes,
-            m.promised,
+            promises.promised(kept[m.todo_id].data),
             m.due,
             m.due_state,
             kept[m.todo_id].version,

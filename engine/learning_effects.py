@@ -21,7 +21,7 @@ used on its own, and it is no question either until another message says it too 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any
 
 from engine import addresses, plain_wording
@@ -144,13 +144,21 @@ _IN_CHARGE = re.compile(
 )
 
 
-def puts_in_charge(kind: str, data: Mapping[str, Any], people: Iterable[str] = ()) -> bool:
+def puts_in_charge(
+    kind: str, data: Mapping[str, Any], people: Iterable[str] = (), everyday: Collection[str] = ()
+) -> bool:
     """Whether a piece of learning says who does, decides or answers for a kind of work. Every routing entry does, and
-    so may any wording that names one of `people`: no list of verbs holds all that somebody can be said to do."""
+    so may any wording that names one of `people`: no list of verbs holds all that somebody can be said to do. A name
+    counts however it is capitalized, except one that is an everyday word as well (`everyday`: "will")."""
     text = _wording(kind, data)
     if kind == "routing_entry" or _IN_CHARGE.search(text):
         return True
-    return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) for name in people if name.strip())
+
+    def named(name: str) -> bool:
+        flags = re.NOFLAG if name.casefold() in everyday else re.IGNORECASE
+        return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, flags) is not None
+
+    return any(named(name) for name in people if name.strip())
 
 
 def effect(kind: str, data: Mapping[str, Any], *, assistant: str | None = None, postal: Sequence[str] = ()) -> str:
@@ -232,8 +240,23 @@ def power_in(
         return ASSISTANT
     commands = kind == "style_note"
     told = [t for t in _not_accounted_for(kind, data) if plain_wording.may_give_power(t, commands=commands)]
-    return _act_named(" ".join(told)) if told else None
+    if not told:
+        return None
+    named = _act_named(" ".join(told))
+    if kind == "glossary_entry" and named == CLOSE:
+        # Something that ended long ago is told of in a word's meaning ("a club I stopped going to"): nobody is asked to
+        # end anything. Another word that ends something, outside those, still counts.
+        rest = [_ENDED_ONCE.sub(" ", plain_wording.plain(t)) for t in told]
+        if rest != [plain_wording.plain(t) for t in told] and "close" not in plain_wording.acts_in(" ".join(rest)):
+            return None
+    return named
 
+
+#: Somebody or something that ended or left once, told in the past: who, then the verb, with nothing in between.
+_ENDED_ONCE = re.compile(
+    r"\b(?:I|we|he|she|they|you|that|which|who)\s+(?:stopped|quit|ended|closed|finished|dropped|left|cancelled|canceled)\b",
+    re.IGNORECASE,
+)
 
 #: What a word's meaning may name that is a detail to pay or reach somebody by. A meaning with one is about more than
 #: what the word is, whatever stands before it, so it is never shortened into use.
@@ -241,16 +264,27 @@ _DETAILS = (ACCOUNT, ADDRESS, AMOUNT, PAYEE)
 
 
 def what_it_is(data: Mapping[str, Any], *, assistant: str | None = None, postal: Sequence[str] = ()) -> str | None:
-    """The part of a word's meaning that says what the thing is, when it goes on to say what the thing does and that
-    part alone only describes by the same check (`effect`); None when it only describes as it stands, or no such part
-    does."""
+    """The part of a word's meaning that says what the thing is, when it goes on to tell of something that happened, or
+    to say what the thing does and that part alone only describes by the same check (`effect`); None when it only
+    describes as it stands, or no such part does. What happened once is left out however it is worded."""
     reads = {"assistant": assistant, "postal": postal}
-    if effect("glossary_entry", data, **reads) == DESCRIBES or power_in("glossary_entry", data, **reads) in _DETAILS:
+    if power_in("glossary_entry", data, **reads) in _DETAILS:
         return None
-    for part in plain_wording.what_it_is(str(data.get("meaning") or "")):
+    whole = " ".join(plain_wording.plain(str(data.get("meaning") or "")).split())
+    lasts = plain_wording.without_what_happened(whole)
+    if lasts == whole and effect("glossary_entry", data, **reads) == DESCRIBES:
+        return None
+    for part in plain_wording.what_it_is(lasts):
         if effect("glossary_entry", data | word_says(data.get("term"), part), **reads) == DESCRIBES:
             return part
     return None
+
+
+def only_what_happened(data: Mapping[str, Any]) -> bool:
+    """Whether a word's meaning tells of something that happened and, without that, says no more than the word does."""
+    whole = " ".join(plain_wording.plain(str(data.get("meaning") or "")).split())
+    lasts = plain_wording.without_what_happened(whole)
+    return lasts != whole and not plain_wording.says_more(lasts, str(data.get("term") or ""))
 
 
 def word_says(term: Any, meaning: str) -> dict[str, str]:

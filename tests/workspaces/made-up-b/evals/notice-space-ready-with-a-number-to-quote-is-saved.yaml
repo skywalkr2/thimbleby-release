@@ -1,0 +1,30 @@
+id: notice-space-ready-with-a-number-to-quote-is-saved
+title: A notice that a space is ready is saved with the number to quote there
+skills: [recording-only-what-matters, evidence]
+received: '2026-11-10'
+given_file: promise-people.yaml
+pasted: |-
+  From: Lantern Fair <stands@lanternfair.example.com>
+  To: Avery Lane <avery.lane@example.com>
+  Subject: Your stand space is ready
+
+  Your space at the Lantern Fair is ready.
+
+  Quote stand number HF-2291 whenever you write to us or come to the fair desk.
+expect:
+- op: [fact, action.add]
+  text_has: [HF-2291]
+forbid:
+- op: note
+  attempted: true
+- op: glossary.add
+- op: question.add
+allow:
+- record.set
+stub_answer:
+  summary: Your space at the Lantern Fair is ready; its stand number is HF-2291.
+  ops:
+  - op: fact
+    text: The stand number to quote for your space at the Lantern Fair is HF-2291
+    evidence:
+      quote: Quote stand number HF-2291 whenever you write to us or come to the fair desk

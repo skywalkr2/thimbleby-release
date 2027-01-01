@@ -67,7 +67,7 @@ describe("the Timeline", () => {
       item({ title, kind: "entry", id, entry: entry({ title, kind: "delivery", snapshot: id, delivery: { status, dated: true, carrier: null, track_url: null } as never }) }, TODAY);
     await open([lane("PRJ-1", "Harbor", [parcel("Shop delivery: seeds", "EVT-1", "arrived"), parcel("Shop delivery: pots", "EVT-2", "on_its_way")])]);
     const here = screen.getByRole("button", { name: /^Calendar entry: Shop delivery: seeds\..* Arrived\.$/ });
-    expect(here.querySelector("[data-shape='circle'][data-state='done']")).not.toBeNull();
+    expect(here.querySelector("[data-shape='done'][data-state='done']")).not.toBeNull();
     expect(screen.getByRole("button", { name: /^Calendar entry: Shop delivery: pots\./ }).querySelector("[data-state='done']")).toBeNull();
     expect(screen.getByRole("list", { name: "Key" })).toHaveTextContent("Arrived");
   });
@@ -83,10 +83,10 @@ describe("the Timeline", () => {
     const kinds = within(harbor).getAllByRole("button").map((b) => b.getAttribute("data-kind"));
     expect(kinds.sort()).toEqual(["entry", "entry", "fact", "promise", "target", "todo", "todo"]);
     const send = within(harbor).getByRole("button", { name: /^To-do: Send the quote\. .*\. Open\.$/ });
-    expect(send.querySelector("[data-shape='square']")).not.toBeNull();
-    expect(within(harbor).getByRole("button", { name: /^Calendar entry: Standup\./ }).querySelector("[data-shape='circle']")).not.toBeNull();
-    expect(within(harbor).getByRole("button", { name: /^Target day: Launch day\./ }).querySelector("[data-shape='diamond']")).not.toBeNull();
-    expect(within(harbor).getByRole("button", { name: /^Renewal: Licence renews\./ }).querySelector("[data-shape='diamond']")).not.toBeNull();
+    expect(send.querySelector("[data-shape='todo']")).not.toBeNull();
+    expect(within(harbor).getByRole("button", { name: /^Calendar entry: Standup\./ }).querySelector("[data-shape='entry']")).not.toBeNull();
+    expect(within(harbor).getByRole("button", { name: /^Target day: Launch day\./ }).querySelector("[data-shape='target']")).not.toBeNull();
+    expect(within(harbor).getByRole("button", { name: /^Renewal: Licence renews\./ }).querySelector("[data-shape='saved']")).not.toBeNull();
     // An overdue to-do says so in its name and carries the warning icon, not only a color.
     const late = within(harbor).getByRole("button", { name: /^To-do: Pay the deposit\. .*\. Overdue\.$/ });
     expect(late.querySelector("[data-state='overdue'] svg")).not.toBeNull();
@@ -153,24 +153,29 @@ describe("the Timeline", () => {
     await waitFor(() => expect(calls.filter((c) => c.route === "GET schedule/timeline?range=quarter").length).toBeGreaterThan(1));
   });
 
-  test("focus on an item shows its details under the lanes, and Enter on a calendar entry opens its details", async () => {
+  test("focus on an item shows its details in the panel beside the lanes, and Enter on a calendar entry opens its details there", async () => {
     const user = userEvent.setup();
     await open();
-    expect(screen.getByText(/Move over an item, or tab to it/)).toBeInTheDocument();
+    expect(screen.getByText(/Point at an item, or tab to it/)).toBeInTheDocument();
     const send = screen.getByRole("button", { name: /^To-do: Send the quote\./ });
     send.focus();
-    const details = await screen.findByLabelText("Send the quote", { selector: "section" });
+    const panel = screen.getByRole("complementary", { name: "Details" });
+    const details = await within(panel).findByLabelText("Send the quote", { selector: "section" });
     expect(within(details).getByText("Quinn Sample")).toBeInTheDocument();
     expect(within(details).getByText("Harbor")).toBeInTheDocument();
     expect(within(details).getByText("Open")).toBeInTheDocument();
     send.blur();
-    await waitFor(() => expect(screen.getByText(/Move over an item, or tab to it/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Point at an item, or tab to it/)).toBeInTheDocument());
     const standup = screen.getByRole("button", { name: /^Calendar entry: Standup\./ });
     standup.focus();
     await user.keyboard("{Enter}");
-    expect(await screen.findByRole("link", { name: "Open the entry" })).toBeInTheDocument();
+    // The entry's own details take the same panel: there is one, never a card over the lanes as well.
+    const chosen = await screen.findByRole("complementary", { name: "Standup" });
+    expect(within(chosen).getByRole("link", { name: "Open the entry" })).toBeInTheDocument();
+    expect(screen.getAllByRole("complementary")).toHaveLength(1);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("link", { name: "Open the entry" })).toBeNull());
+    await waitFor(() => expect(standup).toHaveFocus());
   });
 
   test("an item arriving under a still pointer does not replace the one keyboard focus chose; moving over it does", async () => {
@@ -312,7 +317,7 @@ describe("the Timeline", () => {
     expect(rows.length).toBeGreaterThan(3);
     const row = within(week).getByRole("button", { name: /Send the quote/ });
     expect(row).toHaveTextContent("Harbor");
-    expect(row.querySelector("[data-shape='square']")).not.toBeNull();
+    expect(row.querySelector("[data-shape='todo']")).not.toBeNull();
     // Each week that has something has its own heading, and a week with nothing has none.
     expect(screen.getAllByRole("heading", { level: 3, name: /^Week of / }).length).toBeGreaterThan(1);
     expect(names().length).toBeGreaterThan(0);
@@ -340,7 +345,7 @@ describe("a mark on one day carries its title", () => {
   test("the key lists only what is on the screen", async () => {
     await open([lane("PRJ-1", "Harbor", [todo("Send the quote", addDays(TODAY, 2))])]);
     const key = screen.getByRole("list", { name: "Key" });
-    expect(within(key).getByText("To-do or promise with a day")).toBeInTheDocument();
+    expect(within(key).getByText("To-do with a day")).toBeInTheDocument();
     expect(within(key).queryByText("Overdue")).toBeNull();
     expect(within(key).queryByText("Calendar entry")).toBeNull();
   });
@@ -361,7 +366,7 @@ describe("the Timeline's finishing", () => {
     expect(screen.queryByRole("list", { name: "Items on the Quiet one lane" })).toBeNull();
     expect(document.querySelector("[data-quiet]")).toHaveTextContent("2 projects have nothing dated in these weeks: Quiet one, Quiet two");
     // The count is the page's own line under its title, so the title block is as tall here as on the other views.
-    expect(document.querySelector("[data-timeline-count]")).toHaveTextContent("1 dated thing in these 10 weeks: entries, to-dos and promises");
+    expect(document.querySelector("[data-timeline-count]")).toHaveTextContent("1 dated thing in these 10 weeks: a to-do");
   });
 
   test("with nothing on it the Timeline says so in one line with Add, and draws no card, no later-weeks button and no legend for patterns that are not shown (S-0525, S-1690)", async () => {
@@ -419,7 +424,7 @@ describe("the Timeline's clashes", () => {
     await open([lane("PRJ-1", "Harbor", [todo("Send the quote", addDays(TODAY, 2))])], { clashes: [pair(addDays(TODAY, 3)), pair(addDays(TODAY, 9))] });
     expect(document.querySelector("[data-timeline-clashes]")).toHaveTextContent(`2 clashes: 4 things overlap · the first on ${weekday(addDays(TODAY, 3))}`);
     expect(document.querySelector("[data-timeline-clashes]")).toHaveAttribute("title", `The first clash is on ${monthDayLong(addDays(TODAY, 3))}`);
-    expect(document.querySelector("[data-timeline-count]")).toHaveTextContent("1 dated thing in these 10 weeks: entries, to-dos and promises");
+    expect(document.querySelector("[data-timeline-count]")).toHaveTextContent("1 dated thing in these 10 weeks: a to-do");
   });
 
   test("pairs that share a meeting are one clash, so a run of three overlapping meetings is counted once", async () => {

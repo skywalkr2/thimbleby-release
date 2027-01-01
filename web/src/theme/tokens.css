@@ -78,6 +78,7 @@
   --page-pad: 24px;            /* inside the content area */
   --section-gap: var(--space-6); /* between a page's sections (a heading with its list, card or form is one section): one rhythm on every page */
   --rail-w: clamp(320px, 22vw, 440px);     /* Today context rail, list detail panes */
+  --todo-column: 47.5rem;                  /* a list held to one readable column: To-dos */
   --detail-w: clamp(420px, 26vw, 600px);   /* inspector pane, a list's pane at its widest */
   --drawer-w: 480px;                       /* a drawer from the right edge (a sheet from the bottom on a phone) */
   --settings-nav-w: 220px;

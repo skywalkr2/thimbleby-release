@@ -43,8 +43,9 @@ export function partKind(s: Source): PartKind | null {
   return null;
 }
 
-/** Whether a source's older mail waits for the person's answer to how far back to read. */
-export const olderWaits = (s: Pick<Source, "older_waits" | "from_now_on">): boolean => !!s.older_waits && !s.from_now_on;
+/** Whether a source's older mail waits for the person's answer to how far back to read: never once they said "Not now", when
+ * the choice stands in Connections and nothing tells them of it. */
+export const olderWaits = (s: Pick<Source, "older_waits" | "from_now_on" | "full_read_later">): boolean => !!s.older_waits && !s.from_now_on && !s.full_read_later;
 
 /** What waits, for its words: only mail the person sent when every one of these sources is a sent folder, else mail. */
 export const olderKind = (sources: readonly Source[]): "sent" | "mail" => (sources.length > 0 && sources.every((s) => partKind(s) === "sent") ? "sent" : "mail");

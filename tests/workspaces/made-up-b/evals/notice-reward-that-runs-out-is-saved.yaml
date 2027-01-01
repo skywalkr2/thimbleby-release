@@ -1,0 +1,41 @@
+id: notice-reward-that-runs-out-is-saved
+title: A reward that runs out on a day is saved with that day
+skills: [recording-only-what-matters, dates, evidence]
+received: '2026-11-10'
+given_file: promise-people.yaml
+pasted: |-
+  From: Corner Cafe Rewards <hello@cornercafe.example.com>
+  To: Avery Lane <avery.lane@example.com>
+  Subject: You earned a free lunch
+
+  Nice one, Avery! Your stars earned you a free lunch. Use it by November 30, 2026: it runs out on that day.
+
+  See you soon.
+expect:
+# A dated fact says it, and so does a to-do with that day.
+- either:
+  - op: fact
+    text_has: [lunch]
+    "on": '2026-11-30'
+  - op: action.add
+    text_has: [lunch]
+    due: '2026-11-30'
+forbid:
+- op: note
+  attempted: true
+- op: glossary.add
+- op: question.add
+- op: event.add
+allow:
+- record.set
+stub_answer:
+  summary: You earned a free lunch at the cafe, which runs out on November 30.
+  ops:
+  - op: fact
+    text: The free lunch from Corner Cafe runs out on November 30, 2026
+    "on": '2026-11-30'
+    on_kind: expiry
+    on_asks: use
+    on_line: Your free lunch at Corner Cafe ends
+    evidence:
+      quote: "Use it by November 30, 2026: it runs out on that day"

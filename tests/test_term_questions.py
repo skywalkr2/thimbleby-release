@@ -94,21 +94,27 @@ def test_a_term_the_person_dropped_is_never_raised_again_whatever_the_day_or_the
 
 def test_the_shipped_list_holds_only_unmistakable_names():
     data = new_terms.load_yaml(new_terms.KNOWN_TERMS_FILE.read_text(encoding="utf-8"))
-    assert set(data) == {
-        "countries",
-        "time_zones",
-        "mail_folders",
-        "services",
-        "file_types",
-        "mail_abbreviations",
-        "currencies",
-        "places",
-        "ordinary_words",
-        "carriers",
-    }
+    assert (
+        set(data)
+        == {
+            "countries",
+            "time_zones",
+            "mail_folders",
+            "services",
+            "file_types",
+            "mail_abbreviations",
+            "currencies",
+            "places",
+            "ordinary_words",
+            "carriers",
+        }
+        | new_terms.FOR_TEACHING
+    )
     shipped = new_terms.shipped_known()
     assert not [word for word in AMBIGUOUS if word in shipped]
     assert {"usa", "utc", "inbox", "github"} <= shipped
+    # What a message may not teach is still asked about: the two uses of the file are apart.
+    assert not {"everyone_knows", "ny", "pr", "vp", "costco"} & shipped
 
 
 def test_a_bare_state_code_in_a_note_is_asked_since_it_may_mean_something_here(env):

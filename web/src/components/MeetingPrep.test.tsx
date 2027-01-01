@@ -21,7 +21,7 @@ type Prep = S["MeetingPrepView"];
 
 const ANA = "Ana Example";
 const line = (kind: Line["kind"], over: Partial<Line> = {}): Line => ({ key: `${kind}:1`, group: "review", kind, count: 1, untrusted: false, unpriced: 0, actions: [], questions: [], outcome: {}, ...over });
-const item = (over: Partial<Item> & Pick<Item, "kind" | "id" | "text">): Item => ({ record: "action", quiet: 0, ...over });
+const item = (over: Partial<Item> & Pick<Item, "kind" | "id" | "text">): Item => ({ record: "action", quiet: 0, promised: over.kind.startsWith("promised"), ...over });
 
 function today(lines: Line[], extra: Routes = {}) {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
@@ -154,6 +154,18 @@ test("a promise the other person made says so", async () => {
   expect(row).toHaveTextContent("No news for 1 day");
 });
 
+test("a to-do somebody only asked for has gone quiet too, and isn't called a promise (S-3235)", async () => {
+  today([
+    line("quiet_promise", { key: "quiet_promise:ACT-1", group: "send", text: "Send the cover", person: "PER-2", person_name: ANA, actions: ["ACT-1"], waiting_days: 9, state: "to", promised: false }),
+    line("quiet_promise", { key: "quiet_promise:ACT-2", group: "send", text: "Return the contract", person: "PER-2", person_name: ANA, actions: ["ACT-2"], waiting_days: 9, state: "from", promised: false }),
+  ]);
+  const to = await rowOf(`Follow up with ${ANA}: Send the cover has gone quiet`);
+  const from = await rowOf(`Follow up with ${ANA}: Return the contract has gone quiet`);
+  expect(to).toHaveTextContent("For them");
+  expect(from).toHaveTextContent("From them");
+  for (const row of [to, from]) expect(row).not.toHaveTextContent(/promised/i);
+});
+
 const SNOOZES = [
   { days: 1, on: "2026-10-23" },
   { days: 3, on: "2026-10-25" },
@@ -242,6 +254,17 @@ function entryPage(shown: Prep, extra: Routes = {}) {
   renderApp(<MeetingPrep entry="EVT-1" title="Design review" />);
   return calls;
 }
+
+test("what was only asked for is listed as for them and from them, never as promised (S-3235)", async () => {
+  const shown = prep();
+  shown.people![0].promised_to = [item({ kind: "promised_to", id: "ACT-1", text: "Send the cover", promised: false })];
+  shown.people![0].promised_by = [item({ kind: "promised_by", id: "ACT-2", text: "Return the contract", promised: false })];
+  entryPage(shown);
+  const region = await screen.findByRole("region", { name: ANA });
+  expect(within(region).getByText(`For ${ANA}`)).toBeInTheDocument();
+  expect(within(region).getByText(`From ${ANA}`)).toBeInTheDocument();
+  expect(region).not.toHaveTextContent(/promised/i);
+});
 
 test("a question written for someone coming that hasn't gone out is one to ask them, not one they were asked (S-2673)", async () => {
   const shown = prep();

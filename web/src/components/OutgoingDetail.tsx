@@ -162,7 +162,7 @@ export function OutgoingDetail(props: {
           <p>{t(`outgoing.failure.${act.failure.kind}`)}</p>
         </div>
       )}
-      {picking && act.pick_folder && <ArchiveFolderPick act={act} pick={act.pick_folder} />}
+      {picking && act.pick_folder && <ArchiveFolderPick act={act} pick={act.pick_folder} acknowledged={acknowledged} waits={linesTicked ? undefined : t("outgoing.reason.acknowledge")} />}
       {mustLook && <p role="status">{t("outgoing.stale.text", { what: actPhrase(act, t), changed: changedWords(act, t) })}</p>}
       {stale && props.looked && <p role="status">{t("outgoing.stale.looked")}</p>}
       {stale && (
@@ -296,7 +296,7 @@ export function OutgoingDetail(props: {
         )}
       </ExactSendReview>
 
-      {offered && !mustLook && called.length + codes.length > 0 && (
+      {(offered || picking) && !mustLook && called.length + codes.length > 0 && (
         <CheckboxGroup legend={t("outgoing.callouts.title")} className={styles.callouts}>
           <p className="hint">{t("outgoing.callouts.hint")}</p>
           {called.map((r) => {

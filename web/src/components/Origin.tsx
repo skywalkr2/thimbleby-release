@@ -1,7 +1,9 @@
 // "Where it came from" on an action, a question or a decision (design 7.5). The server decides what exists, in this
-// order: the original page (shown with its real domain), the saved text of the input, or the change that made the item
+// order: the original page (shown with its real domain, or for the person's own mail with the mailbox's name), the saved text of the input, or the change that made the item
 // with the request behind it in What changed. An item with no origin shows no link.
-import { type S } from "../lib/api";
+import { useQuery } from "@tanstack/react-query";
+import { api, type S } from "../lib/api";
+import { withoutAddress } from "../lib/calendar";
 import { revealOrKeep } from "../lib/reveal";
 import { toHash } from "../lib/views";
 import { useWords } from "../lib/wording";
@@ -41,13 +43,23 @@ export function OriginLink(props: {
   if (origin.kind === "link" && origin.url) {
     return (
       <Box className={kind}>
-        <SafeLink label={props.label ?? t("origin.link")} url={origin.url} />
+        <PageLink origin={origin} label={props.label ?? t("origin.link")} />
       </Box>
     );
   }
   if (origin.kind === "source" && origin.source) return <SourceLink source={origin.source} label={props.label} as={Box} className={kind} />;
   if (origin.kind === "change" && origin.changeset) return <ChangeLink changeset={origin.changeset} label={props.label} as={Box} className={kind} />;
   return null;
+}
+
+/** Opens the original page. A message the app read in the person's own mailbox names that mailbox and not the web address its mail is
+ * opened at, which would be the same on every row; any other page says its domain. */
+function PageLink(props: { origin: S["Origin"]; label: string }) {
+  const { t } = useWords();
+  const watch = useQuery({ queryKey: ["watch"], queryFn: api.watchSources, enabled: !!props.origin.watch });
+  const from = props.origin.watch ? watch.data?.find((s) => s.id === props.origin.watch) : undefined;
+  const mailbox = from && (from.reads ?? ["mail"]).includes("mail") ? withoutAddress(from.label, from.account) || t("today.arrived.folded.mailbox") : undefined;
+  return <SafeLink label={props.label} url={props.origin.url ?? ""} place={mailbox} />;
 }
 
 /** Opens the saved text of the input in the shared reader. */

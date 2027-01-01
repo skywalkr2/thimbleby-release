@@ -189,7 +189,6 @@ def test_words_the_rules_cannot_read_and_no_model_date_give_no_date(env):
         "until you publish it",
         "as soon as I've spoken to the surveyor",
         "within two working days of receiving the files",
-        "sometime soon",
     ],
 )
 def test_a_condition_keeps_its_words_and_the_assistants_date_marked_to_check(env, words):

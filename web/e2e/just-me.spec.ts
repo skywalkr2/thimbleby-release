@@ -179,7 +179,7 @@ test.describe('"Just me" sees no work words', () => {
     await expect(tabs.getByRole("button", { name: /^Work/ })).toHaveCount(0);
   });
 
-  test("People shows who they are and how to reach them in one line, with no Organization filter or Organizations", async ({ page }) => {
+  test("People shows who they are and how to reach them in one line, with no Organization filter and no word of organizations", async ({ page }) => {
     await page.evaluate(() => {
       window.location.hash = "records/people";
     });

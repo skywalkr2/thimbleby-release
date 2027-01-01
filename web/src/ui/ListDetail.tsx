@@ -22,7 +22,7 @@ import styles from "./ListDetail.module.css";
 
 /** `titleHref` makes the detail's title a link to the thing the detail is about (a message's saved page); without one the
  * title is plain text and nothing about it looks clickable. */
-export function ListDetail(props: { children: ReactNode; detail: ReactNode | null; detailKey?: string; title: string; titleHref?: string; onClose: () => void; anchorTo?: string; floating?: boolean; onRoom?: (fits: boolean) => void }) {
+export function ListDetail(props: { children: ReactNode; detail: ReactNode | null; detailKey?: string; title: string; titleHref?: string; /** The list is held to one readable column, so a wide window's spare room goes to the pane. */ column?: boolean; onClose: () => void; anchorTo?: string; floating?: boolean; onRoom?: (fits: boolean) => void }) {
   const { t } = useWords();
   const beside = useMediaQuery(PANE_QUERY);
   const open = props.detail !== null;
@@ -139,7 +139,7 @@ export function ListDetail(props: { children: ReactNode; detail: ReactNode | nul
   const state = useMemo(() => ({ squeezed: mode === "beside" }), [mode]);
   return (
     <PaneContext.Provider value={state}>
-      <div ref={split} data-split="" data-pane={mode} className={[styles.split, mode === "beside" ? styles.open : "", mode === "overlay" ? styles.overlay : "", mode === "floating" ? styles.floating : ""].filter(Boolean).join(" ")}>
+      <div ref={split} data-split="" data-column={props.column ? "" : undefined} data-pane={mode} className={[styles.split, mode === "beside" ? styles.open : "", mode === "overlay" ? styles.overlay : "", mode === "floating" ? styles.floating : ""].filter(Boolean).join(" ")}>
         {beside && <div ref={probe} className={styles.probe} aria-hidden="true" />}
         <div className={styles.main} data-region="">
           {props.children}

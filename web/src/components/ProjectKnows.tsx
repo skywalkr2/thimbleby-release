@@ -5,9 +5,9 @@
 // page with nothing in any part says so in one line. Who reads it is one plain line, never a part of its own.
 import { useQuery } from "@tanstack/react-query";
 import { useAct } from "../lib/act";
-import { useRef, type ReactNode } from "react";
+import { Fragment, useRef, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
-import { monthDay } from "../lib/dates";
+import { monthDayLong, monthDay } from "../lib/dates";
 import { useLoadFailure } from "../lib/load-failure";
 import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
@@ -137,6 +137,37 @@ function Facts(props: { rows: S["KnowsFact"][] }) {
   );
 }
 
+/** Whether a fact is one of the project's own days: when it began, or was published, launched or done. */
+const ownDay = (f: S["KnowsFact"]): boolean => !!f.on && (f.on_kind === "started" || f.on_kind === "finished");
+
+/** The project's own days, the earliest first. A fact that gives one stands here and not among the facts again; a day
+ * that several messages told is one row, with each of them under it. */
+function Days(props: { rows: S["KnowsFact"][] }) {
+  const { t } = useWords();
+  const line = useFactLine();
+  const days = new Map<string, S["KnowsFact"][]>();
+  for (const f of [...props.rows].sort((a, b) => (a.on ?? "").localeCompare(b.on ?? ""))) {
+    const key = `${f.on_kind} ${f.on}`;
+    days.set(key, [...(days.get(key) ?? []), f]);
+  }
+  return (
+    <Part id="knows-days" title={t("knows.days")} count={days.size}>
+      {[...days].map(([key, told]) => (
+        <Row
+          key={key}
+          title={t(`knows.day.${told[0]!.on_kind}`, { day: monthDayLong(told[0]!.on ?? "") })}
+          metaLines={told.map((f) => (
+            <Fragment key={f.id}>
+              <a href={viewHref(recordView("fact", f.id))}>{line(f.text, f.source.basis === "said" ? f.source.by : null, f.source.by_you)}</a>{" "}
+              <FactSource inline short source={f.source} fact={f.id} version={f.version} />
+            </Fragment>
+          ))}
+        />
+      ))}
+    </Part>
+  );
+}
+
 function Terms(props: { rows: S["KnowsTerm"][] }) {
   const { t } = useWords();
   return (
@@ -247,7 +278,8 @@ export function ProjectKnows(props: { id: string; plain?: boolean }) {
           {/* Terms and who answers what can come from the whole workspace, so they don't say that anything was told about this one. */}
           {data.sources.length + data.facts.length === 0 && <TellIt project={props.id} name={data.name} />}
           <Sources rows={data.sources} />
-          <Facts rows={data.facts} />
+          <Days rows={data.facts.filter(ownDay)} />
+          <Facts rows={data.facts.filter((f) => !ownDay(f))} />
           {!props.plain && (
             <>
               <Terms rows={data.terms} />

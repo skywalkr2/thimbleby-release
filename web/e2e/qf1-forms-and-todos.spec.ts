@@ -60,9 +60,10 @@ test.describe("QF1", () => {
     const overdueRows = await list.getByRole("listitem").count();
     expect(overdueRows).toBeGreaterThanOrEqual(counted);
     // Leave and come back by the menu: no filter is kept, so every to-do shows, and the dated ones run soonest first.
-    await page.evaluate(() => (location.hash = "#today"));
+    const menu = (view: string) => page.locator(`nav [data-view="${view}"]`).first();
+    await menu("today").click();
     await expect(page.locator('[data-queue-line="overdue"]')).toBeVisible(PAGE_LOAD);
-    await page.evaluate(() => (location.hash = "#work/open"));
+    await menu("work/open").click();
     const all = page.getByRole("list", { name: "Open to-dos" }).getByRole("listitem");
     await expect(all.first()).toBeVisible(PAGE_LOAD);
     expect(await all.count()).toBeGreaterThan(counted);

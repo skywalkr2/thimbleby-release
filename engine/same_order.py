@@ -13,8 +13,10 @@ Plain functions over what is stored; nothing here calls AI."""
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from functools import lru_cache
+from math import ceil
 from typing import Any
 
 from engine import secret_marks, sides
@@ -143,6 +145,10 @@ def _says(text: str, cfg: Any) -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(words - small - turning), frozenset(words & turning)
 
 
+#: How much of a word its longer forms share with it at least.
+_BEGINNING = 5
+
+
 def _covers(more: frozenset[str], less: frozenset[str]) -> bool:
     """Whether every word of `less` is in `more`, a word and its longer form ("refund", "refunded") being one."""
 
@@ -151,7 +157,7 @@ def _covers(more: frozenset[str], less: frozenset[str]) -> bool:
         return a == b or (
             short.isalpha()
             and long.isalpha()
-            and len(short) >= 5
+            and len(short) >= _BEGINNING
             and len(long) - len(short) <= 2
             and long.startswith(short)
         )
@@ -161,6 +167,66 @@ def _covers(more: frozenset[str], less: frozenset[str]) -> bool:
 
 #: What two facts agree on besides their words when they are one.
 _ALIKE = ("on", "on_kind", "about", "basis", "said_by", "event", "series")
+
+
+#: How much of two facts' words is the same when they may be one fact.
+_LIKELY = 0.6
+
+
+Said = tuple[frozenset[str], frozenset[str]]
+
+
+def says(text: str, cfg: Any) -> Said:
+    """What a fact's words say, to hold against another's (`alike`)."""
+    return _says(text, cfg)
+
+
+def alike(a: Said, b: Said) -> float:
+    """How much of two facts' words is the same, or 0 when too little is for them to be one: all of it when one says
+    everything the other does, and none when a word turns one of them around."""
+    (mine, turned), (theirs, theirs_turned) = a, b
+    if turned != theirs_turned or not mine or not theirs:
+        return 0.0
+    share = 1.0 if _covers(theirs, mine) or _covers(mine, theirs) else len(mine & theirs) / len(mine | theirs)
+    return share if share >= _LIKELY else 0.0
+
+
+def alike_pairs(said: Mapping[str, Said]) -> set[tuple[str, str]]:
+    """Every two of these whose words are `alike`, each pair in the order given. Words start alike when they are one
+    (`_covers`), and alike facts share at least `_LIKELY` of the words of the shorter: so each is held only against
+    those that share one of its rarest word beginnings, enough of them that no likely pair is missed."""
+    having: dict[str, set[str]] = defaultdict(set)
+    for key, (words, _) in said.items():
+        for word in words:
+            having[word[:_BEGINNING]].add(key)
+    place = {key: n for n, key in enumerate(said)}
+    pairs: set[tuple[str, str]] = set()
+    for key, (words, _) in said.items():
+        rarest = sorted((w[:_BEGINNING] for w in words), key=lambda b: (len(having[b]), b))
+        enough = len(words) - ceil(_LIKELY * len(words)) + 1
+        for other in set().union(*(having[b] for b in rarest[:enough])) - {key} if words else ():
+            pair = (key, other) if place[key] < place[other] else (other, key)
+            if pair not in pairs and alike(said[key], said[other]):
+                pairs.add(pair)
+    return pairs
+
+
+def likely_repeat(view: Any, cfg: Any, data: Mapping[str, Any]) -> Any | None:
+    """The fact on file, whatever input it came from, that this one may only say again: about the same project and
+    record, for the same day, with most of its words, none of them turned around. A hint for the assistant, which
+    decides whether the two are one."""
+    mine = _says(data["text"], cfg)
+    if not mine[0]:
+        return None
+    on_file = view.find("fact", {"project": data.get("project")})
+    replaced = {f.data["supersedes"] for f in on_file if f.data.get("supersedes")}
+    best, closest = None, 0.0
+    for fact in on_file:
+        if fact.id in replaced or any(str(fact.data.get(k) or "") != str(data.get(k) or "") for k in ("about", "on")):
+            continue
+        if (share := alike(mine, _says(fact.data["text"], cfg))) > closest:
+            best, closest = fact, share
+    return best
 
 
 def said_before(view: Any, cfg: Any, data: Mapping[str, Any]) -> tuple[Any, bool] | None:

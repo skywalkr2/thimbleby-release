@@ -48,7 +48,7 @@ test("what went in the same message and was answered or done since is in the lis
     { kind: "action", id: "ACT-3", text: "Agree on the back-cover copy", on: "2026-10-13" },
   ]);
   await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   const list = (await screen.findByText("In this message")).parentElement!.querySelector("ul")!;
   const items = within(list).getAllByRole("listitem");
   expect(items.map((i) => i.textContent)).toEqual([
@@ -64,6 +64,6 @@ test("with nothing left out the list holds only what the message lists", async (
   const user = userEvent.setup();
   show([]);
   await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   expect(document.querySelectorAll("[data-left-out]")).toHaveLength(0);
 });

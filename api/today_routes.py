@@ -26,7 +26,7 @@ from api.schemas import (
     ScheduleDayView,
     ScheduleEntryView,
     ScheduleLeftOutView,
-    ScheduleTargetView,
+    SchedulePlaceView,
     ScheduleView,
     ThisWeekView,
     TimelineItemView,
@@ -86,7 +86,20 @@ def _left_out_views(left: list[Any]) -> list[ScheduleLeftOutView]:
     ]
 
 
-def _entry_view(entry: schedule_module.Entry) -> ScheduleEntryView:
+def _owner_names(people: People, owners: list[dict[str, Any]]) -> list[OwnerNameView]:
+    return [
+        OwnerNameView(
+            person=o["person"],
+            name=render_owner(
+                people.owner_format, people.name(o["person"]), people.team_names.get(o.get("team") or "")
+            ),
+            team=o.get("team"),
+        )
+        for o in owners
+    ]
+
+
+def _entry_view(entry: schedule_module.Entry, people: People) -> ScheduleEntryView:
     return ScheduleEntryView(
         **vars(entry.item),
         slot=entry.slot,
@@ -96,7 +109,13 @@ def _entry_view(entry: schedule_module.Entry) -> ScheduleEntryView:
         side=entry.side,
         sides=entry.sides,
         views=entry.views,
+        in_project=entry.in_project,
         action=entry.action,
+        state=entry.state,
+        whose=_owner_names(people, entry.whose),
+        day_kind=entry.day_kind,  # type: ignore[arg-type]
+        quote=entry.quote,
+        also=[SchedulePlaceView(**vars(p)) for p in entry.also],
     )
 
 
@@ -104,16 +123,7 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
     r = APIRouter(prefix="/api", route_class=read_scoped(store))
 
     def owners_of(people: People, data: dict[str, Any]) -> list[OwnerNameView]:
-        return [
-            OwnerNameView(
-                person=o["person"],
-                name=render_owner(
-                    people.owner_format, people.name(o["person"]), people.team_names.get(o.get("team") or "")
-                ),
-                team=o.get("team"),
-            )
-            for o in data.get("owners") or []
-        ]
+        return _owner_names(people, data.get("owners") or [])
 
     def owner_ids(people: People, ids: list[str]) -> list[OwnerNameView]:
         return [OwnerNameView(person=p, name=people.name(p)) for p in ids]
@@ -247,26 +257,28 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             Query(ge=1, le=schedule_module.MOST_DAYS, description="How many days; `ui.today.schedule_days` when none."),
         ] = None,
     ) -> ScheduleView:
-        """A run of days from `from`, each with its all-day entries apart and its timed entries in time order, from the
-        connected calendars and the app's own entries, in the person's time zone."""
+        """A run of days from `from`, each with its all-day entries apart and its timed entries in time order, in the
+        person's time zone: the connected calendars' entries, the app's own, and among the all-day ones projects' target
+        days, saved days and the to-dos due. The Timeline answers with the same things."""
         now = worker.now()
         try:
             found = schedule_module.schedule(store, cfg, now, start, days)
         except (OverflowError, ValueError):
             raise HTTPException(status_code=422, detail=said("routes.that_day_is_out_of_range")) from None
         clashing, left_out = schedule_module.clashes_and_left_out(store, cfg, now, start, days)
+        people = People(store, cfg)
         return ScheduleView(
             today=now.astimezone(zone(cfg)).date(),
             first=found[0].date,
             days=[
                 ScheduleDayView(
                     date=d.date,
-                    all_day=[_entry_view(e) for e in d.all_day],
-                    timed=[_entry_view(e) for e in d.timed],
+                    all_day=[_entry_view(e, people) for e in d.all_day],
+                    timed=[_entry_view(e, people) for e in d.timed],
                 )
                 for d in found
             ],
-            on_its_way=[_entry_view(e) for e in schedule_module.on_its_way(store, cfg, now)],
+            on_its_way=[_entry_view(e, people) for e in schedule_module.on_its_way(store, cfg, now)],
             clashes=_clash_views(clashing),
             left_out=_left_out_views(left_out),
             work_days=schedule_module.work_days(cfg),
@@ -277,14 +289,7 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             event_minutes=cfg.ui.schedule.event_minutes,
             off_days=[
                 TimelineOffView(day=d, kind="holiday", reason=reason)
-                for d, reason in days_off.week_days_off(
-                    store.read(), cfg, People(store, cfg).pm, found[0].date, found[-1].date
-                )
-            ],
-            overdue=[_entry_view(e) for e in schedule_module.overdue(store, cfg, now)],
-            targets=[
-                ScheduleTargetView(day=d, project=pid, name=name, side=side, views=views)
-                for d, pid, name, side, views in schedule_module.targets(store, cfg, found[0].date, found[-1].date)
+                for d, reason in days_off.week_days_off(store.read(), cfg, people.pm, found[0].date, found[-1].date)
             ],
         )
 
@@ -312,18 +317,6 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             raise HTTPException(status_code=422, detail=said("routes.that_day_is_out_of_range")) from None
         people = People(store, cfg)
 
-        def owners(raw: list[dict[str, Any]]) -> list[OwnerNameView]:
-            return [
-                OwnerNameView(
-                    person=o["person"],
-                    name=render_owner(
-                        people.owner_format, people.name(o["person"]), people.team_names.get(o.get("team") or "")
-                    ),
-                    team=o.get("team"),
-                )
-                for o in raw
-            ]
-
         def off(days: list[timeline_module.OffDay]) -> list[TimelineOffView]:
             return [TimelineOffView(day=o.day, kind=o.kind, reason=o.reason) for o in days]
 
@@ -345,9 +338,11 @@ def build_today_router(ws: Workspace, cfg: Config, store: Store, events: Events,
                             start=i.start,
                             end=i.end,
                             state=i.state,
-                            owners=owners(i.owners),
+                            owners=_owner_names(people, i.owners),
                             detail=i.detail,
-                            entry=_entry_view(i.entry) if i.entry is not None else None,
+                            short=i.short,
+                            must=i.must,
+                            entry=_entry_view(i.entry, people) if i.entry is not None else None,
                         )
                         for i in lane.items
                     ],

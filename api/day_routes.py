@@ -26,7 +26,7 @@ from api.schemas import (
     SnoozeIn,
 )
 from api.scoped import read_scoped
-from engine import dated_facts, day_capacity, line_ways, patterns, quiet_follow_up, suggestions
+from engine import dated_facts, day_capacity, line_ways, patterns, quiet_follow_up, suggestions, todo_now
 from engine.config import Config
 from engine.names import People
 from engine.route_words import refusal_words, said
@@ -66,7 +66,9 @@ def build_day_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
         back by itself (`engine.line_ways`). It records a signal and changes nothing else."""
         now = worker.now()
         split = queue_split(ws, store, cfg, now, handover=worker.handover_state(), stuck=worker.stuck_since_text())
-        line = next((x for x in [*split.shown, *split.digest] if x.key == body.key), None)
+        lines = [*split.shown, *split.digest]
+        inside = [part for x in lines if x.kind == todo_now.KIND for part in x.parts]  # the to-dos one line holds
+        line = next((x for x in [*lines, *inside] if x.key == body.key), None)
         # The backup line can be put off only as the nudge to pick a folder or the one ask to lock: a failed or old
         # copy can't be.
         asked = line is not None and line.kind == "backup" and line.state in ("unset", "unlocked")

@@ -25,6 +25,7 @@ import contextlib
 import hashlib
 import json
 import math
+import re
 import shutil
 import socket
 import sqlite3
@@ -53,6 +54,8 @@ from engine.sync import (
 LEASE = f"{MACHINE}/lease.json"
 #: The person's choice between diverged histories, kept on this computer until the next start carries it out.
 CHOICE = "handover-choice"
+#: In the same note: this computer's copy is kept because the folder's can't be read.
+HERE_UNREAD = "here-unread"
 #: Config files that describe one computer, never copied between them: where it keeps its copies, how it serves, and
 #: where its updates come from and which keys sign them.
 PER_COMPUTER = {"storage.yaml", "server.yaml", "updates.yaml"}
@@ -182,9 +185,20 @@ def _manifest(folder: Path) -> dict[str, str]:
 
 
 STILL_COMING = "The synced folder is still bringing in changes from the other computer. Try again in a minute."
+NOT_READABLE = (
+    "The history file in the synced folder can't be read ({why}). Check that you may open that folder's files."
+)
 NEWER_THERE = (
     "The synced folder has changes from the other computer, so this copy wrote nothing to it. Quit Thimbleby here and "
     "open it again in a minute to load them."
+)
+COME = (
+    "The other computer's changes have come to the synced folder, and this copy wrote nothing to it since. Restart "
+    "Thimbleby to load them."
+)
+NOT_SET_ASIDE = (
+    "What is in the synced folder couldn't be set aside ({why}), so nothing in it was replaced. Check that you may "
+    "open that folder's files."
 )
 APART = (
     "This computer and the synced folder both have changes the other lacks, made while they couldn't sync. Nothing was "
@@ -223,6 +237,8 @@ def _verified(folder: Path, prefix: str, wanted: str) -> bytes | None:
             raw = (folder / f"{prefix}{name}").read_bytes()
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             raise Refused(STILL_COMING) from None
+        except OSError as err:
+            raise Refused(NOT_READABLE.format(why=err.strerror or type(err).__name__)) from None
         if hashlib.sha256(raw).hexdigest() != digest:
             raise Refused(STILL_COMING)
         if name == wanted:
@@ -388,12 +404,19 @@ def apply_redactions(local: list[str], folder: list[str]) -> tuple[list[str], li
     read a deletion made on one computer as a divergence. A person's forget lists what it gave up in its own ledger
     entry; both computers read that list, never the names."""
     from engine.forget_reach import REACH_FIELD, reached_in, redact_entry
+    from engine.redactions import PASSING
     from engine.storage.store import dumps
+
+    def passes(entry: dict[str, Any]) -> bool:
+        return entry.get("field") in PASSING.get(str(entry.get("kind")), ())
 
     targets = _redacted_records(local, folder)
     entries = [json.loads(line) for history in (local, folder) for line in history if REACH_FIELD in line]
     reached = reached_in(entries)
-    if not targets and not any(reached):
+    passing = any(
+        passes(json.loads(line)) for history in (local, folder) for line in history if _PASSING_NAMES.search(line)
+    )
+    if not targets and not any(reached) and not passing:
         return local, folder
 
     def redact(history: list[str]) -> list[str]:
@@ -402,12 +425,15 @@ def apply_redactions(local: list[str], folder: list[str]) -> tuple[list[str], li
             entry = json.loads(line)
             fields = targets.get((entry.get("kind"), entry.get("record_id")), ())
             changed = redact_entry(entry, reached)
-            if entry.get("field") in fields:
+            if entry.get("field") in fields or passes(entry):
                 changed = {**changed, **{key: None for key in ("before", "after") if entry.get(key) is not None}}
             out.append(dumps(changed) if changed != entry else line)
         return out
 
     return redact(local), redact(folder)
+
+
+_PASSING_NAMES = re.compile("held_answer|stopped_answer")
 
 
 def compare(local: list[str], folder: list[str]) -> str:
@@ -434,11 +460,43 @@ def _holds_another_copy(ws: Any, folder: Path) -> bool:
     return there or (lease is not None and lease.ledger > 0)
 
 
+def _own_unfinished(ws: Any, cfg: Any, folder: Path, mine: list[str]) -> list[str] | None:
+    """The folder's history, whatever its list says, when what doesn't fit the list is a write this computer was cut
+    off in: it noted that it was writing, the lease is its own, each file that differs is one it was writing, and its
+    own history goes on from the one there. The next write finishes it. None otherwise: the folder is waited for."""
+    from engine.sync import LEDGER, left_by_own_write
+
+    lease = read_lease(folder)
+    if lease is None or lease.holder != install_id(ws) or not still_writing(ws, folder):
+        return None
+    try:
+        sealer = sync_lock.sealer_for(folder, cfg)
+        if not left_by_own_write(ws, folder, sealer, _manifest(folder)):
+            return None
+        raw = (folder / LEDGER).read_bytes()
+        found = _entries(sealer.open_bytes(raw, LEDGER) if sealer is not None else raw)
+    except (OSError, Refused, sync_lock.LockError, sync_lock.BackupDamaged):
+        return None
+    return found if compare(mine, found) in ("same", "newer_here") else None
+
+
 def more_is_coming(ws: Any, folder: Path, known: Callable[[], int]) -> bool:
     """Whether another computer's lease says the folder holds more history than the entries `known` counts: its lease
     came first, and the rest is still on its way."""
     lease = read_lease(folder)
     return lease is not None and lease.holder != install_id(ws) and lease.ledger > known()
+
+
+def opened_since(ws: Any, folder: Path, mine: str | None) -> bool:
+    """Whether another computer took the folder's lease after this one last held it (`mine`, its own last heartbeat):
+    what it wrote may still be on its way, even when nothing but its lease says so."""
+    lease = read_lease(folder)
+    if lease is None or mine is None or lease.holder == install_id(ws):
+        return False
+    try:
+        return datetime.fromisoformat(lease.heartbeat) > datetime.fromisoformat(mine)
+    except (ValueError, TypeError):
+        return False
 
 
 def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
@@ -461,11 +519,14 @@ def open_workspace(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
             f"computer is off or asleep, it can be opened here {minutes} minutes after it was last seen."
         )
     copies = conflict_copies(folder)
+    mine = _local_ledger(ws)
     try:
         theirs = _folder_ledger(folder, cfg)
     except Refused as err:
-        raise Unreadable(str(err)) from None
-    mine = _local_ledger(ws)
+        left = _own_unfinished(ws, cfg, folder, mine)
+        if left is None:
+            raise Unreadable(str(err)) from None
+        theirs = left
     if theirs is None:
         if _holds_another_copy(ws, folder):  # its list comes last: never taken for a new folder, and never written over
             raise Unreadable(STILL_COMING)
@@ -751,6 +812,39 @@ def situation(ws: Any, cfg: Any, now: datetime | None = None) -> Situation | Non
     )
 
 
+def come_whole(ws: Any, cfg: Any) -> bool:
+    """Whether the folder holds changes of another computer that this one lacks, all of them there, and nobody has the
+    workspace open: what a start would load, or ask about when this computer changed too. Only reads."""
+    folder = folder_of(cfg)
+    if held_elsewhere(ws, cfg) is not None:
+        return False
+    try:
+        theirs = _folder_ledger(folder, cfg)
+    except Refused:
+        return False
+    if theirs is None or more_is_coming(ws, folder, lambda: len(theirs)):
+        return False
+    return compare(_local_ledger(ws), theirs) in ("folder_newer", "diverged")
+
+
+def chosen_unread(ws: Any) -> bool:
+    """Whether the person chose to keep this computer's copy although the folder's can't be read, for the next start."""
+    try:
+        return (ws.private_dir / CHOICE).read_text(encoding="utf-8").strip() == HERE_UNREAD
+    except OSError:
+        return False
+
+
+def choose_unread(ws: Any, cfg: Any, which: str, *, now: datetime | None = None) -> None:
+    """Note that this computer's copy is kept and what is in the folder, which can't be read, is set aside and replaced
+    at the next start, if it still can't be read then. The folder's own copy can't be chosen."""
+    if which != "here":
+        raise Refused("The synced folder's copy can't be read, so it can't be kept.")
+    if held_elsewhere(ws, cfg, now) is not None:
+        raise Refused("The workspace is open on the other computer. Close it there first.")
+    write_whole(ws.private_dir / CHOICE, HERE_UNREAD + "\n")
+
+
 def chosen(ws: Any) -> str | None:
     """The side the person chose to keep ("here" or "folder"), waiting for the next start, or None."""
     try:
@@ -796,7 +890,9 @@ HELD_NOTE = (
 
 UNREADABLE_NOTE = (
     "The app opens on this computer's own copy, loads nothing from the synced folder and writes nothing to it. Put a "
-    "good copy of the folder back, or turn the synced folder off in Settings; the next start reads the folder again."
+    "good copy of the folder back, or turn the synced folder off in Settings; the next start reads the folder again. "
+    "If the folder's copy is lost for good, keep this computer's with `thimbleby sync keep --here`: what is in the "
+    "folder is saved as a backup first."
 )
 
 
@@ -805,20 +901,35 @@ def open_or_hold(ws: Any, cfg: Any, *, now: datetime | None = None) -> Opened:
     stop it. For diverged histories a choice noted from the screen is carried out first (through `keep`, so every check
     holds). With none, or with a history that can't be read, nothing loads and nothing is written to the folder, the
     lease isn't taken, and the app opens on this computer's copy (action "held", with why in `held`). Every other
-    refusal still raises. A start that doesn't carry a choice out for diverged histories drops it."""
+    refusal still raises. A choice to replace a copy that can't be read (`choose_unread`) is carried out while that is
+    still so. A start that doesn't carry a choice out drops it."""
     try:
-        return open_workspace(ws, cfg, now=now)
+        opened = open_workspace(ws, cfg, now=now)
+        clear_choice(ws)  # there was nothing to settle, so a choice noted before is never carried out at a later start
+        return opened
     except Diverged:
         settled = settle_chosen(ws, cfg, now=now)
         if settled is None:
+            clear_choice(ws)
             return Opened("held", HELD_NOTE, held="diverged")
         opened = open_workspace(ws, cfg, now=now)
         opened.kept = settled
         return opened
     except Unreadable as err:
-        # What a noted choice was made against can't be read now; it is dropped as on any refusal.
+        # A choice between two copies was made against what can't be read now; it is dropped as on any refusal. The
+        # choice to replace a copy that can't be read stands while that is still so.
+        replace, problem = chosen_unread(ws), str(err)
         clear_choice(ws)
-        return Opened("held", f"{err} {UNREADABLE_NOTE}", held="unreadable", problem=str(err))
+        if replace:
+            try:
+                kept = keep(ws, cfg, "here", now=now)
+            except (OSError, sync_lock.LockError) as failed:
+                problem = NOT_SET_ASIDE.format(why=getattr(failed, "strerror", None) or str(failed))
+            else:
+                opened = open_workspace(ws, cfg, now=now)
+                opened.kept = ("here", kept)
+                return opened
+        return Opened("held", f"{problem} {UNREADABLE_NOTE}", held="unreadable", problem=problem)
     except Refused:
         # A start that is refused drops the noted choice: what it was chosen against may have changed.
         clear_choice(ws)

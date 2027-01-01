@@ -404,8 +404,3 @@ def test_the_side_menu_counts_the_rows_of_to_dos_and_questions_for_you_never_a_q
     assert mine in flagged and theirs not in flagged
     for_you = [q for q in found["questions"] if q["yours"]]
     assert len(found["actions"]) + len(for_you) == client.get("/api/waiting").json()["open"]["total"]
-
-
-def test_the_open_view_names_how_many_to_dos_a_group_shows_before_show_more(api):
-    client, _store, cfg = api
-    assert client.get("/api/open-items").json()["rows_shown"] == cfg.ui.open_rows_shown

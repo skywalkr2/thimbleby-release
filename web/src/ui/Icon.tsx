@@ -86,6 +86,7 @@ const SHAPES = {
       <circle cx="17.5" cy="17.5" r="1.5" />
     </>
   ),
+  star: <path d="M12 3.5l2.6 5.5 6 .8-4.4 4.1 1.1 6L12 17l-5.3 2.9 1.1-6L3.4 9.8l6-.8z" />,
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   /** A clock face: how long ago, or what is not up to date. */
   clock: (

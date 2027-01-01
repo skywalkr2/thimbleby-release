@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import UTC
 from typing import Any
 
-from engine import area_readers, areas, question_sent
+from engine import area_readers, areas, question_sent, term_names
 from engine.config import Config
 from engine.facts import told_words
 from engine.knowledge_section import (
@@ -80,6 +80,8 @@ def _facts(
                 "version": fact.version,
                 "text": told_words(view, cfg, fact.data, pm),
                 "key": bool(fact.data.get("key")),
+                "on": fact.data.get("on"),
+                "on_kind": fact.data.get("on_kind"),
                 "source": fact_source(view, fact, here, pm),
             }
         )
@@ -117,7 +119,7 @@ def _terms(view: Any, project_id: str, chain: list[str], text: str, *, kinds: tu
             here, reaches = project_id in scope.projects, bool(set(scope.projects) & set(chain))
         else:
             here, reaches = False, _in_scope_of_projects(scope, set(chain))
-        wanted = here or (reaches and _uses(entry.data["term"], text))
+        wanted = here or (reaches and term_names.used_in(entry.data, text))
         if wanted:
             found.append(entry)
     return sorted(found, key=_key)

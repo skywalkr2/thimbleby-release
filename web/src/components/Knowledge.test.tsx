@@ -19,6 +19,7 @@ function entry(id: string, text: string, over: Partial<S["KnowledgeView"]> = {})
     text,
     status: "active",
     learned_from: "person",
+    quotes_you: true,
     trust: "trusted",
     learned_at: ago(10),
     applies_to: WORKSPACE,

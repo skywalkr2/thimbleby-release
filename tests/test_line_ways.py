@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from engine import brief, dated_facts, learn, line_ways, suggestions, week_ahead
+from engine import brief, dated_facts, learn, line_ways, suggestions, timeline, week_ahead
 from engine.storage import WriteContext
 from engine.today_queue import KINDS, Line, queue
 from tests.test_dated_facts import NOW, build, make
@@ -140,6 +140,23 @@ def test_a_dated_fact_that_is_done_is_told_nowhere_until_taken_back(env):
     assert fact not in [i.id for i in week_ahead._fact_items(store, NOW.date(), DAY)]
     assert store.read().get("fact", fact).data["text"], "the fact stays on record"
     assert not [r for r in store.read().list("request") if learn.is_learning(r.data["task"])], "done teaches nothing"
+    assert suggestions.take_back(store, signal) and [x.fact for x in lines(env)] == [fact]
+
+
+def test_a_payment_the_person_has_seen_goes_from_today_and_still_stands_on_the_timeline(env):
+    """S-3242: "Got it" on an automatic payment is only about the reminder: the payment and its day stay on record."""
+    _, cfg, store = env
+    fact = told(store, "The house payment is withdrawn automatically", kind="bill")
+    (line,) = lines(env)
+    assert line.state == "bill" and "done" in line_ways.ways(line)
+    before = store.read().get("fact", fact)
+    signal = dated_facts.put_fact_away(store, cfg, line.facts, dated_facts.DONE, NOW)
+    assert lines(env) == [] and lines(env, NOW + timedelta(days=1)) == [], "it doesn't come back by itself"
+    after = store.read().get("fact", fact)
+    assert (after.version, after.data) == (before.version, before.data)
+    lanes = timeline.timeline(store, cfg, NOW, start=DAY - timedelta(days=2), range_name="week").lanes
+    assert [(i.id, i.start, i.detail) for lane in lanes for i in lane.items] == [(fact, DAY, "bill")]
+    assert not [r for r in store.read().list("request") if learn.is_learning(r.data["task"])], "it teaches nothing"
     assert suggestions.take_back(store, signal) and [x.fact for x in lines(env)] == [fact]
 
 

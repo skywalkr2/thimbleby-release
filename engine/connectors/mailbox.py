@@ -34,7 +34,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from engine.app_log import log_place
-from engine.automatic_mail import AUTOMATIC_KINDS, classify_automatic
+from engine.automatic_mail import from_a_program
 from engine.connectors import (
     COMPUTER_FAULTS,
     ConnectorContext,
@@ -521,8 +521,8 @@ def _automatic(message: Any) -> tuple[str | None, str]:
     empty line for any other mail. Its subject decides nothing."""
     pairs = [(str(name), str(value)[:_MARK_MAX]) for name, value in message.raw_items()]
     content_type = "".join(raw_headers(message, "Content-Type")[:1])[:_MARK_MAX]
-    found = classify_automatic(pairs, "", content_type)
-    if found.kind not in AUTOMATIC_KINDS:
+    found = from_a_program(pairs, content_type)
+    if found.kind == "none":
         return None, ""
     return found.kind, " ".join((found.evidence or "").split())
 
@@ -731,12 +731,12 @@ def _participants(to: Sequence[Any], cc: Sequence[Any]) -> tuple[str, ...]:
 
 
 #: Values of the Precedence header that mark a message as sent to many.
-BULK_PRECEDENCE = ("bulk", "list")
+BULK_PRECEDENCE = ("bulk", "list", "junk")
 
 
 def is_bulk(message: EmailMessage) -> bool:
-    """Whether the headers say the message was sent to many: a list-unsubscribe address, or a bulk or list
-    precedence."""
+    """Whether the headers say the message was sent to many: a list-unsubscribe address, or a bulk, list or
+    junk precedence. A list's own name alone says nothing: a team's list carries one, and its mail is from people."""
     if "".join(raw_headers(message, "List-Unsubscribe")[:1]).strip():
         return True
     return "".join(raw_headers(message, "Precedence")[:1]).strip().lower() in BULK_PRECEDENCE

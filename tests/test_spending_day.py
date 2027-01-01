@@ -69,6 +69,20 @@ def test_an_evenings_spending_is_not_the_next_mornings(env, written_in):
     assert on_the_account(env, now) == found.today_usd, "the account's line and the status menu say the same"
 
 
+def test_what_one_of_my_days_costs_is_the_average_of_the_days_with_a_charge(env):
+    """S-3112: nothing before three days, never today's unfinished one, and a day with no work isn't counted."""
+    from engine.ai.spending import usual_day
+
+    now = MORNING.astimezone(UTC)
+    for days, usd in ((0, 9.0), (1, 0.25), (1, 0.25), (3, 1.0)):
+        ran(env, MORNING - timedelta(days=days, hours=1), usd)
+    ran(env, MORNING - timedelta(days=5), None, equivalent_usd=2.0)
+    assert usual_day(env.store, env.cfg, now) is None
+    ran(env, MORNING - timedelta(days=6), 1.5)
+    ran(env, MORNING - timedelta(days=30), 8.0)
+    assert usual_day(env.store, env.cfg, now) == (1.0, 3)
+
+
 def test_the_limit_the_warning_and_the_time_it_ends_follow_the_same_day(env):
     ran(env, EVENING.astimezone(UTC), 1.0)
     evening = (EVENING + timedelta(hours=1)).astimezone(UTC)

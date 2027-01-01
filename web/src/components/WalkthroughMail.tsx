@@ -10,7 +10,8 @@
 import { screeningHintKey, useAssistantState } from "../lib/assistant-state";
 import { useSortingCostWords } from "../lib/sorting-cost";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { createPortal } from "react-dom";
 import { api, ApiError, type S } from "../lib/api";
 import { stillReading } from "../lib/olderRead";
 import { serviceReachLines, waitsForRestart } from "../lib/packs";
@@ -43,6 +44,7 @@ import { SkipConfirm } from "./SkipConfirm";
 import { listOf } from "./SourceSides";
 import styles from "./WalkthroughMail.module.css";
 import { Row } from "../ui/Row";
+import { InRowActions } from "../ui/rowContext";
 import { refreshEverything, useWrite } from "../lib/write";
 
 type Pack = S["PackView"];
@@ -132,7 +134,7 @@ const WATCH_EVERY_MS = 4000;
 
 /** Whether the assistant sorts what the rules can't, from sender, subject and category only: a setting the running app
  *  takes in at once, saved like any other, with its read-back and Undo. */
-function SortingSwitch(props: { estimate?: boolean; /** The privacy sentence sits behind "What it can access", as on each service's card. */ folded?: boolean }) {
+function SortingSwitch(props: { estimate?: boolean; /** The privacy sentence sits behind a fold of its own, as each service's access does on its card. */ folded?: boolean }) {
   const { t } = useWords();
   const afterSave = useAfterSave();
   const fresh = useFreshFingerprint();
@@ -162,7 +164,7 @@ function SortingSwitch(props: { estimate?: boolean; /** The privacy sentence sit
       </label>
       {props.folded ? (
         <details className="more-options" data-sorting-privacy="">
-          <summary>{t("walkthrough.mail.reaches")}</summary>
+          <summary>{t("walkthrough.mail.sorting_reads")}</summary>
           <p className="hint">{t(screeningHintKey(assistant))}</p>
         </details>
       ) : (
@@ -468,6 +470,29 @@ export function WalkthroughMail(props: {
     return service.state !== "ready" || mine.length === 0 || mine.some((s) => s.status !== "signed_in" || s.several);
   });
   const mailAt = props.onChooseSource;
+  // An account just connected says so in its own row, above the question it is asked there.
+  const newNames = added.filter((n) => names.includes(n));
+  const inRows = new Set([...connected.flatMap((c) => c.reads.map((s) => s.account ?? "")), ...mailboxes.map((s) => s.account ?? labelOf(s))]);
+  const newsOf = (name: string) =>
+    newNames.includes(name) ? (
+      <p key={name} className="hint" role="status" data-account-added="">
+        {t("walkthrough.mail.added", { account: name })}
+        {unanswered.includes(name) && !later ? ` ${t("walkthrough.mail.added.ask")}` : ""}
+      </p>
+    ) : undefined;
+  // What an account is for, and under the last question still open the way to leave them for later.
+  const questionFor = (mine: Source[], account: string) => (
+    <>
+      <AccountSideQuestion sources={mine} account={account} later={later} personal={business.data?.personal ?? null} sides={business.data?.sides ?? []} />
+      {waitingOnSides && mine.some((s) => (s.account ?? s.id) === unanswered[unanswered.length - 1]) && (
+        <div>
+          <Button size="sm" data-sides-later="" onClick={() => setAskingLater(true)}>
+            {t("walkthrough.mail.account_for.later")}
+          </Button>
+        </div>
+      )}
+    </>
+  );
   // What the lists are called: accounts that are being read, or, with no AI account to read them (or for a folder or a feed
   // alone), only what is connected.
   const listName = (accounts: boolean) => t(aiReady && accounts ? "walkthrough.mail.accounts_label" : "walkthrough.mail.connected_label");
@@ -481,9 +506,6 @@ export function WalkthroughMail(props: {
             const several = accountsOf(service.id).length > 1;
             const groups = [...new Set(reads.map((s) => s.account ?? ""))];
             const needing = several ? groups.filter((account) => accountStates(reads.filter((s) => (s.account ?? "") === account)).some((a) => a.need !== null)).length : 0;
-            // With several accounts at one privacy level, the service and the level are said once, above the rows.
-            const levels = new Set(reads.map((s) => s.data_level ?? "internal"));
-            const grouped = several && levels.size === 1 && levels.has("restricted");
             return (
               <FormBlock as="section" key={service.id} data-reading="" data-connected={service.id}>
                 <p className="what">
@@ -493,7 +515,7 @@ export function WalkthroughMail(props: {
                   ) : (
                     <strong>{t("walkthrough.mail.result.some", { service: title, ok: groups.length - needing, n: groups.length })}</strong>
                   )}
-                  {reads.length > 0 && needing === 0 && several && <> {t(!aiReady ? "walkthrough.mail.result.accounts_waiting" : grouped ? "walkthrough.mail.result.accounts_private" : "walkthrough.mail.result.accounts", { n: groups.length })}</>}
+                  {reads.length > 0 && needing === 0 && several && <> {t(!aiReady ? "walkthrough.mail.result.accounts_waiting" : "walkthrough.mail.result.accounts", { n: groups.length })}</>}
                 </p>
                 {reads.length > 0 && <p className="hint">{firstGo}</p>}
                 {/* One row for each account: its address, what is read there, how it stands and who it is for. */}
@@ -509,8 +531,10 @@ export function WalkthroughMail(props: {
                         service={title}
                         reads={listOf(mine.map(shortOf).map((n, i) => midSentence(n, i)))}
                         sources={mine}
-                        grouped={grouped}
+                        // With several accounts the service is said once, above the rows.
+                        grouped={several}
                         need={need}
+                        news={newsOf(account)}
                         below={
                           <>
                             <OlderReadWaiting sources={mine} leaveRestart />
@@ -522,7 +546,7 @@ export function WalkthroughMail(props: {
                           const item = mineIn.find((s) => (s.accounts ?? []).some((a) => a.address === account) || s.account === account) ?? (account === "" ? mineIn[0] : undefined);
                           return item ? <AccountSignOut item={item} address={account} /> : undefined;
                         })()}
-                        question={hasSides ? <AccountSideQuestion sources={mine} account={account || labelOf(mine[0])} later={later} personal={business.data?.personal ?? null} sides={business.data?.sides ?? []} /> : undefined}
+                        question={hasSides ? questionFor(mine, account || labelOf(mine[0])) : undefined}
                       />
                     );
                   })}
@@ -554,7 +578,8 @@ export function WalkthroughMail(props: {
                         {t("sources.remove")} <span className="sr">{labelOf(source)}</span>
                       </Button>
                     }
-                    question={hasSides && others.includes(source) ? <AccountSideQuestion sources={[source]} account={labelOf(source)} later={later} personal={business.data?.personal ?? null} sides={business.data?.sides ?? []} /> : undefined}
+                    news={newsOf(source.account ?? labelOf(source))}
+                    question={hasSides && others.includes(source) ? questionFor([source], labelOf(source)) : undefined}
                   />
                 ))}
               </ul>
@@ -569,26 +594,10 @@ export function WalkthroughMail(props: {
           )}
         </div>
       )}
-      {any && waitingOnSides && (
-        <FormBlock>
-          <div>
-            <Button size="sm" data-sides-later="" onClick={() => setAskingLater(true)}>
-              {t("walkthrough.mail.account_for.later")}
-            </Button>
-          </div>
-        </FormBlock>
-      )}
       {askingLater && <SkipConfirm step="mail_sides" onCancel={() => setAskingLater(false)} onConfirm={() => void leaveLater()} />}
-      {any && added.filter((n) => names.includes(n)).length > 0 && (
-        <FormBlock>
-          <p className="hint" role="status" data-account-added="">
-            {added
-              .filter((n) => names.includes(n))
-              .map((account) => t("walkthrough.mail.added", { account }))
-              .join(" ")}
-            {added.some((n) => unanswered.includes(n)) && !later ? ` ${t("walkthrough.mail.added.ask")}` : ""}
-          </p>
-        </FormBlock>
+      {/* One signed in and with nothing read there has no row to say it in. */}
+      {any && newNames.some((n) => !inRows.has(n)) && (
+        <FormBlock>{newNames.filter((n) => !inRows.has(n)).map(newsOf)}</FormBlock>
       )}
       {any && answer && <ActAnswer answer={answer} />}
       {any && (
@@ -612,7 +621,7 @@ export function WalkthroughMail(props: {
       {any && (
         <Drawer open={panel} title={t("walkthrough.mail.panel.title")} dirty={holds} onClose={closePanel}>
           {panel && (
-            <div className="mail-panel" data-mail-panel="">
+            <div className={styles.panel} data-mail-panel="">
               {addable.length > 0 && (
                 <>
                   <p className="what" id="mail-panel-services">
@@ -785,6 +794,8 @@ function ServiceRow(props: { service: Service; title: string; plain: boolean; pa
   // The person's click on the one button is the say-so for the restart; after it the sign-in waits for their own click on
   // "Sign in to {service}", which opens its window (a window opened by the app itself is blocked as a pop-up).
   const [after, setAfter] = useState(false);
+  // In the panel every service has its one button in the same place, beside its name: a sign-in draws its own there too.
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const base = `service-${service.id.replace(/[^A-Za-z0-9_-]/g, "-")}`;
   // Installing and turning on are one button; a row that has just done them says so until the restart.
   const state: ServiceState = done && (service.state === "not_installed" || service.state === "off") ? "restart" : service.state;
@@ -830,8 +841,6 @@ function ServiceRow(props: { service: Service; title: string; plain: boolean; pa
   };
 
   const reads = service.reads.map((kind) => t(`walkthrough.mail.reads.${kind}`)).join(t("walkthrough.mail.reads_join"));
-  // Who it signs in to is the service as the person knows it: the add-on's display name, never a sign-in's id.
-  const signsInTo = props.title;
   // The publisher and what it reaches are under "What it can access", with the number of keys it needs.
   const maker = service.maintainers ? t("app.name") : service.publisher;
   const reaches = [...(maker ? [t("walkthrough.mail.publisher", { publisher: maker })] : []), ...serviceReachLines(service.what.reaches, t, tn)];
@@ -842,10 +851,11 @@ function ServiceRow(props: { service: Service; title: string; plain: boolean; pa
     <Row id={base} data-service={service.id} data-state={state} data-signed-in={signedIn ? "" : undefined} aria-labelledby={`${base}-name`} loop={false} title={props.title} titleId={`${base}-name`} meta={t("walkthrough.mail.reads_line", { reads })} actions={<>{state === "not_installed" && service.installable && (
             <Button variant="primary"
               disabled={busy || after}
+              aria-label={busy || after ? undefined : t("walkthrough.mail.connect", { name: props.title })}
               aria-describedby={`${base}-state`}
               onClick={() => void connect()}
             >
-              {busy || after ? t("walkthrough.mail.connecting") : t("walkthrough.mail.connect", { name: props.title })}
+              {busy || after ? t("walkthrough.mail.connecting") : t("walkthrough.mail.connect_short")}
             </Button>
           )}
           {state === "not_installed" && !service.installable && (
@@ -856,12 +866,14 @@ function ServiceRow(props: { service: Service; title: string; plain: boolean; pa
           {state === "off" && (
             <Button variant="primary"
               disabled={busy || after}
+              aria-label={busy || after ? undefined : t("walkthrough.mail.connect", { name: props.title })}
               aria-describedby={`${base}-state`}
               onClick={() => void connect()}
             >
-              {busy || after ? t("walkthrough.mail.connecting") : t("walkthrough.mail.connect", { name: props.title })}
+              {busy || after ? t("walkthrough.mail.connecting") : t("walkthrough.mail.connect_short")}
             </Button>
-          )}</>}>
+          )}
+          {state === "ready" && props.panel && props.signIns.length > 0 && <span ref={setSlot} className={styles.slot} />}</>}>
 {service.summary && !props.plain && <p className="pack-summary">{service.summary}</p>}
 <details className="more-options">
             <summary>{t("walkthrough.mail.reaches")}</summary>
@@ -874,7 +886,7 @@ function ServiceRow(props: { service: Service; title: string; plain: boolean; pa
 {/* Installing or turning on is one line and one button; the other states say where the service stands. */}
 {oneLine ? (
             <p className="hint" id={`${base}-state`} data-needs-addon="">
-              {t(oneClick ? "walkthrough.mail.signs_in" : "walkthrough.mail.signs_in_manual", { service: signsInTo })}
+              {t(oneClick ? "walkthrough.mail.signs_in" : "walkthrough.mail.signs_in_manual")}
             </p>
           ) : (
             <p className="hint" id={`${base}-state`}>
@@ -932,6 +944,7 @@ function ServiceRow(props: { service: Service; title: string; plain: boolean; pa
                 item={item}
                 resumed={after && i === 0 ? props.title : undefined}
                 hideAccounts={props.panel}
+                slot={props.panel ? slot : undefined}
                 onStarted={() => setAfter(false)}
                 onAnswer={props.onAnswer}
               />
@@ -1006,7 +1019,7 @@ function ActAnswer(props: { answer: SignInAnnounced }) {
  *  The screen says it is waiting, then how it went; a refusal shows the service's reason and Try again. Right after the
  *  restart a connection needed (`resumed`, the service's name), the button reads "Sign in to {service}" and holds the cursor:
  *  the window opens from the person's click. */
-function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: boolean; onStarted?: () => void; onAnswer: (answer: SignInAnnounced | null) => void }) {
+function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: boolean; /** Where the button stands, when it isn't under the words: null until that place is drawn. */ slot?: HTMLElement | null; onStarted?: () => void; onAnswer: (answer: SignInAnnounced | null) => void }) {
   const { t } = useWords();
   const client = useQueryClient();
   const { item } = props;
@@ -1043,6 +1056,7 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
   };
   const busy = phase === "starting" || phase === "waiting";
   const retry = phase === "refused" || phase === "closed" || phase === "failed" || phase === "blocked";
+  const placed = (one: ReactNode) => (props.slot === undefined ? <Actions align="end">{one}</Actions> : props.slot && createPortal(<InRowActions.Provider value>{one}</InRowActions.Provider>, props.slot));
   return (
     <div className="service-sign-in" data-sign-in={item.name}>
       {signedIn ? (
@@ -1089,15 +1103,15 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
                 </p>
               )}
               {asks && phase !== "waiting" && <MayAct checked={mayAct} disabled={busy} onChange={setMayAct} />}
-              <Actions align="end">
-                <Button variant="quiet"
+              {placed(
+                <Button variant={props.slot === undefined ? "quiet" : "primary"}
                   disabled={busy || !item.ready}
                   aria-label={t("sign_in.add_account_named", { label: item.label })}
                   onClick={begin}
                 >
                   {busy ? t("sign_in.working") : t("sign_in.add_account")}
-                </Button>
-              </Actions>
+                </Button>,
+              )}
             </>
           )}
         </>
@@ -1106,6 +1120,8 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
           {(item.allows ?? []).length > 0 && (
             <p className="hint">{t("walkthrough.mail.allows", { allows: (item.allows ?? []).join("; ") })}</p>
           )}
+          {/* What the service's page will show that could stop somebody who wasn't told: the add-on says it, before the button. */}
+          {item.app === "add-on" && item.app_note && phase === "idle" && <p className="hint" data-app-note="">{item.app_note}</p>}
           {resumed && phase === "idle" && (
             <p className="hint" role="status">
               {t("walkthrough.mail.resumed", { service: resumed })}
@@ -1123,8 +1139,7 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
             </p>
           )}
           {asks && phase !== "waiting" && phase !== "done" && <MayAct checked={mayAct} disabled={busy} onChange={setMayAct} />}
-          {phase !== "waiting" && (
-          <Actions align="end">
+          {phase !== "waiting" && placed(
             <Button variant="primary"
               ref={button}
               disabled={busy}
@@ -1138,8 +1153,7 @@ function ServiceSignIn(props: { item: SignIn; resumed?: string; hideAccounts?: b
                   : resumed
                     ? t("walkthrough.mail.sign_in_to", { service: resumed })
                     : t(again ? "sign_in.sign_in_again" : "sign_in.sign_in")}
-            </Button>
-          </Actions>
+            </Button>,
           )}
         </>
       )}

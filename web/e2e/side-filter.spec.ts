@@ -4,6 +4,7 @@
 // for the job and one for the business, and two meetings of the business calendar that clash; /__e2e/sides says what they are called.
 import { expect, type Page } from "@playwright/test";
 import { test } from "./test";
+import { showEveryLine } from "./journey-helpers";
 import { laidOut } from "./overflow";
 import { expectPageAndMenuInView, shortenUnderMenu } from "./page-shortens";
 import { pickSide, sideFilter } from "./side-pick";
@@ -102,6 +103,32 @@ test.describe("The side filter changes what the screens show", () => {
     if ((await main.getByText(seeded.promises.business).count()) > 0) {
       const promises = bySide({ personal: [seeded.promises.personal], job: [seeded.promises.job], business: [seeded.promises.business] });
       await expectUnder(page, main, promises.shown, promises.hidden);
+    }
+  });
+
+  test("with a side picked, the menu's number beside Today is the number of lines on Today, and the control's label is whole (S-2986)", async ({ page }) => {
+    test.setTimeout(120_000);
+    await go(page, "today");
+    await heading(page, /^Good (morning|afternoon|evening)/);
+    for (const choice of ["all", ...SIDES] as const) {
+      await choose(page, choice);
+      await showEveryLine(page);
+      const list = page.locator("main [data-queue-list='needs']");
+      // Several questions stand under one row that says how many they are: opened, each is a line of its own.
+      const questions = list.locator("[data-row-fold='questions'] [data-key='primary'][aria-expanded='false'], [data-clashes-fold]");
+      while ((await questions.count()) > 0) await questions.first().click();
+      const drawn = list.locator("[data-line-key]");
+      await expect
+        .poll(
+          async () => {
+            const said = page.locator("nav a[data-view='today'] [data-nav-count]");
+            return [(await said.count()) > 0 ? Number(await said.textContent()) : 0, await drawn.count()];
+          },
+          { message: `${choice}: what the menu says and what Today draws`, ...LOADED },
+        )
+        .toEqual([await drawn.count(), await drawn.count()]);
+      const label = sideFilter(page).locator("span").filter({ hasText: "Filter by side" }).first();
+      expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth), `${choice}: the label is whole`).toBeLessThanOrEqual(1);
     }
   });
 

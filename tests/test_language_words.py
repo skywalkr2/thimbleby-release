@@ -25,12 +25,16 @@ OLD_DEFAULTS = json.loads((Path(__file__).parent / "fixtures" / "language" / "ol
 OWN_ONLY = {"known_terms", "never_shown"}
 #: Lists shipped since the move, which have no old default to compare with.
 ADDED = {
+    "second_number_words",  # a second number beside an order's own (S-3190)
     "receipt_paid_words",  # paid receipts (S-2868)
     "receipt_owed_words",
     "receipt_bill_words",
     "receipt_next_words",
     "receipt_earlier_words",
     "receipt_line_words",
+    "dated_end_words",  # a saved day's short title (S-3208)
+    "payment_words",  # one payment told twice (S-3208)
+    "money_back_words",
     "title_day_keep_words",
     "title_day_stop_words",
     "title_day_hint_words",
@@ -46,6 +50,7 @@ ADDED = {
     "own_document_phrases",
     "others_document_words",
     "due_span_words",
+    "due_vague_words",
     "answer_later_words",
     "answer_later_fill_words",
     "not_known_words",
@@ -56,6 +61,7 @@ ADDED = {
     "code_label_words",
     "code_lead_words",
     "case_lead_words",
+    "other_number_words",
     "hold_request_words",
     "hold_condition_words",
     "undecided_words",
@@ -71,11 +77,13 @@ ADDED = {
     "limiting_words",
     "limiting_word_exceptions",
     "move_words",
+    "yes_words",
     "clearing_words",
     "asked_field_words",
     "question_words",
     "unsure_words",
     "not_yet_words",
+    "answer_put_off_words",
     "part_words",
     "canceled_words",
     "project_over_words",

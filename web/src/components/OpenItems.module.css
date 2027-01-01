@@ -40,8 +40,6 @@
 .needsLine .needs { margin: 0; padding: 0; }
 .needsLine [data-row-list] { border: 0; border-radius: 0; box-shadow: none; background: transparent; }
 .needsLine .needsFoot { padding: var(--space-2) var(--row-px) var(--space-3); }
-/* "Show N more" at the foot of a group that has more rows than it shows. */
-.showMore { list-style: none; margin: 0; padding: var(--space-1) var(--row-px) var(--space-2); }
 
 /* A to-do just ticked keeps its place with its title struck through. */
 .doneTitle { text-decoration: line-through; color: var(--text-muted); }
@@ -55,7 +53,7 @@
 .quote { margin: 0; overflow-wrap: anywhere; }
 
 /* One content width for the header, tabs, filters and list, so no rule runs past the card. */
-.page { max-width: var(--todo-column, 47.5rem); min-width: 0; }
+.page { max-width: var(--todo-column); min-width: 0; }
 
 /* "Needs a date" at the foot: one slim labelled row per to-do, its date field and Set on the same line, no frame of its own. */
 .needsRows { list-style: none; margin: 0; padding: 0; }

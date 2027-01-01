@@ -19,17 +19,32 @@ booking.kind.train: Train
 
 # What the change that moves unsure items says, and the standing rule added after the same sender's items are moved a
 # second time: {side} is the side's name, {sender} the address the mail came from.
-filing.move_summary: "Moved to {side} on screen"
+filing.move_summary: "Moved to {side}"
 filing.rule_text: "Mail from {sender} goes to {side}."
 filing.rule_needs_address: "This rule says where one sender's mail goes, so its words must name one address, such as {sender}. Nothing was changed."
 filing.rule_needs_side: "This rule says where a sender's mail goes, so its words must name one place it goes to: {sides}. Nothing was changed."
 filing.wrong_lesson: "Mail from {sender} belongs on {side}."
 filing.rule_source: "You moved this sender's items to the same place twice."
 whose.rule_source: "You said which side this sender's mail is for."
+# What the change says that puts somebody on file under the company whose own address they write from.
+companies.put_under: "Put {name} under {company}, whose address they write from"
+companies.forged: "The mail service says this message isn't really from its sender. Do they work there?"
+# Two entries that are one company: the change's own line, then why it can't be made or taken back.
+companies.same.summary: "{other} and {name} are the same company"
+companies.same.itself: "That's the same entry. Pick another one"
+companies.same.gone: "One of them isn't on your list any more. Look again"
+companies.same.own: "{name} is your own work, so its entry stays. Keep it instead"
+companies.same.both_own: "Both are your own work, so they stay two"
+companies.same.other_side: "{name} and {other} are on different sides, and each side keeps its own entry"
+companies.same.setting: "The setting {setting} names {name}. Change it first, then join them"
+companies.same.changed: "{name} changed while you were looking. Look again, then join them"
+companies.same.restore: "{name} was joined with another one. Undo that to have both again"
+companies.same.joined_since: "{name} has been joined with {into} since. Undo that first"
 whose.summary.filed: "You said who {name} is, and what waited went to {side}"
 whose.summary.sender: "You said mail from {name} goes to {side}"
 whose.summary.item: "You said which side something is for: {side}"
 whose.summary.known: "You said who {name} is"
+promises.news_off: "Took news that was about something else off a to-do"
 whose.summary.wrong: "Took back an answer about who something is from, and what was filed by it"
 whose.nobody: "this message"
 
@@ -66,6 +81,18 @@ learned.settled_used: "Started using what I had learned that was waiting for you
 deleted.reminders_off.one: "Took off a reminder I had set from mail you deleted"
 deleted.reminders_off.other: "Took off {count} reminders I had set from mail you deleted"
 learned.settled_closed: "Set aside what I had learned that was waiting for your OK, not used ({closed})"
+# What was done once with the words learned before: {parts} are the three lines under it that apply.
+learned.tidied_title: "Went through the words I had learned"
+learned.tidied: "Went through the words I had learned: {parts}"
+learned.tidied.known: "{count} taken out that teach nothing new"
+learned.tidied.shorter: "{count} now saying only what the thing is"
+learned.tidied.joined: "{count} put together with the longer name"
+# Learned words that never came up again.
+learned.unused_title: "Words that never came up again"
+learned.unused.one: "Took out “{word}”, a word I had learned that hasn't come up in {days} days"
+learned.unused.other: "Took out {count} words I had learned that haven't come up in {days} days"
+# A learned word's meaning once its initials turned up as a word of their own.
+learned.also_called: "{meaning}, also called {initials}"
 learned.settled_words: "Started using words I had set aside, each by what it is ({used})"
 
 # What a change's own sentence is followed by when some of it hasn't happened: {what} names the steps, {count} the rest.
@@ -95,8 +122,8 @@ questions.ended_with_todo: "Closed {count} questions about to-dos that had alrea
 
 # The learning written when the person turns a suggested area down for good: {interest} is the area's name.
 areas.declined_lesson: "Don't suggest an area of life for {interest}, or for mail from the same senders or conversations."
-areas.declined_lesson.yours: "It counted your own messages as mail from somebody else"
-areas.declined_lesson.mail: "Mail about it from {senders} isn't something you need tracked."
+areas.declined_lesson.mail: "It is only about the suggestion: an order, a bill, a reply or a deadline in their mail still counts."
+areas.declined_lesson.wide: "It said more than your No did: that their mail needs no tracking"
 areas.mail_waits: "Waiting with the offer to start {name}"
 areas.mail_declined: "you said you don't need this tracked"
 areas.mail_declined_for: "you said you don't need {interest} tracked"
@@ -275,9 +302,12 @@ desktop.update.reason.other: Something stopped the update, and nothing changed.
 desktop.copied: Copied
 
 # The page the person's own browser shows after a sign-in started from the installed app's window.
+sign_in.away.app: Thimbleby
 sign_in.away.done: You're signed in
 sign_in.away.not_done: The sign-in didn't finish
 sign_in.away.back: You can close this tab and go back to Thimbleby, which shows what happened.
+read.on_calendar_already: It's on your calendar already, so nothing was added.
+read.only_known_words: There was nothing in it to keep.
 read.older_copy: The source served an older copy; nothing compared.
 full_read.from_now_late: This source has been read already, so it can't start from now on any more. Choose how far back to read, or Not now.
 read.unread_offline: It hasn't been read since then because there was no connection. It is tried again on its schedule.
@@ -472,13 +502,20 @@ documents.answer.theirs: "Someone else did"
 # {address} is the address, {name} the name both have. And why a step that names them waits until they say.
 sender.someone_else: "Mail from {address} is from someone else named {name}, not the {name} you saved."
 ask.from_found: "This comes from a message that was read before, not from what you asked."
+ask.not_asked: "The question didn't ask for this. Do it?"
+ask.only_asked: "You asked about this. Do it?"
+ask.asked_earlier: "You asked for this earlier. Do it?"
 sender.step_waits: "Waits for you to say whether this message is from {name}."
+hold.split_incomplete: "Not everything that takes its place could be added, so it stays until you say."
 hold.heard_since: "An older message says this ended, and they wrote about it again since. Is it done?"
 hold.another_order: "The message names {theirs}, and this to-do names {mine}. Is it about the same order?"
 
 # The word that stands for the person's own name when a fact they told is said back to them: "your daughter".
 fact.you: "you"
 fact.your: "your"
+facts.tidied_title: "Facts that were on file twice"
+facts.tidied: "In {project}, facts that said the same thing are now one each, with every source kept."
+facts.tidied_unfiled: "Facts that said the same thing are now one each, with every source kept."
 
 # Why a run was stopped before anything was sent to the AI account: what it was about to read held an item from another
 # of the person's sides.

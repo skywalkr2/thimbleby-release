@@ -22,14 +22,16 @@ it. No message here repeats a value.
 from __future__ import annotations
 
 import copy
+import re
 import weakref
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
+from urllib.parse import unquote
 
 from pydantic import ValidationError
 
-from engine import secret_asked, secret_marks
+from engine import key_labels, secret_asked, secret_marks
 from engine.ops import ChangesetIn
 from engine.secret_asked import Asked
 from engine.secret_marks import Mark
@@ -70,6 +72,8 @@ _NOT_PROSE = frozenset({"op", "id", "kind", "read_version", "source", "group", "
 _DAYS = frozenset({"start", "end", "due", "at", "day", "date", "until", "proposed_start", "proposed_end"})
 #: Where the link to join a meeting stands: the password in it is how everyone who is asked gets in.
 JOIN = frozenset({"where", "location", "link", "links", "join"})
+#: What stands between the parts of a link's address.
+_ADDRESS_PARTS = re.compile(r"([/?#&=;])")
 #: The fields of a to-do and a question that its reader sees.
 _SHOWN = {"action": frozenset({"text", "notes"}), "question": frozenset({"title", "text"})}
 
@@ -326,16 +330,47 @@ class Door:
     def __init__(self, store: Any, cfg: Any):
         self._store, self._cfg = store, cfg
         self._look: Look | None = None
+        self._known: list[Secret] | None = None
         self.left_out = False
 
-    def __call__(self, text: str) -> str:
-        if not text:
-            return text
+    def _looked_over(self) -> Look:
         if self._look is None:
             self._look = look(self._store, self._cfg)
-        found = self._look.over(text)
+        return self._look
+
+    def _gaps(self, text: str, found: list[Secret]) -> str:
         self.left_out = self.left_out or bool(found)
         return replaced(text, found, GAP) if found else text
+
+    def _without(self, text: str, *, asked: bool) -> str:
+        return self._gaps(text, self._looked_over().over(text, asked=asked)) if text else text
+
+    def __call__(self, text: str) -> str:
+        return self._without(text, asked=False)
+
+    def name(self, text: str) -> str:
+        """The name of a project, a side or a link. No sentence stands around it to say what a word in it means, so a
+        value the person marked is left out however it is written there, an everyday word included."""
+        return self._without(text, asked=True)
+
+    def address(self, url: str) -> str:
+        """A link's address, looked at as a name is, and as it reads with its own marks ("%20") undone. The parts that
+        hold none stay as they were."""
+        parts = (
+            self.name(plain) if "%" in part and self.name(plain := unquote(part)) != plain else part
+            for part in _ADDRESS_PARTS.split(url)
+        )
+        found = self.name("".join(parts))
+        return self.name(plain) if "%" in found and self.name(plain := unquote(found)) != plain else found
+
+    def known(self, text: str) -> str:
+        """A text for the makers of the app, whom no value is any business of: each one the records hold or the person
+        marked is left out wherever and however it is written, whatever the text is about. Only a year in a day
+        written in numbers stays. What merely looks like one is for the report's own mask."""
+        if self._known is None:
+            first = {bare(names[0].value): names[0] for names in self._looked_over().known.values() if names}
+            self._known = [replace(s, marked=True, past=False) for s in first.values()]
+        return self._gaps(text, whole(self._looked_over().find.alone(text, self._known, asked=True))) if text else text
 
     def looked(self) -> bool:
         """Whether anything was left out since this was last asked."""
@@ -365,6 +400,7 @@ class _Seen:
     ctx: Any
     view: Any
     look: Look
+    messages: tuple[str, ...] = ()
     _all: Look | None = None
 
     def every(self) -> Look:
@@ -415,7 +451,9 @@ def _seen(ctx: Any) -> _Seen:
         note = ""
     elif request is not None:
         note, sent_back = secret_asked.turns(view, request, typed)
-    return _Seen(find, typed, values, secret_asked.read(note, ctx.cfg, find, view, sent_back), ctx, view, now)
+    return _Seen(
+        find, typed, values, secret_asked.read(note, ctx.cfg, find, view, sent_back), ctx, view, now, (*outside,)
+    )
 
 
 def texts(value: Any, path: tuple[Any, ...] = (), *, links: bool = False) -> Iterator[tuple[tuple[Any, ...], str]]:
@@ -441,11 +479,16 @@ def whole(found: Iterable[Secret]) -> list[Secret]:
 
 
 def _kept_here(text: str, seen: _Seen) -> list[Secret]:
-    """The values from outside that a text kept in the app writes down."""
+    """The values from outside that a text kept in the app writes down. What the message calls a key isn't one."""
     return [
         s
         for s in Look(seen.finder, seen.outside, seen.look.none).over(text)
-        if not seen.said(s) and (bare(s.value) in seen.outside or not seen.in_records(s.value))
+        if not seen.said(s)
+        and (bare(s.value) in seen.outside or not seen.in_records(s.value))
+        and not (
+            bare(s.value) not in {*seen.outside, *seen.look.known}
+            and key_labels.is_name(s, seen.messages, seen.ctx.cfg)
+        )
     ]
 
 

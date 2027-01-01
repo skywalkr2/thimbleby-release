@@ -11,7 +11,7 @@ Plugin Today lines and stage lines are added by the screen into their groups.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,9 +33,11 @@ from engine import (
     held_copies,
     invitation_lines,
     meeting_prep,
+    message_endings,
     move_groups,
     name_asks,
     new_terms,
+    not_added,
     offer_mail,
     patterns,
     people_memory,
@@ -59,6 +61,7 @@ from engine import (
     stalled_work,
     suggestions,
     to_you,
+    todo_now,
     watch,
     week_plan,
 )
@@ -67,7 +70,7 @@ from engine.ai.spending import ACCOUNT_CHECK
 from engine.blocked import holds_up, overdue_day
 from engine.followups import ROUTING, sections
 from engine.language_words import language_words
-from engine.local_day import day_text
+from engine.local_day import day_text, maybe_day
 from engine.names import People
 from engine.origin import from_outside
 from engine.owners import suggest_owner
@@ -119,7 +122,12 @@ class Line:
     `model`) take that work, the `tier`'s, until `until`, when the paused account `text` resets? `count` waiting items
     it would take, their `estimate_usd` together and `unpriced` how many have no price), offline (work
     that has waited for the network longer than the configured time: `count` waiting and `waiting_since`, when the
-    oldest began), overdue, account_check (an AI account in a fallback chain that can't stand in yet: its `account`, the
+    oldest began), overdue, todo_now (one of the person's own to-dos that is for today: its id in `actions`, its
+    words in `text` and `subject`; with `state` due it is due today (`due`, and `at` when it is due at a meeting of
+    today), with `state` urgent somebody says it can't wait and it has no day (`person`, or `sender` the name as written
+    when nobody known has it). What `ui.today.due_lines` of them leave over is one line of the same kind: `count` of
+    them, each one's line in `parts`, and `state` mixed when some are due and some urgent),
+    account_check (an AI account in a fallback chain that can't stand in yet: its `account`, the
     `tier` whose chain it is in, its `model`, and `check_failed` when its last check failed rather than it never having
     been checked),
     work_access (an account the person answered "Not now" about reading their work mail and notes: its `account`;
@@ -244,7 +252,7 @@ class Line:
     its id in `actions`, the days untouched in `waiting_days` and its own words in `subject`), work_draft (what the
     assistant wrote for one to-do and nobody has used yet: its id in `actions`, its words in `subject` and the version
     of the text in `draft`), needs_date (one line for
-    the person's own to-dos, and ones they told someone about, added in the last `steward.dates.undated_line_days` days
+    the person's own to-dos added in the last `steward.dates.undated_line_days` days
     with no date: `count` of them, their ids in `actions`, and a single one's own words in `subject`, which the line
     names and opens; several open the to-dos screen's "Needs a date" group), terms
     (the questions about unknown words that wait for an answer, as one line: `count` of them, their ids in `questions`).
@@ -285,6 +293,9 @@ class Line:
     left open waits for the person to say whom it is from, or which side they are on: `state` which of those it asks
     (new, who, side, sender, item), `subject` the sender's name, `sender_address` their address, `person` their id when
     they are on file, `names` the items that wait and `count` how many; answered with POST /api/whose/answer),
+    endings (the to-dos one message asks to close or drop, each with a plain yes or no: `count` of them, `subject` what
+    the message is about, their ids in `actions` and the held line of each in `parts`; answered with POST
+    /api/changesets/{id}/endings),
     same_person (two entries, or a sender and an entry, that are likely one person: `subject` and `person` the entry
     that would stay, `other` the second's name, `sender_address` a sender's address, `state` why (name, address, fits)
     and `text` what the two share; answered with POST /api/same-person/answer).
@@ -333,6 +344,8 @@ class Line:
     #: open the evidence in place.
     quote: str | None = None
     evidence_source: str | None = None
+    #: For a `batch_item` that couldn't be added: why, for the screen (`engine/not_added.py`).
+    not_added: dict[str, str | None] | None = None
     #: For a line whose question the assistant's own continuing work can answer (the items it asks about get filed or
     #: closed as more is read): when such a line leaves, the screen says the assistant worked it out, not that it was
     #: settled elsewhere.
@@ -405,6 +418,8 @@ class Line:
     #: For a sent_folder line that covers several mailboxes, their sources' ids (their names are in `names`); for an
     #: intake_go line, every source of the account its Start sets off.
     sources: list[str] = field(default_factory=list)
+    #: For an intake_go line: a source's older mail is still being looked up, and Start agrees to that as well.
+    more_coming: bool = False
     names: list[str] = field(default_factory=list)
     #: For an addon_update line: the version offered.
     version: str | None = None
@@ -504,6 +519,12 @@ class Line:
     other_place: str | None = None
     #: For a date_reminder line: the dated fact it is about (`due` is its day, `state` its kind, `at` the reminder).
     fact: str | None = None
+    #: For a quiet_promise line: whether somebody said they would do it, or it was only asked for.
+    promised: bool | None = None
+    #: What its day asks of the person (`Fact.on_asks`): act, use, or None when nobody said.
+    asks: str | None = None
+    #: For a date_reminder line: a few everyday words that the day itself follows (`Fact.on_line`), when it has them.
+    plain: str | None = None
     #: Every fact that tells of the same thing, oldest first: putting the line away puts them all away.
     facts: list[str] = field(default_factory=list)
     #: For a pattern line, a stale line and the like: the choices the line offers, in order, as ids the screen words.
@@ -641,8 +662,9 @@ def _restore_lines(ws: Any, cfg: Any) -> list[Line]:
 def _update_lines(ws: Any, cfg: Any) -> list[Line]:
     """The line that offers a newer version of the app, from what the last look at the release feed kept (with `state`
     manual when this copy isn't the installed app and can only point to the download), and the line that says the app
-    was updated, until the person has seen it."""
-    from engine import app_update, update_offer
+    was updated, until the person has seen it. With highlights still to be seen (`engine.whats_new`) that line names
+    them and opens their page (`state` highlights), also when a new installer was run by hand."""
+    from engine import app_update, update_offer, whats_new
 
     if cfg.server.mode == "hosted":
         return []
@@ -663,7 +685,20 @@ def _update_lines(ws: Any, cfg: Any) -> list[Line]:
             )
         )
     done = app_update.updated(ws)
-    if done is not None and isinstance(done.get("version"), str):
+    if new := whats_new.unseen(ws):
+        lines.append(
+            Line(
+                key=f"updated:{whats_new.running()}",
+                group="review",
+                kind="updated",
+                subject=whats_new.running(),
+                names=[item["title"] for release in new for item in release["highlights"]][: update_offer.NOTE_LINES],
+                at=str((done or {}).get("at") or "") or None,
+                text=whats_new.page(ws),
+                state="highlights",
+            )
+        )
+    elif done is not None and isinstance(done.get("version"), str):
         notes = [n for n in done.get("notes") or [] if isinstance(n, str)]
         page = done.get("page")
         lines.append(
@@ -812,6 +847,12 @@ def _in_side(view: Any, cfg: Any, side: str | None) -> Any:
         return not theirs if not wanted else bool(theirs) and theirs <= wanted
 
     return keep
+
+
+def _of_this_view(view: Any, in_scope: Any, kind: str, record_id: str) -> bool:
+    """Whether a view of one side may name this record (`_in_side`)."""
+    record = view.get(kind, record_id)
+    return record is not None and in_scope(record)
 
 
 def queue_split(
@@ -1170,14 +1211,17 @@ def _lines_of_everything(
                 continue
             if review_batches.already_there(reader, outcome):
                 continue
+            alike = review_batches.mine_alike(reader, outcome, people.pm)
             found.append(
                 Line(
                     key=f"item:{cs_id}:{outcome['index']}",
                     group="review",
                     kind="batch_item",
                     what="refused",
+                    not_added=not_added.why(outcome),
                     text=outcome.get("label") or _op_text(outcome.get("op") or {}),
                     title=named,
+                    made=f"action:{alike}" if alike else None,
                     request=req.id,
                     changeset=cs_id,
                     op=outcome["index"],
@@ -1361,6 +1405,7 @@ def _lines_of_everything(
     catch_up_go: list[Any] = []
     intake_go: dict[str, list[Any]] = {}
     started_accounts: dict[str, bool] = {}
+    turned_off = {s.id for s in cfg.watch.sources if not s.enabled}
 
     def account_started(source_id: str) -> bool:
         """Whether the person started other mail of this source's account: what it still holds then has its own line,
@@ -1417,6 +1462,8 @@ def _lines_of_everything(
             catch_up_go.append(req)
             continue
         if source_intake.waits_on_go(d):
+            if d["intake"] in turned_off:
+                continue  # a folder that is off asks for nothing; what it holds has its line once it is on again
             if d.get("awaits_reach") and not account_started(d["intake"]):
                 continue  # older mail waits for the answer to how far back, asked on setup's mail step and in settings
             intake_go.setdefault(d["intake"], []).append(req)
@@ -1798,6 +1845,7 @@ def _lines_of_everything(
                 source=source_id,
                 subject=label,
                 sources=held_in or [source_id],
+                more_coming=any(source_intake.reach_held(reader, s) for s in held_in or [source_id]),
                 days=max(days) if days else None,
                 estimate_usd=cost.likely,
                 estimate_max_usd=cost.at_most,
@@ -2276,6 +2324,8 @@ def _lines_of_everything(
                 project=fact.data.get("project"),
                 due=str(fact.data["on"]),
                 state=fact.data.get("on_kind"),
+                asks=dated_facts.asks(told),
+                plain=dated_facts.line(told),
                 at=min(
                     datetime.fromisoformat(str(f.data["remind_at"])).astimezone(here)
                     for f in told
@@ -2409,6 +2459,7 @@ def _lines_of_everything(
                 waiting_days=gone.quiet,
                 actions=[gone.action],
                 state=gone.direction,
+                promised=gone.promised,
                 snooze_days=[
                     {"days": n, "on": (today + timedelta(days=n)).isoformat()}
                     for n in sorted({n for n in cfg.steward.people.snooze_days if n > 0})
@@ -2447,6 +2498,8 @@ def _lines_of_everything(
                 key="since_yesterday",
                 group="review",
                 kind="since_yesterday",
+                # On the day the app is set up there is no yesterday to speak of.
+                state="first_day" if maybe_day(reader.ledger_began(), zone(cfg)) == today else None,
                 count=len(done.to_look_over),
                 outcome=done.counts(),
                 since=min(e.when for e in done.to_look_over),
@@ -2523,19 +2576,34 @@ def _lines_of_everything(
     # Review: new to-dos with no date, as one line that opens the group where each is given one (design 7.5).
     from engine.open_items import undated_new_actions
 
-    undated = [] if held_only else [r for r in undated_new_actions(store, cfg, now) if r.id not in on_a_line]
-    if undated:
-        lines.append(
-            Line(
-                key="needs_date",
-                group="review",
-                kind="needs_date",
-                count=len(undated),
-                actions=[r.id for r in undated],
-                subject=undated[0].text if len(undated) == 1 else None,
-                since=undated[0].since,
+    # One of the person's own that somebody says can't wait has a line of its own, and is never one of these.
+    cant_wait = {
+        a.id
+        for a in ([] if held_only or people.pm is None else action_reads.open_only(reader))
+        if todo_now.says_it_cant_wait(a.data) and any(o.get("person") == people.pm for o in a.data.get("owners") or [])
+    }
+    undated = (
+        [] if held_only else [r for r in undated_new_actions(store, cfg, now) if r.id not in on_a_line | cant_wait]
+    )
+    # Those whose day is still to be checked have a line of their own, which names the day when there is one.
+    for key, rows in (
+        ("needs_date", [r for r in undated if not r.due_check]),
+        ("check_date", [r for r in undated if r.due_check]),
+    ):
+        if rows:
+            lines.append(
+                Line(
+                    key=key,
+                    group="review",
+                    kind="needs_date",
+                    state="to_check" if key == "check_date" else None,
+                    count=len(rows),
+                    actions=[r.id for r in rows],
+                    subject=rows[0].text if len(rows) == 1 else None,
+                    due=rows[0].due if key == "check_date" and len(rows) == 1 else None,
+                    since=rows[0].since,
+                )
             )
-        )
 
     # Review: something the person keeps putting off, one line each with its choices (design 6.32, Manner).
     for found in patterns.all_found(store, cfg, now):
@@ -2564,6 +2632,9 @@ def _lines_of_everything(
             asked_base.setdefault(line.changeset, {})[line.op] = line.key
     for copy, head in joined:
         asked_base.setdefault(copy.changeset, {})[copy.op] = head.key
+    # The endings one message asks for are one line, so each of its steps is asked there.
+    lines, in_one = message_endings.gather(lines, Line, lambda line: sides.held_to(reader, cfg, line))
+    asked_base = {cs: {index: in_one.get(key, key) for index, key in ops.items()} for cs, ops in asked_base.items()}
     for cs_id, ops in same_name.items():
         for index, key in ops.items():
             asked_base.setdefault(cs_id, {}).setdefault(index, key)
@@ -2666,7 +2737,7 @@ def _lines_of_everything(
                 did=_did(reader, shown[0], people.pm)
                 if len(shown) == 1 and not carried and shown[0].get("status") == "applied"
                 else None,
-                deciding=[waiting[i] for i in sorted(waiting)],
+                deciding=list(dict.fromkeys(waiting[i] for i in sorted(waiting))),
                 project=about if _all_in(reader, about, shown) else None,
                 side=sides.side_of_project(reader, cfg, about),
                 request=req.id,
@@ -2690,7 +2761,7 @@ def _lines_of_everything(
         # One that ended with nothing to read says so, since the person would wait for it; one that changed something
         # has its own line above.
         missing = conversation.unanswered(reader, req)
-        if missing == "changed" or (missing is None and not reader.find("answer", {"request": req.id})):
+        if missing in ("changed", "taken_back") or (missing is None and not reader.find("answer", {"request": req.id})):
             continue
         lines.append(
             Line(
@@ -2929,8 +3000,10 @@ def _lines_of_everything(
     # An area of life the assistant offered for items under the personal project: one line each, a suggestion the person
     # keeps or puts off. It is on Personal's side, where its items are. It names the offer (`subject`), says why in
     # `reason` and lists what it would take in `names` and the messages that wait with it in `mail`, one row for one
-    # thing (`names_told` and `mail_told` say of how many items or messages each row is).
+    # thing (`names_told` and `mail_told` say of how many items or messages each row is). When its items say more than
+    # one side, `choices` are those sides and it is started on the one the person picks.
     for offer in areas.offers(reader, cfg):
+        on = areas.could_be_on(reader, cfg, offer, people)
         takes, waits_too = offer_mail.would_take(offer, cfg), offer_mail.waits_with(reader, cfg, offer.id)
         lines.append(
             Line(
@@ -2941,6 +3014,7 @@ def _lines_of_everything(
                 text=offer.name,
                 subject=offer.id,
                 reason=said_to_you(offer.why),
+                choices=list(on) if len(on) > 1 else [],
                 count=len(offer.items),
                 names=[told.text for told in takes],
                 names_told=[told.count for told in takes],
@@ -3003,21 +3077,25 @@ def _lines_of_everything(
             waiting = [q for q in waiting if q is not item]
             told = [a for a in told if a is not item]
         if waiting or told:
+            # In a side's view the line says and dates only what that side holds: a person may be asked things on two.
+            asked_here = [q for q in waiting if _of_this_view(reader, in_scope, "question", q["id"])]
+            told_here = [a for a in told if _of_this_view(reader, in_scope, "action", a["id"])]
             # A promise whose date is still ahead (`quiet` below zero) hasn't waited yet: the wait is never below zero.
             longest = max(
-                [q["waiting_days"] or 0 for q in waiting]
-                + [a["told_days"] if a["told_days"] is not None else max(0, quiet.get(a["id"], 0)) for a in told]
+                [q["waiting_days"] or 0 for q in asked_here]
+                + [a["told_days"] if a["told_days"] is not None else max(0, quiet.get(a["id"], 0)) for a in told_here],
+                default=None,
             )
             late_on = sorted(
                 date.fromisoformat(str(a["due"]))
-                for a in told
+                for a in told_here
                 if a["due"] and not a["due_check"] and str(a["due"]) < today.isoformat()
             )
             window = cfg.ui.followups.action_due_within_days
             dated = sorted(
                 (
                     (date.fromisoformat(str(a["due"])), a["text"], a["id"])
-                    for a in told
+                    for a in told_here
                     if a["due"] and not a["due_check"] and (date.fromisoformat(str(a["due"])) - today).days <= window
                 ),
                 key=lambda x: (x[0], x[1]),
@@ -3033,6 +3111,12 @@ def _lines_of_everything(
                     questions=[q["id"] for q in waiting],
                     actions=[a["id"] for a in told],
                     waiting_days=longest,
+                    # What they were asked, the longest wait first, so the line says what to ask them about.
+                    text=max(
+                        [(q["waiting_days"] or 0, q["title"]) for q in asked_here]
+                        + [(a["told_days"] or 0, a["text"]) for a in told_here],
+                        default=(0, None),
+                    )[1],
                     due=late_on[0].isoformat() if late_on else None,
                     overdue=len(late_on),
                     due_items=[
@@ -3051,14 +3135,30 @@ def _lines_of_everything(
         lines += _same_lines(store, cfg, now)
         lines += _attention_lines(store, cfg, now)
 
+    for_today = todo_now.mine(reader, people, today, here, in_scope)
     if cfg.steward.hold_outside_hours:
         # What the assistant or a rule added on its own waits for the person's hours; what waited arrives under one row.
         caused = release_hours.causes(lines, reader, requests, by_changeset, sources, requests.pm_sources, at_once)
         asked_for = release_hours.asked_to_show(store)
+        # A to-do shown because a message says it can't wait keeps the same hours as every other line of that message.
+        # One that another line already asks about waits too, and isn't counted a second time.
+        said = [one for one in for_today if one.state == todo_now.URGENT]
+        alone = {one.action for one in todo_now.without_a_line(reader, said, lines, today)}
+        urgent = [_todo_now_line(one) for one in said]
         lines = release_hours.keep_hours(lines, caused, cfg, now, held_out, reader, held_sides, asked_for)
+        if urgent:
+            came = release_hours.causes(urgent, reader, requests, by_changeset, sources, requests.pm_sources)
+            counted = [line for line in urgent if alone & set(line.actions)]
+            others = [line for line in urgent if not alone & set(line.actions)]
+            kept = release_hours.keep_hours(counted, came, cfg, now, held_out, reader, held_sides, asked_for)
+            kept += release_hours.keep_hours(others, came, cfg, now, None, reader, None, asked_for)
+            waits = {line.key for line in urgent} - {line.key for line in kept}
+            for_today = [one for one in for_today if f"{todo_now.KIND}:{one.action}" not in waits]
     if held_only:
         return []  # only what was held was asked for: it is in `held_out`, and what is shown is not wanted
     lines = once_each(lines)
+    # What is for today has its lines last, when every line that may be about the same to-do is there to be seen.
+    lines = _with_todos_now(lines, for_today, reader, today, cfg)
     lines = [line for line in lines if not review_batches.routine(line)]
     lines = review_batches.fold(lines, now, cfg.ui.today.fold_batches_after_days, Line)
     lines = _fold_sends(lines, cfg.ui.today.fold_sends_from)
@@ -3070,6 +3170,61 @@ def _lines_of_everything(
     for line in ranked:
         line.ahead_of_undated_risk = _rank(line, here, end_of_today) < undated_risk
     return _beside_their_question(ranked)
+
+
+def _todo_now_line(one: todo_now.Now) -> Line:
+    """The line of one of the person's own to-dos that is for today."""
+    return Line(
+        key=f"{todo_now.KIND}:{one.action}",
+        group="risk",
+        kind=todo_now.KIND,
+        count=1,
+        text=one.text,
+        subject=one.text,
+        project=one.project,
+        actions=[one.action],
+        state=one.state,
+        at=one.at.isoformat() if one.at else None,
+        person=one.by,
+        sender=one.sender,
+    )
+
+
+def _with_todos_now(lines: list[Line], waiting: list[todo_now.Now], reader: Any, today: date, cfg: Any) -> list[Line]:
+    """The lines with one for each of the person's own to-dos that are for today (`todo_now`): the first
+    `ui.today.due_lines` of them each on a line of its own, and one line for the rest, whose `parts` are their lines.
+    One nobody has touched for a while is asked about on this line alone."""
+    made = [
+        replace(
+            _todo_now_line(one),
+            due=today.isoformat() if one.state == todo_now.DUE else None,
+            since=f"{place:06d}",  # they keep the order they were picked in
+        )
+        for place, one in enumerate(todo_now.without_a_line(reader, waiting, lines, today))
+    ]
+    if not made:
+        return lines
+    shown = {line.actions[0] for line in made}
+    lines = [line for line in lines if not (line.kind == "stale" and set(line.actions) <= shown)]
+    put_off = suggestions.off_now(reader, today)  # one put off leaves its place to the next, in the one line too
+    made = [line for line in made if not put_off(line)]
+    alone = cfg.ui.today.due_lines
+    rest = made[alone:]
+    if rest:
+        states = {line.state for line in rest}
+        folded = Line(
+            key=todo_now.MORE,
+            group="risk",
+            kind=todo_now.KIND,
+            count=len(rest),
+            actions=[line.actions[0] for line in rest],
+            state=states.pop() if len(states) == 1 else todo_now.MIXED,
+            due=today.isoformat() if any(line.due for line in rest) else None,
+            parts=rest,
+            since=rest[0].since,
+        )
+        made = [*made[:alone], folded]
+    return [*lines, *made]
 
 
 def reply_line(owed: reply_lines.Owed) -> Line:
@@ -3260,6 +3415,8 @@ def _same_lines(store: Any, cfg: Any, now: datetime) -> list[Line]:
     from engine import entry_same
 
     here = zone(cfg)
+    view = store.read()
+    labels = {s.id: s.label or s.id for s in cfg.watch.sources}
     return [
         Line(
             key=f"same:{pair.own.item.snapshot}",
@@ -3267,6 +3424,8 @@ def _same_lines(store: Any, cfg: Any, now: datetime) -> list[Line]:
             kind="same",
             text=pair.own.item.title,
             other=pair.other.item.title,
+            other_source_name=_clash_source(pair.other, labels),
+            **_made_from(view, pair.own.item.snapshot),
             entry=pair.own.item.snapshot,
             starts=pair.own.start.astimezone(here).isoformat(),
             due=day_text(pair.own.item.start, here),
@@ -3274,6 +3433,23 @@ def _same_lines(store: Any, cfg: Any, now: datetime) -> list[Line]:
         )
         for pair in entry_same.proposals(store, cfg, now)
     ]
+
+
+def _made_from(view: Any, event_id: str) -> dict[str, Any]:
+    """What the app's own entry was made from, for the question whether it is a calendar's event: the kind of saved
+    input (`state`) and its title (`subject`). Nothing when the input isn't there to name."""
+    from engine.titles import source_kind
+
+    event = view.get("event", event_id)
+    source = view.get("source", event.data["source"]) if event is not None and event.data.get("source") else None
+    if source is None or not source.data.get("title"):
+        return {}
+    watched = source.data.get("watched") or {}
+    kind = source_kind(source.data, watched_kind=watched_kind(view, watched.get("source"), watched.get("key")))
+    return {
+        "state": {"email": "mail", "note": "note", "pasted": "handed"}.get(kind, "read"),
+        "subject": str(source.data["title"]),
+    }
 
 
 def _guest_lines(store: Any, cfg: Any, now: datetime) -> list[Line]:
@@ -3458,6 +3634,7 @@ KINDS: dict[str, KindRow] = {
     "who_is": KindRow(1, ("needed_by", "due", "blocks")),
     "owner": KindRow(2, ("needed_by", "due", "blocks")),
     "held": KindRow(3, ()),
+    "endings": KindRow(3, ()),
     "go": KindRow(4, ()),
     "catch_up_go": KindRow(4, ()),
     "intake_go": KindRow(4, ()),
@@ -3478,6 +3655,9 @@ KINDS: dict[str, KindRow] = {
     "limit": KindRow(1, ()),
     "offline": KindRow(1, ()),
     "overdue": KindRow(2, ("needed_by", "due", "blocks")),
+    # After what stops the assistant and what has a clock time today; the time of one due at a meeting only orders it
+    # among the others.
+    "todo_now": KindRow(1.5, ()),
     "capacity": KindRow(2, ()),
     "clash": KindRow(3, ("at", "due", "blocks")),
     "tie": KindRow(3.5, ()),

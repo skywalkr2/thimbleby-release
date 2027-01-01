@@ -147,6 +147,17 @@ export function Today(props: {
     onHandIn: props.onHandIn,
     onOpenView: props.onView,
   };
+  const links = (
+    <>
+      <WhatWasDone />
+      {closedBrief && (
+        <span className={styles.done} data-closed-brief="">
+          <span className={styles.doneDot}>{" ·\u00a0"}</span>
+          <BriefLink workspace={props.workspace} />
+        </span>
+      )}
+    </>
+  );
   return (
     <div ref={area} className={styles.today} data-columns={columns}>
       <div className={styles.head}>
@@ -168,17 +179,11 @@ export function Today(props: {
                   {filter.choice === "all" ? <strong>{tn("today.needs.count", count)}</strong> : bare ? t("sides.today.none", { side: filter.named }) : <strong>{tn("today.needs.count_side", count, { side: filter.named })}</strong>}
                 </>
               )}
-              {/* The room held for "N new" shows nothing until something is new, so it comes last in the line and never leaves a gap inside
-                  it. On a phone what was done is a line of its own, and the room stays on the count's. */}
-              {!narrowLayout && <WhatWasDone />}
+              {/* The room held for "N new" shows nothing until something is new, so it comes last in the line, after the way back to the
+                  brief too, and never leaves a gap inside it. On a phone each of those is a line of its own, and the room stays on the count's. */}
+              {!narrowLayout && links}
               <span ref={setNewSlot} data-new-slot="" />
-              {narrowLayout && <WhatWasDone />}
-              {closedBrief && (
-                <span className={styles.done}>
-                  <span className={styles.doneDot}>{" ·\u00a0"}</span>
-                  <BriefLink workspace={props.workspace} />
-                </span>
-              )}
+              {narrowLayout && links}
               <TodayNext />
             </>
           }

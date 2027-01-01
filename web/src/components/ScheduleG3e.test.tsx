@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { addDays } from "../lib/dates";
 import type { S } from "../lib/api";
@@ -7,7 +7,7 @@ import { entry, item, lane, scheduleRoutes, timelineRoutes, TODAY, WEEK } from "
 import { fakeApi, renderApp } from "../test-utils";
 import { Schedule } from "./Schedule";
 
-// The Schedule's third round (design 7.7): a lane with many items stands as its items by week; a failed schedule gives its cause with one
+// The Schedule's third round (design 7.7): a lane with many items keeps its place and counts its weeks; a failed schedule gives its cause with one
 // quiet retry.
 
 const WIDTH = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 describe("a lane with many items", () => {
-  test("is its items by week, not a staircase, a lane with a few keeps its track", async () => {
+  test("keeps its place on the weeks with a count for each, not a staircase, beside a lane with a few that draws them", async () => {
     window.localStorage.clear();
     window.localStorage.setItem("cockpit:schedule-view", "timeline");
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
@@ -25,16 +25,16 @@ describe("a lane with many items", () => {
     fakeApi(timelineRoutes([lane("PRJ-1", "Everything", many), lane("PRJ-2", "Small", [item({ title: "One thing", kind: "todo" }, addDays(TODAY, 1))])]));
     renderApp(<Schedule />);
     await waitFor(() => expect(document.querySelector("[data-timeline]")).not.toBeNull());
-    await waitFor(() => expect(document.querySelectorAll("[data-lane-by-week]")).toHaveLength(1));
-    const weeks = document.querySelector('[data-lane-by-week][data-lane="PRJ-1"]') as HTMLElement;
-    expect(weeks).not.toBeNull();
-    // It has its own heading and sits apart from the dated axis; the small lane stays on the axis.
-    expect(weeks.querySelector("h3")).toHaveTextContent("Everything, by week");
-    expect(document.querySelector("[data-axis]")?.contains(weeks)).toBe(false);
-    expect(document.querySelector('[data-axis]')?.parentElement?.querySelector('[data-lane="PRJ-2"]')).not.toBeNull();
-    expect(document.querySelector('[data-axis]')?.parentElement?.querySelector('[data-lane="PRJ-1"]')).toBeNull();
-    // Every item is still a button.
-    expect(weeks.querySelectorAll("button")).toHaveLength(36);
+    await waitFor(() => expect(document.querySelectorAll("[data-week-counts]")).toHaveLength(1));
+    const chart = document.querySelector("[data-axis]")!.parentElement!;
+    const busy = chart.querySelector('[data-lane="PRJ-1"]') as HTMLElement;
+    expect(busy.querySelector("[data-week-counts]")).not.toBeNull();
+    expect(chart.querySelectorAll('[data-lane="PRJ-2"] [data-item-key]')).toHaveLength(1);
+    // Its one week holds all of them, and a press gives every one as a button, in its place.
+    const count = within(busy).getByRole("button", { name: /^36 things in the week of October 26, first / });
+    expect(count).toHaveTextContent("36 things");
+    fireEvent.click(count);
+    expect(busy.querySelectorAll("[data-item-key]")).toHaveLength(36);
   });
 });
 
@@ -48,7 +48,7 @@ describe("a timeline whose only side has a dozen things close together", () => {
     fakeApi(timelineRoutes([lane("PRJ-1", "Personal", dozen), lane("PRJ-2", "Work", [])]));
     renderApp(<Schedule />);
     await waitFor(() => expect(document.querySelector("[data-axis]")).not.toBeNull());
-    expect(document.querySelector("[data-lane-by-week]")).toBeNull();
+    expect(document.querySelector("[data-week-counts]")).toBeNull();
     const drawn = document.querySelector("[data-axis]")!.parentElement!.querySelector('[data-lane="PRJ-1"]') as HTMLElement;
     expect(drawn.querySelectorAll("button")).toHaveLength(12);
   });
@@ -64,7 +64,7 @@ describe("a timeline with a busy side beside one with a single thing", () => {
     fakeApi(timelineRoutes([lane("PRJ-1", "Work", [item({ title: "One thing", kind: "todo" }, addDays(TODAY, 1))]), lane("PRJ-2", "Personal", dozen)]));
     renderApp(<Schedule />);
     await waitFor(() => expect(document.querySelector("[data-axis]")).not.toBeNull());
-    expect(document.querySelector("[data-lane-by-week]")).toBeNull();
+    expect(document.querySelector("[data-week-counts]")).toBeNull();
     const chart = document.querySelector("[data-axis]")!.parentElement!;
     expect(chart.querySelectorAll('[data-lane="PRJ-1"] button')).toHaveLength(1);
     expect(chart.querySelectorAll('[data-lane="PRJ-2"] button')).toHaveLength(13);
@@ -89,7 +89,7 @@ describe("a calendar that can't be read", () => {
 });
 
 describe("a timeline of one lane with many items", () => {
-  test("has no date axis and no Today marker over its weeks", async () => {
+  test("keeps the weeks, the Today marker and its name, and opens a week in its place", async () => {
     window.localStorage.clear();
     window.localStorage.setItem("cockpit:schedule-view", "timeline");
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
@@ -97,9 +97,10 @@ describe("a timeline of one lane with many items", () => {
     const many = Array.from({ length: 36 }, (_, n) => item({ title: `Step ${n + 1}`, kind: "todo" }, addDays(TODAY, n % 3)));
     fakeApi(timelineRoutes([lane("PRJ-1", "Everything", many)]));
     renderApp(<Schedule />);
-    await waitFor(() => expect(document.querySelector("[data-lane-by-week]")).not.toBeNull());
-    expect(document.querySelector("[data-axis]")).toBeNull();
-    expect(screen.queryByText("Today", { selector: "span" })).toBeNull();
+    await waitFor(() => expect(document.querySelector("[data-week-counts]")).not.toBeNull());
+    expect(document.querySelector("[data-axis]")).not.toBeNull();
+    expect(screen.getByText("Today", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Everything" })).toBeInTheDocument();
   });
 });
 

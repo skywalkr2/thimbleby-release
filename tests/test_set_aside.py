@@ -411,7 +411,9 @@ def test_the_mailbox_connector_fills_bulk_from_the_headers():
     assert message_item(plain).message.bulk is False
     unsubscribe = plain.replace(b"Subject: Hi", b"List-Unsubscribe: <mailto:u@x.example.com>\nSubject: Hi")
     assert message_item(unsubscribe).message.bulk is True
-    for precedence in (b"bulk", b"List", b"LIST"):
+    team = plain.replace(b"Subject: Hi", b"List-Id: The team <team.x.example.com>\nSubject: Hi")
+    assert message_item(team).message.bulk is False  # a colleague writing to the team's list is no sales mail
+    for precedence in (b"bulk", b"List", b"LIST", b"junk"):
         marked = plain.replace(b"Subject: Hi", b"Precedence: " + precedence + b"\nSubject: Hi")
         assert message_item(marked).message.bulk is True
     junk = plain.replace(b"Subject: Hi", b"Precedence: first-class\nSubject: Hi")

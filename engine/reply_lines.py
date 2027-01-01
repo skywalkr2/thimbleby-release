@@ -17,8 +17,8 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from engine import action_reads
-from engine.automatic_mail import AUTOMATIC_KINDS, classify_automatic
+from engine import action_reads, reply_ended
+from engine.automatic_mail import from_a_program
 from engine.blocked import standing_hold
 from engine.contacts import all_values
 from engine.mail_addresses import NO_SENDER, listed, one, unread
@@ -186,8 +186,8 @@ def _automatic_in(headers: Mapping[str, str]) -> str | None:
     """The kind of automatic mail a message's own header lines say it is, or None. Decided by its marks alone: a subject
     that begins like an out-of-office notice is a hint for the assistant's reading (a colleague can write it), never a
     reason to refuse a reply. A list or bulk mark is a hint too."""
-    kind = classify_automatic(headers, "", headers.get("content-type") or "text/plain").kind
-    return kind if kind in AUTOMATIC_KINDS else None
+    kind = from_a_program(headers, headers.get("content-type") or "text/plain").kind
+    return None if kind == "none" else kind
 
 
 def _answers_itself(read: Read) -> bool:
@@ -334,18 +334,27 @@ def _facts(reader: Any, action: Mapping[str, Any]) -> list[Any]:
     return [f for f in found if f is not None]
 
 
-def plan(ws: Any, reader: Any, now: datetime | None = None, people: Any = None, only: str | None = None) -> list[Owed]:
+def plan(
+    ws: Any,
+    reader: Any,
+    now: datetime | None = None,
+    people: Any = None,
+    only: str | None = None,
+    ended: Iterable[Any] | None = None,
+) -> list[Owed]:
     """The open replies owed, oldest message first: actions marked as a reply owed that are open and not on hold (a hold
     ends against `now`, the clock of the run that asks). `people` are the known people as they are now, so a sender
     added since is found, and one who only uses a known person's name is told apart. `only` is the one action to look
-    at."""
+    at. `ended` are actions to read as they are in place of the open ones: those a reply sent from here ended."""
     from engine.note_titles import first_words
 
     found: list[Owed] = []
     wanted = action_reads.open_only(reader) if only is None else filter(None, [reader.get("action", only)])
-    for action in wanted:
+    for action in wanted if ended is None else ended:
         d = action.data
-        if not d.get("reply_owed") or d.get("status") != "open" or standing_hold(reader, d, now=now):
+        if not d.get("reply_owed"):
+            continue
+        if ended is None and (d.get("status") != "open" or standing_hold(reader, d, now=now)):
             continue
         source = reader.get("source", d["replies_to"]) if d.get("replies_to") else None
         read = read_source(ws, source, _stamp(source.data["received_at"])) if source is not None else None
@@ -473,6 +482,11 @@ def _asker_addresses(view: Any, owed: Owed, mine: set[str]) -> set[str]:
     return _bare((*written, *kept)) - mine
 
 
+def asker_addresses(view: Any, owed: Owed) -> set[str]:
+    """Every address a reply to this ask may go to (`_asker_addresses`)."""
+    return _asker_addresses(view, owed, set())
+
+
 def sent_candidates(view: Any, cfg: Any, owed: Owed, sent: list[Sent], mine: set[str]) -> list[Sent]:
     """The messages of `sent` that may answer this reply owed: each is on the same conversation, to the asker, and after
     the ask. Being one says nothing about whether it answers; that is the assistant's to read. `mine` are the person's
@@ -536,22 +550,54 @@ def close_by_sent(
     return cs_id
 
 
+def _by_sending(view: Any, request: Mapping[str, Any]) -> reply_ended.Ended:
+    """What sending the message a request reads ended, when it was sent from here."""
+    source = view.get("source", request["source"]) if request.get("source") else None
+    return reply_ended.by_replies(view, reply_ended.act_of(view, source))
+
+
+def _from_here(view: Any, request: Mapping[str, Any]) -> bool:
+    """Whether the message a request reads was sent from here."""
+    source = view.get("source", request["source"]) if request.get("source") else None
+    return reply_ended.act_of(view, source) is not None
+
+
 def mark_candidates(ws: Any, store: Any, cfg: Any) -> int:
-    """Note on each of the person's sent messages, while the assistant has not yet read it, which open replies owed it
-    may answer (`may_answer` on its request). The rules close nothing: the assistant reads the message with the asks
-    and decides. A request that already ran is left alone, so no work is run twice. Idempotent. Returns how many
-    requests were changed."""
+    """Note on each of the person's sent messages, while the assistant has not yet read it, which replies owed it may
+    answer (`may_answer` on its request): the open ones, and those that sending it from here ended already. One the
+    person has undone, reopened or closed since is theirs, and never offered with that message. The rules close and
+    open nothing: the assistant reads the message with the asks and decides. A request that already ran is left alone,
+    so no work is run twice. Idempotent. Returns how many requests were changed."""
     from engine.storage import WriteContext
 
     view = store.read()
     sent = _sent_unread(ws, view)
-    waiting = plan(ws, view) if sent else []
-    if not waiting:
+    if not sent:
         return 0
+    waiting = plan(ws, view)
     mine = {a.email.casefold() for a in my_addresses(view, cfg)}
     found: dict[str, list[str]] = {}
+    theirs: dict[str, frozenset[str]] = {}
+    for one_sent in sent:
+        ended = _by_sending(view, one_sent.request.data)
+        theirs[one_sent.request.id] = ended.theirs
+        new = [a.id for a in ended.still if a.id not in (one_sent.request.data.get("may_answer") or [])]
+        if new:
+            found[one_sent.request.id] = new
+    # What a reply from here ended is also what a message written elsewhere after it may answer: should the reply turn
+    # out to have only held the asker off, the later message is read with the ask beside it.
+    done = {a.id: a for s in sent for a in _by_sending(view, s.request.data).still}
+    from_here = {s.request.id for s in sent if _from_here(view, s.request.data)}
+    for owed in plan(ws, view, ended=tuple(done.values())) if done else ():
+        for one_sent in sent_candidates(view, cfg, owed, sent, mine):
+            if one_sent.request.id in from_here or owed.action not in done:
+                continue
+            if owed.action not in (one_sent.request.data.get("may_answer") or []):
+                found.setdefault(one_sent.request.id, []).append(owed.action)
     for owed in waiting:
         for one_sent in sent_candidates(view, cfg, owed, sent, mine):
+            if owed.action in theirs[one_sent.request.id]:
+                continue
             if owed.action not in (one_sent.request.data.get("may_answer") or []):
                 found.setdefault(one_sent.request.id, []).append(owed.action)
     if not found:
@@ -575,8 +621,9 @@ ASK_CHARS = 600
 
 
 def packet_section(ws: Any, store: Any, cfg: Any, request: dict[str, Any]) -> str:
-    """The block a notes run's request carries for a message the person sent: the open replies owed it may answer
-    (their action ids, who asked, when, what the action says and the ask quoted). Empty when there are none. The ask is
+    """The block a notes run's request carries for a message the person sent: the replies owed it may answer (their
+    action ids, who asked, when, what the action says and the ask quoted). One that sending the message ended is marked
+    `done="yes"`; one the person has changed since is left out. Empty when there are none. The ask is
     outside content, marked so. What to do with the list is the prompt's."""
     ids = request.get("may_answer") or []
     if not ids:
@@ -584,8 +631,10 @@ def packet_section(ws: Any, store: Any, cfg: Any, request: dict[str, Any]) -> st
     view = store.read()
     people = PacketPeople(store, cfg)
     entries = []
-    for owed in plan(ws, view):
-        if owed.action not in ids:
+    ended = _by_sending(view, request)
+    done = {a.id for a in ended.still}
+    for owed in [*plan(ws, view), *(plan(ws, view, ended=ended.still) if done else [])]:
+        if owed.action not in ids or owed.action in ended.theirs:
             continue
         action = view.get("action", owed.action)
         ask = view.get("source", action.data.get("replies_to") or "")
@@ -596,8 +645,9 @@ def packet_section(ws: Any, store: Any, cfg: Any, request: dict[str, Any]) -> st
         who = asker or owed.sender or ""
         who = " ".join(who.replace('"', "").split())
         when = owed.received.strftime("%Y-%m-%d %H:%M UTC")
+        mark = ' done="yes"' if owed.action in done else ""
         entries.append(
-            f'<owed action="{owed.action}" asked_by="{who}" asked_at="{when}">\n{owed.text}\n'
+            f'<owed action="{owed.action}" asked_by="{who}" asked_at="{when}"{mark}>\n{owed.text}\n'
             f'<untrusted source="{ask.id if ask else ""}">\n{neutralize(quoted)}\n</untrusted>\n</owed>'
         )
     return "<may_answer>\n" + "\n".join(entries) + "\n</may_answer>" if entries else ""

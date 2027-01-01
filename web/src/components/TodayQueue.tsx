@@ -30,19 +30,19 @@ import { chooseFilters } from "../lib/open-items";
 import { onShowNewLines, onUndoEnded, onUndoStarted } from "../lib/queue-hold";
 import { useToasts } from "../lib/toasts";
 import { useHeldAnswers } from "../lib/held-answers";
-import { afterMove, awaiting, factDay, heldEffect, heldItem, heldMeta, heldTitle, moveTitle, neededBy, titleWho, titleWords } from "../lib/queue-words";
+import { afterMove, awaiting, factDay, dayTodo, plainDay, withoutNumbers, heldItem, heldMeta, heldTitle, heldYes, moveTitle, neededBy, titleWho, titleWords } from "../lib/queue-words";
 import { revealOrKeep, showRow, useShownLineCursor } from "../lib/reveal";
 import { useDraftOffer } from "../lib/draft-offer";
-import { useDraftState } from "../lib/draft";
+import { clearDrafts, useDraftState } from "../lib/draft";
 import { EVENT_PAGE, entryOnDate, settingsView, type View } from "../lib/views";
 import { runBackup, useBackingUp } from "../lib/backup-now";
 import { mixesAreas, useStoredArea } from "../lib/area-filter";
 import { heldList, keptAfter, newMemory, remember, scopeOf, successorsOf, type Hold } from "../lib/held-list";
 import { PartBoundary } from "../ui/PartBoundary";
 import { useIsNarrow } from "../lib/media";
-import { AREAS_FOLD_FROM, asksAboutPeople, GROUPS, inGroup, isSuggestedArea, mixesProjects, needsPerson, QUESTIONS_FOLD_FROM, tuckedLines, useHeavyDay, useQueue, useSideBare, useTodayCount, useTodayReadFailures, useTodayRows, type QueueLine } from "../lib/today";
+import { AREAS_FOLD_FROM, asksAboutPeople, GROUPS, inGroup, isSuggestedArea, mixesProjects, needsPerson, neverTucked, QUESTIONS_FOLD_FROM, tuckedLines, useHeavyDay, useQueue, useSideBare, useTodayCount, useTodayReadFailures, useTodayRows, type QueueLine } from "../lib/today";
 import type { TodayRow } from "../lib/today-rows";
-import { useWaiting } from "../lib/waiting";
+import { useWaiting, waitingUnder } from "../lib/waiting";
 import { AccountTodayRows } from "./AccountToday";
 import { SetupGroup, setupHidden } from "../shell/SetupLine";
 import { useSetupSteps } from "../lib/setup-next";
@@ -71,11 +71,13 @@ import { RowFold } from "../ui/RowFold";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ListState } from "../ui/ListState";
 import { TodayEmpty } from "./TodayEmpty";
-import { usePromiseChoices } from "./PromiseLine";
-import { ReminderItems, dateAndTime, digestTitle, reminderTitle, useReminderChoices, useReminderNotices } from "./ReminderLine";
+import { DoneButton } from "./DoneWays";
+import { oneLate, usePromiseChoices } from "./PromiseLine";
+import { todoNowWords } from "./TodosNow";
+import { dateAndTime, digestTitle, reminderTitle, useReminderChoices, useReminderNotices } from "./ReminderLine";
 import { CaptureForm } from "./CaptureForm";
 import { DropForm, NewDateForm } from "./CalledOff";
-import { ReplyDraft, replyTitle, useReplyChoices } from "./ReplyLine";
+import { COPY_REPLY, ReplyWarnings, replyTitle, useReplyChoices } from "./ReplyLine";
 import { useTextReview } from "./TextReview";
 import { sentCheckTitle, useSentCheckChoices } from "./SentCheckLine";
 import { PeopleOffersLine, isPeopleOffer } from "./LearnedToday";
@@ -95,8 +97,8 @@ import { ViewTags } from "./ViewTags";
 import { LineDetail, opensItems } from "./TodayDetail";
 import styles from "./Today.module.css";
 import { RowType } from "./RowType";
-import { lineVerb, REVIEW_KINDS, reviewParts } from "../lib/line-verb";
-import { answerTitle, shortTitle } from "../lib/title-dates";
+import { dayAsks, lineVerb, REVIEW_KINDS, reviewParts } from "../lib/line-verb";
+import { answerTitle, saysDay, shortTitle, withoutDay } from "../lib/title-dates";
 import { undoInOrder, undone } from "../lib/undo-outcome";
 
 export interface QueueHandlers {
@@ -159,7 +161,7 @@ export function TodayQueue(props: {
   const queue = useQueue(filter.picked);
   const heavy = useHeavyDay();
   const narrow = useIsNarrow();
-  const waiting_ = useWaiting();
+  const openToDos = waitingUnder(useWaiting()?.open, filter.picked);
   // On a heavy day each group shows its first lines; the groups the person opened show them all.
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const everything = useQueue();
@@ -178,8 +180,8 @@ export function TodayQueue(props: {
   // a line open under itself. New lines wait behind "N new · Show". A line settled somewhere else stays in place, struck
   // through, until the person moves on; a line the person settled here leaves at once. What is held is worked out in
   // `lib/held-list.ts`; `frozen` is the keys on screen while held, in order, for the side and the area picked, and null while nothing
-  // holds the list, when it simply follows the data. Choosing another side or area starts the list again, all of it: the hold and
-  // everything remembered belong to the choice they were made under.
+  // holds the list, when it simply follows the data. Choosing another side or area, or a new day, starts the list again, all of it:
+  // the hold and everything remembered belong to the choice and the day they were made under.
   const pointer = useRef(false);
   // The line this page put the cursor on itself, for as long as the person has not pressed a key or a button there: a cursor nobody
   // moved holds nothing, so a Today left standing shows a due reminder at its time.
@@ -187,16 +189,17 @@ export function TodayQueue(props: {
   const moved = () => {
     placed.current = null;
   };
-  const scope = scopeOf(filter.picked, useStoredArea());
+  const scope = scopeOf(filter.picked, useStoredArea(), todayOn(new Date()));
   const remembered = useRef(newMemory(scope));
   remembered.current = remember(remembered.current, scope, lines);
   const [frozen, setFrozen] = useState<Hold | null>(null);
   // Several clashes at risk are one row and a fold: the rest open when the person asks (folding one would save no room).
   const [clashesOpen, setClashesOpen] = useState(false);
-  // Several questions about people are one row that opens them in place; it stays as the person left it for as long as the tab is
-  // open and any of them stands.
+  // Several questions about people are one row that opens them in place, and so are several areas. Each stays as the person left it
+  // while Today is on the screen, also through a reload of the page; Today opens with it closed, as it does with every line.
   const [questionsOpen, setQuestionsOpen] = useDraftState("today", "questions-open", false);
   const [areasOpen, setAreasOpen] = useDraftState("today", "areas-open", false);
+  useEffect(() => () => clearDrafts("today"), []);
   const noQuestions = !!everything.data && !everything.data.some(asksAboutPeople);
   useEffect(() => {
     if (noQuestions) setQuestionsOpen(false);
@@ -371,7 +374,7 @@ export function TodayQueue(props: {
   // is heavy stays as it was when the hold began: lines waiting behind "N new" never tuck away the row the person is typing in.
   const heavyNow = count !== null && count >= heavy.from;
   // With the brief still to read under it, a list of more than a few lines shows its first ones, so the brief is in view. A meeting
-  // about to start is never among the ones put away.
+  // about to start and what is for today are never among the ones put away.
   const briefNow = !!props.briefDue && count !== null && count > BESIDE_BRIEF_FROM;
   const heavyKept = useRef({ heavy: heavyNow, brief: briefNow });
   if (holding === null) heavyKept.current = { heavy: heavyNow, brief: briefNow };
@@ -380,7 +383,7 @@ export function TodayQueue(props: {
   const questions = questionsGrouped ? display.map((d) => d.line).filter(asksAboutPeople) : [];
   const asked = new Set(questions.map((line) => line.key));
   const listed = display.map((d) => d.line).filter((line) => !asked.has(line.key) && needsPerson(line));
-  const tucked = shortened ? new Set(opened.size > 0 ? [] : listed.slice(BESIDE_BRIEF_ROWS).filter((line) => line.kind !== "meeting_prep").map((line) => line.key)) : heavyDay ? tuckedLines(listed, heavy.rows, opened) : new Set<string>();
+  const tucked = shortened ? new Set(opened.size > 0 ? [] : listed.slice(BESIDE_BRIEF_ROWS).filter((line) => !neverTucked(line)).map((line) => line.key)) : heavyDay ? tuckedLines(listed, heavy.rows, opened) : new Set<string>();
   const shut = questionsOpen ? new Set<string>() : asked;
   // The suggested areas come after everything that needs the person; several stand under one row.
   const areas = display.map((d) => d.line).filter(isSuggestedArea);
@@ -465,8 +468,8 @@ export function TodayQueue(props: {
     <AccountTodayRows key="accounts-unread" accounts={accounts} filled={accountPrimary} everySide={filter.choice !== "all" && !sideBare} onOpenConnections={() => props.handlers.onOpenSources?.()} />
   );
   const onlyPrimary = firstDecision || accountPrimary || sideBare ? undefined : gapsAreTheList ? setupLines[0].key : (decideActable ?? inGroup(shown, "risk").find(actable)?.key);
-  // Only the most urgent row of At risk is tinted: the account that is not read, else the first line.
-  const riskFirst = accountsUnread.length > 0 ? null : (inGroup(shown, "risk")[0]?.key ?? null);
+  // Only the most urgent row of At risk is tinted: the account that is not read, else the first line that says something is wrong.
+  const riskFirst = accountsUnread.length > 0 ? null : (inGroup(shown, "risk").find((line) => line.kind !== "todo_now")?.key ?? null);
   const lineItem = (line: QueueLine, emphasis = false) => (
     <LineItem
       key={line.key}
@@ -542,8 +545,10 @@ export function TodayQueue(props: {
   const openLine = props.selected ? (live.get(props.selected.key) ?? remembered.current.known.get(props.selected.key)) : undefined;
   // Esc closes the line that is open, from anywhere in the queue or in its pane, and puts the cursor back on its row. A key a menu or
   // a field has already used is theirs, and a field with words in it keeps them.
+  const readAway = useReadAway();
   const closeOpened = () => {
     const key = props.selected?.key;
+    readAway(openLine, props.selected?.sendBack);
     props.onSelect(null);
     if (key) window.setTimeout(() => document.querySelector<HTMLElement>(`[data-line-key="${CSS.escape(key)}"] [data-key="primary"], [data-line-key="${CSS.escape(key)}"]`)?.focus(), 0);
   };
@@ -682,9 +687,9 @@ export function TodayQueue(props: {
                 </QueueGroup>
               )}
               {plugins.review}
-              {heavyDay && (waiting_?.open.total ?? 0) > 0 && (
+              {heavyDay && openToDos > 0 && (
                 <p className={styles.heavyEnd} data-heavy-todos="">
-                  <span>{tn("queue.heavy.todos", waiting_?.open.total ?? 0)}</span>
+                  <span>{tn("queue.heavy.todos", openToDos)}</span>
                   <Button variant="quiet" size="sm" onClick={() => props.handlers.onOpenView?.("work/open")}>
                     {t("queue.heavy.open_todos")}
                   </Button>
@@ -748,6 +753,22 @@ const CLASH_FOLD_FROM = 3;
 function foldedClashes(lines: QueueLine[]): Set<string> {
   const clashes = lines.filter((line) => line.kind === "clash" && line.group === "risk");
   return clashes.length >= CLASH_FOLD_FROM ? new Set(clashes.slice(1).map((line) => line.key)) : new Set();
+}
+
+/** A line that only tells what couldn't be added leaves Today once the person opened it and closed it again: it was read. One that
+ * is being corrected stays, and so does one with more in it, which is gone over at the person's own pace. */
+function useReadAway(): (line: QueueLine | undefined, sendBack?: boolean) => void {
+  const { t } = useWords();
+  const act = useAct();
+  return (line, sendBack) => {
+    if (!line || sendBack || (line.kind !== "review" && line.kind !== "intake_review") || !line.changesets?.length || !reviewParts(line).refusedOnly) return;
+    void act(
+      () => api.dismissBatch(line.changesets ?? [], true),
+      (done) => (done.changesets.length > 0 ? { message: t("toast.review_read"), undo: () => undone(api.bringBackBatch(done)) } : undefined),
+      undefined,
+      { key: line.key, kinds: ["changeset", "request"] },
+    );
+  };
 }
 
 /** A review of many items in its panel: the line's title, Close, and the items as the one scroll area. */
@@ -863,6 +884,7 @@ const KIND_ICONS: Record<QueueLine["kind"], IconName> = {
   guests: "users",
   same: "calendar",
   held: "flag",
+  endings: "flag",
   go: "refresh",
   first_go: "refresh",
   catch_up_go: "refresh",
@@ -919,6 +941,7 @@ const KIND_ICONS: Record<QueueLine["kind"], IconName> = {
   moved: "folder",
   project_ending: "folder",
   overdue: "flag",
+  todo_now: "clock",
   promise: "flag",
   quiet_promise: "flag",
   nudge: "flag",
@@ -953,7 +976,8 @@ const KIND_ICONS: Record<QueueLine["kind"], IconName> = {
  * of its side, or nothing. */
 function leadIcon(line: QueueLine): IconName | null {
   if (line.kind === "who_is" || line.kind === "owner") return "users";
-  if (line.group === "risk") return "alert";
+  // What is only for today is no alarm: it has a clock, and the sign for what went wrong stays with that.
+  if (line.group === "risk") return line.kind === "todo_now" ? "clock" : "alert";
   if (line.group === "send") return "send";
   if (line.group === "review") return "inbox";
   return KIND_ICONS[line.kind] ?? null;
@@ -966,8 +990,8 @@ interface Described {
   pill: string;
   tone: Tone;
   meta: ReactNode;
-  /** `messages`: pressing it also tells someone, so it is never drawn filled. */
-  primary: { label: string; run?: () => void; messages?: boolean; loading?: boolean } | null;
+  /** `messages`: pressing it also tells someone, so it is never drawn filled. `done`: it marks a to-do done, and says what that means. */
+  primary: { label: string; run?: () => void; messages?: boolean; loading?: boolean; done?: boolean } | null;
   /** The other answer to a question the line asks, as a visible button (7.6: a held line may show two). */
   other?: { label: string; run: () => void };
   menu: MenuAction[];
@@ -1008,6 +1032,12 @@ function intakeTotal(line: QueueLine): number {
   const found = (line.outcome ?? {}) as Record<string, number>;
   const listed = [...REVIEW_KINDS, "other", "held", "refused"].reduce((n, k) => n + (found[k] ?? 0), 0);
   return listed || line.count;
+}
+
+/** The question itself, for a line that asks one thing; null when it asks more, or doesn't carry it. */
+function oneAsked(line: QueueLine, asked: number, t: ReturnType<typeof useWords>["t"]): string | null {
+  const waiting = (line.items ?? []).filter((i) => i.held);
+  return asked === 1 && waiting.length === 1 ? heldTitle(waiting[0]!.held!, t) : null;
 }
 
 /** A name written into the middle of a sentence: "Your inbox" reads "your inbox" there. */
@@ -1055,6 +1085,8 @@ export function useLineTitle(): (line: QueueLine) => string {
         return t("queue.who_is", { name: line.text ?? "" });
       case "owner":
         return t("queue.owner", { text: answerTitle(line.text ?? "", line.due) });
+      case "endings":
+        return tn("queue.endings", line.count);
       case "held":
         return line.held ? heldTitle(line.held, t) : answerTitle(line.text ?? "", line.due);
       case "draft_offer": {
@@ -1107,10 +1139,12 @@ export function useLineTitle(): (line: QueueLine) => string {
         return t("queue.failed", { what });
       case "overdue":
         return line.count === 1 && line.subject ? shortTitle(line.subject) : tn("queue.overdue", line.count);
+      case "todo_now":
+        return (line.parts ?? []).length ? tn(`queue.todo_now.more.${line.state ?? "due"}`, line.count) : shortTitle(line.subject ?? "");
       case "review": {
         const asked = (line.outcome ?? {}).held ?? 0;
-        // What the person has to answer is what the line is for, so it is what the line counts.
-        if (asked > 0) return tn("queue.review.asks", asked);
+        // What the person has to answer is what the line is for, so it is what the line counts, or asks when it is one.
+        if (asked > 0) return oneAsked(line, asked, t) ?? tn("queue.review.asks", asked);
         if (!(line.count === 1 && line.subject && !reviewParts(line).refusedOnly)) return reviewCount(line);
         // What the assistant did is said as done, never as an order: "<name> dropped 'X'". Under Decide it stays a question.
         const did = line.did;
@@ -1120,7 +1154,7 @@ export function useLineTitle(): (line: QueueLine) => string {
       case "intake_review": {
         const source = midSentence(line.subject ?? line.source ?? "");
         const asked = (line.outcome ?? {}).held ?? 0;
-        if (asked > 0) return tn("queue.intake_review.asks", asked, { source });
+        if (asked > 0) return oneAsked(line, asked, t) ?? tn("queue.intake_review.asks", asked, { source });
         const { done, refusedOnly } = reviewParts(line);
         if (refusedOnly && done + ((line.outcome ?? {}).other ?? 0) === 0) return tn("queue.intake_review.refused_only", (line.outcome ?? {}).refused ?? 0, { source });
         return tn("queue.intake_review.title", intakeTotal(line), { source });
@@ -1145,6 +1179,7 @@ export function useLineTitle(): (line: QueueLine) => string {
       case "stale":
         return line.count > 1 ? tn("queue.stale.folded", line.count, { days: line.waiting_days ?? 0 }) : t("queue.stale.one_named", { text: shortTitle(line.subject ?? "") });
       case "needs_date":
+        if (line.state === "to_check") return line.subject && line.due ? t("queue.check_date.named", { text: shortTitle(line.subject), date: day(line.due) }) : tn("queue.check_date", line.count);
         // A single one is named: beside a line about another to-do, "1 new to-do" would read as being about that one.
         return line.count === 1 && line.subject ? t("queue.needs_date.named", { text: shortTitle(line.subject) }) : tn("queue.needs_date", line.count);
       case "pattern": {
@@ -1184,8 +1219,14 @@ export function useLineTitle(): (line: QueueLine) => string {
       case "reminder_digest":
         return digestTitle(line, t);
       case "date_reminder": {
+        // What to do by a day is said only when the day asks it of the person; else the line tells what it is, after its verb. The
+        // day is said once: not again when the words say it.
+        if (line.plain && line.due) return plainDay(line.plain, line.due, todayOn(new Date()), t);
+        // With no plain words for it, the fact's own, without the item number a person never reads here.
+        const text = withoutNumbers((line.text ?? "").replace(/[.\s]+$/, ""));
+        const what = !line.due || saysDay(text, line.due) ? text : t("queue.date_reminder", { text: withoutDay(text, line.due), date: factDay(line.state, line.due) });
         const key = `queue.date_reminder.${line.state ?? ""}`;
-        return t(has(key) ? key : "queue.date_reminder", { text: line.text ?? "", date: factDay(line.state, line.due) });
+        return dayAsks(line) ? t(key, { what }) : what;
       }
       case "area":
         return t("queue.area", { name: line.text ?? "" });
@@ -1196,7 +1237,7 @@ export function useLineTitle(): (line: QueueLine) => string {
       case "work_draft":
         return t("queue.work_draft", { text: shortTitle(line.subject ?? "") });
       case "since_yesterday":
-        return t("queue.since.title");
+        return t(line.state === "first_day" ? "queue.since.title.first_day" : "queue.since.title");
       case "invitation":
         return t("queue.invitation", { title: line.text ?? "" });
       case "meeting_prep":
@@ -1263,7 +1304,11 @@ function QueueRow(props: {
   const opens = opensItems(line);
   const inPlace = open && !props.paned;
   const detailId = `detail-${line.key.replace(/[^A-Za-z0-9_-]/g, "-")}`;
-  const select = (next: boolean, sendBack = false) => props.onSelect(next ? { key: line.key, sendBack, asked: newPress() } : null);
+  const readAway = useReadAway();
+  const select = (next: boolean, sendBack = false) => {
+    if (!next && open) readAway(line, props.selection?.sendBack);
+    props.onSelect(next ? { key: line.key, sendBack, asked: newPress() } : null);
+  };
   // The cursor goes to the first field of the panel a review opens in.
   const intoPane = () => {
     let tries = 0;
@@ -1304,15 +1349,18 @@ function QueueRow(props: {
   // The suggested name is already filled in; the box for another name is behind Rename.
   const [renaming, setRenaming] = useState(false);
   const areaNameId = useId();
-  const keepArea = () =>
+  // When its items say more than one side, starting it is picking the side: one answer each, and no plain start.
+  const mySides = useSides();
+  const areaSides = line.kind === "area" ? (line.choices ?? []).map((id) => ({ id, name: id === mySides.personal ? t("sides.filter.personal") : (mySides.sides.find((s) => s.project === id)?.name ?? "") })).filter((s) => s.name) : [];
+  const keepArea = (side?: string) =>
     void act(
-      () => api.keepArea(line.subject ?? "", areaName.trim()),
+      () => api.keepArea(line.subject ?? "", areaName.trim(), side),
       (kept) => ({
         message: tn("queue.area.kept", line.count, { name: areaName.trim() || (line.text ?? "") }),
         undo: () => undoInOrder([() => api.undo(kept.filed), () => api.undo(kept.started)]),
       }),
       undefined,
-      { key: line.key, kinds: ["project", "action", "note", "question", "fact", "changeset"] },
+      { key: line.key, once: `area:${line.subject ?? ""}`, settle: true, kinds: ["project", "action", "note", "question", "fact", "changeset"] },
     );
   const dismissArea = () =>
     void act(
@@ -1359,7 +1407,7 @@ function QueueRow(props: {
         return {
           pill: t("queue.pill.waiting"),
           tone: "warn",
-          meta: [heldEffect(ask, t, tn), heldMeta(ask, t), what].filter(Boolean).join(" · "),
+          meta: [heldYes(ask, t, tn), heldMeta(ask, t), ask.ask !== "project_side" && what].filter(Boolean).join(" · "),
           primary: { ...heldWords.primary, messages: ask.ask === "drop" && draftsNotes(ask.drop_notes) },
           other: heldWords.other,
           menu: [
@@ -1420,6 +1468,8 @@ function QueueRow(props: {
         };
       case "terms":
         return { pill: t("queue.pill.terms"), tone: "neutral", meta: t("queue.terms.meta"), primary: { label: t("queue.act.answer") }, menu: [] };
+      case "endings":
+        return { pill: t("queue.pill.waiting"), tone: "warn", meta: what, primary: { label: t("queue.stale.open") }, menu: [] };
       case "project_ending": {
         const cs = line.changeset ?? "";
         const index = line.op ?? 0;
@@ -1582,6 +1632,16 @@ function QueueRow(props: {
         };
       }
       case "overdue":
+        // One late to-do is answered where it stands, like one that is for today.
+        if (oneLate(line)) {
+          return {
+            pill: t("queue.pill.overdue"),
+            tone: "danger",
+            meta: line.due ? tn("queue.overdue.was_due", line.waiting_days ?? 0, { date: day(line.due) }) : "",
+            primary: promiseRow.primary,
+            menu: [show, ...promiseRow.menu],
+          };
+        }
         return {
           pill: t("queue.pill.overdue"),
           tone: "danger",
@@ -1701,7 +1761,7 @@ function QueueRow(props: {
         };
       case "nudge": {
         // One line for the person: the first two to-dos that are overdue or due soon with their days, earliest first, and how
-        // many more wait; with no dated to-do, how many wait for a reply and for how long.
+        // many more wait; with no dated to-do, what they were asked longest ago.
         const days = line.waiting_days ?? 0;
         const dated = line.due_items ?? [];
         const named = dated.slice(0, 2).map((item) =>
@@ -1711,9 +1771,11 @@ function QueueRow(props: {
         const words =
           named.length > 0
             ? [...named, more > 0 ? tn("queue.nudge.more", more) : ""].filter(Boolean).join(" · ")
-            : days === 0
-              ? tn("queue.nudge.meta_today", line.count)
-              : tn("queue.nudge.meta", line.count, { days });
+            : line.text
+              ? [t(line.text.trim().endsWith("?") ? "queue.nudge.asked" : "queue.nudge.owed", { text: shortTitle(line.text).replace(/[.!\s]+$/, "") }), line.count > 1 ? tn("queue.nudge.more", line.count - 1) : ""].filter(Boolean).join(" · ")
+              : days === 0
+                ? tn("queue.nudge.meta_today", line.count)
+                : tn("queue.nudge.meta", line.count, { days });
         const replied = (line.replies ?? 0) > 0 ? repliedWords(line.replies ?? 0, line.person_name ?? "", t) : "";
         return {
           // Nothing has waited a day yet. It may be something they promised, so it never says that anything was sent.
@@ -1762,7 +1824,7 @@ function QueueRow(props: {
               : state === "unset" || state === "folder_missing"
                 ? { label: t("queue.backup.pick"), run: () => props.handlers.onOpenGuide?.("backup") }
                 : { label: t(backingUp ? "backup.running" : "backup.now"), run, loading: backingUp },
-          menu: state === "folder_missing" ? [{ id: "now", label: t("backup.now"), run }] : [],
+          menu: state === "folder_missing" ? [{ id: "now", label: t(backingUp ? "backup.running" : "backup.now"), run, disabled: backingUp }] : [],
         };
       }
       case "escalate": {
@@ -1880,7 +1942,10 @@ function QueueRow(props: {
         return {
           pill: t("queue.pill.same"),
           tone: "neutral",
-          meta: t("queue.same.meta"),
+          meta: t("queue.same.meta", {
+            made: line.state && line.subject ? t(`queue.same.made.${line.state}`, { title: shortTitle(line.subject) }) : t("queue.same.made.unknown"),
+            calendar: line.other_source_name ?? t("queue.same.calendar"),
+          }),
           primary: { label: t("queue.same.yes"), run: () => void sameAnswers.same(entry, title) },
           other: { label: t("queue.same.no"), run: () => void sameAnswers.different(entry, title, other) },
           menu: [show],
@@ -1967,10 +2032,10 @@ function QueueRow(props: {
       case "needs_date":
         // One line for all of them: they open under it, each with its date box.
         return {
-          pill: t("queue.pill.needs_date"),
+          pill: t(line.state === "to_check" ? "queue.pill.check_date" : "queue.pill.needs_date"),
           tone: "neutral",
-          meta: tn("queue.needs_date.meta", line.count),
-          primary: { label: tn("queue.needs_date.open", line.count) },
+          meta: tn(line.state === "to_check" ? "queue.check_date.meta" : "queue.needs_date.meta", line.count),
+          primary: { label: tn(line.state === "to_check" ? "queue.check_date.open" : "queue.needs_date.open", line.count) },
           menu: [],
         };
       case "promise": {
@@ -1986,40 +2051,55 @@ function QueueRow(props: {
           menu: [show, ...promiseRow.menu],
         };
       }
+      case "todo_now":
+        // What more than a few leave over is one line that lists them under itself, each with its own Done.
+        if ((line.parts ?? []).length) return { pill: "", tone: "neutral", meta: undefined, primary: { label: tn("queue.todo_now.show", line.count) }, menu: [] };
+        return { pill: "", tone: "neutral", meta: todoNowWords(line, t), primary: promiseRow.primary, menu: [show, ...promiseRow.menu] };
       case "reminder":
         return {
           pill: t("queue.pill.reminder"),
           tone: line.late ? "danger" : "warn",
           meta: undefined,
-          primary: { label: t("queue.reminder.done"), run: reminderRow.done },
+          primary: { label: t("queue.reminder.done"), run: reminderRow.done, done: true },
           menu: [reminderRow.note],
           groups: reminderRow.groups,
         };
       case "reminder_digest":
-        return { pill: t("queue.pill.reminder"), tone: "neutral", meta: undefined, primary: null, menu: [] };
-      case "date_reminder":
+        return { pill: t("queue.pill.reminder"), tone: "neutral", meta: undefined, primary: { label: t("queue.reminder.show") }, menu: [] };
+      case "date_reminder": {
+        const openFact = line.fact ? { label: t("queue.act.open_fact"), run: () => props.handlers.onOpenRecord?.("fact", line.fact ?? "") } : null;
         return {
-          pill: t("queue.pill.date_reminder"),
+          pill: "",
           tone: "warn",
-          // The date is in the title; the line has nothing to add.
-          meta: undefined,
-          primary: line.fact ? { label: t("queue.act.open_fact"), run: () => props.handlers.onOpenRecord?.("fact", line.fact ?? "") } : null,
-          menu: opens ? [show] : [],
+          // The day is in the title; what is left to say is whether they have to do anything.
+          meta: meta(dayTodo(line, t)),
+          primary: waysOut.gotIt ?? openFact,
+          menu: [...(opens ? [show] : []), ...(waysOut.gotIt && openFact ? [{ id: "open-fact", ...openFact }] : [])],
         };
+      }
       case "area":
         return {
           pill: t("queue.pill.area"),
           tone: "neutral",
           // How much it would take and the reason the assistant gave; what that is, is behind one press.
-          meta: meta(tn("queue.area.meta", line.count), areaMessages > 0 ? tn("queue.area.meta_mail", areaMessages) : "", line.reason),
-          primary: { label: t("queue.area.keep"), run: keepArea },
+          meta: meta(areaSides.length > 1 && t("queue.area.which_side"), tn("queue.area.meta", line.count), areaMessages > 0 ? tn("queue.area.meta_mail", areaMessages) : "", line.reason),
+          primary: areaSides.length > 1 ? { label: t("queue.area.keep_on", { side: areaSides[0].name }), run: () => keepArea(areaSides[0].id) } : { label: t("queue.area.keep"), run: () => keepArea() },
+          other: areaSides.length > 1 ? { label: t("queue.area.keep_on", { side: areaSides[1].name }), run: () => keepArea(areaSides[1].id) } : undefined,
           menu: [
+            ...areaSides.slice(2).map((s) => ({ id: `on-${s.id}`, label: t("queue.area.keep_on", { side: s.name }), run: () => keepArea(s.id) })),
             { id: "rename", label: t("queue.area.rename"), run: () => setRenaming(true) },
             { id: "never", label: t("queue.area.never"), run: dismissArea },
           ],
         };
       case "reply":
-        return { pill: t("queue.pill.reply"), tone: "warn", meta: meta(), primary: replyRow.primary, menu: replyRow.menu };
+        // Closed, the line says who is owed what; its draft is read before it can be copied, since copying approves it.
+        return {
+          pill: t("queue.pill.reply"),
+          tone: "warn",
+          meta: meta(),
+          primary: !open && replyRow.primary?.id === COPY_REPLY ? { label: t("queue.reply.read") } : replyRow.primary,
+          menu: open ? replyRow.menu : [show, ...replyRow.menu.filter((entry) => entry.id !== COPY_REPLY)],
+        };
       case "work_draft":
         return {
           pill: t("queue.pill.work_draft"),
@@ -2097,7 +2177,7 @@ function QueueRow(props: {
         return {
           pill: t("queue.pill.quiet_promise"),
           tone: "warn",
-          meta: meta(t(line.state === "from" ? "queue.quiet_promise.from" : "queue.quiet_promise.to"), tn("queue.quiet_promise.days", n), line.due && t("queue.quiet_promise.due", { date: day(line.due) })),
+          meta: meta(t(line.promised === false ? (line.state === "from" ? "queue.quiet_promise.from_them" : "queue.quiet_promise.for_them") : line.state === "from" ? "queue.quiet_promise.from" : "queue.quiet_promise.to"), tn("queue.quiet_promise.days", n), line.due && t("queue.quiet_promise.due", { date: day(line.due) })),
           primary: { label: t("queue.act.open_person"), run: () => props.handlers.onOpenRecord?.("person", line.person ?? "") },
           menu: quietRow.menu,
           groups: quietRow.groups,
@@ -2122,7 +2202,6 @@ function QueueRow(props: {
   useRowKeys(ref, { toggle: opens ? () => (props.paned && !open ? choose() : select(!open)) : undefined });
   // Under one side's filter, a line that is on no side (the app's own, or about all of them) says so, so it is never read as that side's.
   const everySide = props.everySideTag && sideFilter.choice !== "all" && onNoSide(line) ? <span className={styles.tag} data-every-side="">{t("queue.every_side")}</span> : null;
-  const area = props.areasMixed && line.area_name ? <span className={styles.tag} data-area={line.area}>{t("queue.area_tag", { area: line.area_name })}</span> : null;
   // A line on one of the person's sides names it in its meta line, after a mark in the side's color; the title keeps only the
   // project's own tag. With no sides to tell apart, the tag stays as it was.
   const slot = slotOf(line.side);
@@ -2144,6 +2223,9 @@ function QueueRow(props: {
       </span>
     ) : null;
   const project = props.mixed && (line.project_name || (line.side_name && !sideMark)) ? <ProjectTag name={line.project_name} parent={line.parent_name} side={sideMark ? null : line.side_name} className={styles.tag} /> : null;
+  // The area's own tag, unless the project's tag says it already: the area is the project, or the one it is part of.
+  const areaSaid = !!project && (line.project === line.area || line.project_name === line.area_name || line.parent_name === line.area_name);
+  const area = props.areasMixed && line.area_name && !areaSaid ? <span className={styles.tag} data-area={line.area}>{t("queue.area_tag", { area: line.area_name })}</span> : null;
   const metaNode: ReactNode = !d.meta && !sideMark ? undefined : sideMark ? (typeof d.meta === "string" || !d.meta ? <>{d.meta ? <span className={styles.mp}>{d.meta}</span> : null}<span className={styles.mp}>{sideMark}</span></> : <>{d.meta}<span className={styles.mp}>{sideMark}</span></>) : d.meta;
   // What marks the line in its 24px slot: the kind of line as an icon, or, for a line with none, the color of its side.
   const icon = leadIcon(line);
@@ -2152,9 +2234,9 @@ function QueueRow(props: {
   const lead: ReactNode = icon ? <Icon name={icon} /> : slot !== null ? <MarkDot kind="side" slot={slot} /> : <span aria-hidden="true" />;
   // The first Decide line carries the screen's one filled button; a review that is open has it instead.
   const filled = (props.emphasis || props.screenPrimary) && !props.demote && !!d.primary && !d.primary.messages;
-  // Work that stopped is a line at risk, but not a risk of its own: it carries no tint or edge, so the red goes only to what is
+  // A to-do for today carries none either: nothing is wrong with it. Work that stopped is a line at risk, but not a risk of its own: it carries no tint or edge, so the red goes only to what is
   // wrong now (an account not read, a clash) and "Stopped" is said in words.
-  const state = line.group === "risk" && line.kind !== "refused" ? (props.tinted ? "danger" : undefined) : props.emphasis ? "decide" : undefined;
+  const state = line.group === "risk" && line.kind !== "refused" && line.kind !== "todo_now" ? (props.tinted ? "danger" : undefined) : props.emphasis ? "decide" : undefined;
   const onClick = (event: React.MouseEvent) => {
     // The line's own words open and close it. What is opened under it is its own: a tick's label, or words being selected to copy, never folds it.
     const at = event.target as HTMLElement;
@@ -2168,6 +2250,7 @@ function QueueRow(props: {
   // What is opened may hold the line's own answers: they are there once, never on the row above them as well.
   const answersInside = inPlace && (line.kind === "held" || line.kind === "draft_offer") && !!d.other;
   const closes = inPlace && !!d.primary && (!d.primary.run || answersInside);
+  const Press = d.primary?.done && !closes ? DoneButton : Button;
   const primary: ReactNode = d.primary ? (
     <InRowActions.Provider value={!filled}>
       {/* The other answer is always a plain text button to the left of the one button, so the choice that keeps things as they are is in the same place on every row. */}
@@ -2176,7 +2259,7 @@ function QueueRow(props: {
           {d.other.label}
         </Button>
       )}
-      <Button
+      <Press
         size="sm"
         variant="primary"
         data-key="primary"
@@ -2187,8 +2270,8 @@ function QueueRow(props: {
         aria-describedby={`${detailId}-title`}
         onClick={closes ? () => select(false) : (d.primary.run ?? choose)}
       >
-        {answersInside ? t("queue.hide_details") : closes ? t("action.close") : d.primary.label}
-      </Button>
+        {answersInside || closes ? t("queue.hide_details") : d.primary.label}
+      </Press>
     </InRowActions.Provider>
   ) : undefined;
   const asksBelow = open && !props.paned && (line.kind === "decision" || line.kind === "question");
@@ -2252,7 +2335,6 @@ function QueueRow(props: {
       menu={!asksBelow && (menu.length > 0 || groups.length > 0) ? <RowMenu label={title} actions={menu} groups={groups} onChosen={() => props.onActed(line.key)} /> : undefined}
       onClick={onClick}
     >
-      {line.kind === "reminder_digest" && <ReminderItems line={line} />}
       {line.kind === "reminder" && reminderRow.form}
       {line.kind === "held" && heldWords?.noting && heldWords.other && (
         <NoteBox sends={[{ label: heldWords.other.label, run: heldWords.declineWithNote }]} onClose={heldWords.closeNote} />
@@ -2313,7 +2395,7 @@ function QueueRow(props: {
       {draftReview.dialog}
       {line.kind === "reply" && (
         <>
-          <ReplyDraft line={line} />
+          <ReplyWarnings line={line} />
           {replyRow.form}
         </>
       )}
@@ -2325,7 +2407,7 @@ function QueueRow(props: {
               {!closes && (
                 <div className={styles.detailEnd}>
                   <Button size="sm" variant="quiet" onClick={() => select(false)}>
-                    {t("action.close")}
+                    {t("queue.hide_details")}
                   </Button>
                 </div>
               )}

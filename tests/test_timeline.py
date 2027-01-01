@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from engine.schedule import schedule
 from engine.timeline import RANGES, timeline
 from engine.workspace import init_workspace
 from tests.e2e_just_me import the_person
@@ -66,7 +67,8 @@ def test_each_kind_of_item_lands_on_its_lane_with_its_kind(env):
     entry = add(env, "event", {"title": "Review the plan", "start": "2026-10-15T10:00:00+00:00", "project": env.both})
     trip = add(env, "event", {"title": "Site visit", "start": "2026-10-19", "end": "2026-10-21", "project": env.both})
     plain = todo(env, "Send the quote", env.both, "2026-10-16")
-    promise = todo(env, "Share the draft", env.both, "2026-10-17", promised_to=[me])
+    promise = todo(env, "Share the draft", env.both, "2026-10-17", promised_to=[me], basis="said")
+    asked = todo(env, "Send the sizes", env.both, "2026-10-18", promised_to=[me])  # only asked for: no promise (S-3235)
     fact = add(
         env, "fact", {"text": "The licence renews", "project": env.both, "on": "2026-10-22", "on_kind": "renewal"}
     )
@@ -78,6 +80,7 @@ def test_each_kind_of_item_lands_on_its_lane_with_its_kind(env):
         ("entry", entry),
         ("entry", trip),
         ("todo", plain),
+        ("todo", asked),
         ("promise", promise),
         ("fact", fact),
         ("target", env.both),
@@ -95,7 +98,7 @@ def test_each_kind_of_item_lands_on_its_lane_with_its_kind(env):
     assert days == sorted(days)
 
 
-def test_a_to_do_is_overdue_open_or_done_and_a_date_still_to_be_checked_is_not_a_deadline(env):
+def test_a_to_do_is_overdue_open_or_done_and_one_with_a_date_to_check_is_never_called_late(env):
     late = todo(env, "Send the invoice", env.both, "2026-10-13")
     ahead = todo(env, "Send the quote", env.both, "2026-10-16")
     paused = todo(
@@ -106,10 +109,10 @@ def test_a_to_do_is_overdue_open_or_done_and_a_date_still_to_be_checked_is_not_a
         on_hold={"waiting_for": "the printer", "since": "2026-10-01"},
     )
     closed = todo(env, "Pay the deposit", env.both, "2026-10-13", status="done")
-    todo(env, "Maybe the 14th", env.both, "2026-10-14", due_check=True)
+    unsure = todo(env, "Maybe the 13th", env.both, "2026-10-13", due_check=True)
     todo(env, "Dropped", env.both, "2026-10-14", status="dropped")
     state = {i.id: i.state for i in lanes(env)[env.both].items}
-    assert state == {late: "overdue", ahead: "open", paused: "open", closed: "done"}
+    assert state == {late: "overdue", ahead: "open", paused: "open", closed: "done", unsure: "open"}
 
 
 def test_a_fact_that_was_replaced_is_left_out(env):
@@ -288,29 +291,18 @@ def test_a_daily_repeat_is_one_band_not_a_mark_for_each_day(env):
     assert len(items) == 1 and items[0].start == date(2026, 10, 19) and items[0].end == date(2026, 10, 23)
 
 
-def test_the_schedule_carries_the_days_off_the_overdue_to_dos_and_the_target_days_no_day_holds(env):
-    from engine.schedule import overdue, targets
-
+def test_the_schedule_carries_the_days_off_the_stack_of_overdue_to_dos_and_the_target_days(env):
     late = todo(env, "Send the invoice", env.both, "2026-08-03")
-    todo(env, "Send the quote", env.both, "2026-10-16")
-    todo(
-        env,
-        "Wait for the printer",
-        env.both,
-        "2026-10-01",
-        on_hold={"waiting_for": "the printer", "since": "2026-09-01"},
-    )
     todo(env, "Maybe the 1st", env.both, "2026-10-01", due_check=True)
     with env.store.transaction() as tx:
         found = tx.get("project", env.both)
         tx.update("project", env.both, {"target": "2026-12-01"}, CTX, read_version=found.version)
-    [entry] = overdue(env.store, env.cfg, NOW)
-    assert (entry.kind, entry.action, entry.item.title, entry.slot) == ("due", late, "Send the invoice", "all_day")
-    assert entry.item.days == [date(2026, 8, 3)]
-    [(day, project, name, _side, _views)] = targets(env.store, env.cfg, date(2026, 11, 23), date(2026, 12, 4))
-    assert (day, project) == (date(2026, 12, 1), env.both) and name
-    assert targets(env.store, env.cfg, date(2026, 12, 2), date(2026, 12, 4)) == []
+    # What is past due stands at today, and its start is the day it was due; on that day itself nothing stands.
+    [entry] = schedule(env.store, env.cfg, NOW, days=1)[0].all_day
+    assert (entry.kind, entry.action, entry.state, entry.slot) == ("due", late, "overdue", "all_day")
+    assert entry.item.title == "Send the invoice" and entry.item.start == "2026-08-03"
+    assert schedule(env.store, env.cfg, NOW, date(2026, 8, 3), 1)[0].all_day == []
     body = env.client.get("/api/schedule", params={"from": "2026-11-23", "days": 14}).json()
     assert [d["day"] for d in body["off_days"]][:1] == ["2026-11-26"] and body["off_days"][0]["kind"] == "holiday"
-    assert [t["day"] for t in body["targets"]] == ["2026-12-01"] and body["targets"][0]["project"] == env.both
-    assert isinstance(body["overdue"], list)
+    marked = {d["date"]: [(e["kind"], e["snapshot"]) for e in d["all_day"]] for d in body["days"] if d["all_day"]}
+    assert marked == {"2026-12-01": [("target", env.both)]}

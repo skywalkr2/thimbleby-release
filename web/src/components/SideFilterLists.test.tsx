@@ -178,7 +178,6 @@ const handledView = (side: string | null): S["HandledView"] => ({
   query: "",
   item: null,
   kept_days: 30,
-  page_rows: 25,
   more_groups: 0,
   counts: { set_aside: side ? 0 : 1, read: 0, work: 0 },
   kinds: [],
@@ -195,7 +194,7 @@ test("Handled for you follows Filter by side, and a side is asked of the server 
   });
   renderApp(<Handled start="set_aside" />);
   await choose(SHOP_NAME);
-  await waitFor(() => expect(calls.some((c) => c.route === `GET handled?tab=set_aside&q=&side=${SHOP}`)).toBe(true));
+  await waitFor(() => expect(calls.some((c) => c.route.startsWith(`GET handled?tab=set_aside&q=&side=${SHOP}&`))).toBe(true));
   expect(await screen.findByText(`Nothing handled on the ${SHOP_NAME} side.`)).toBeInTheDocument();
 });
 

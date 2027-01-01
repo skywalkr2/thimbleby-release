@@ -10,12 +10,14 @@ import { firstLine } from "../lib/title-lines";
 import { useReadable } from "../lib/readable";
 import { onSide, useSideFilter, useSideOf } from "../lib/sides";
 import { recordView, viewHref } from "../lib/views";
+import { cut, usePages } from "../lib/pages";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { PageHeader } from "../ui/PageHeader";
 import { Pill } from "../ui/Pill";
 import { Row } from "../ui/Row";
+import { Paged } from "../ui/Pager";
 import { RowList } from "../ui/RowList";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ListState } from "../ui/ListState";
@@ -30,6 +32,7 @@ export function Notes(props: { onHandIn?: () => void }) {
   const sideOf = useSideOf();
   const everything = notes.data ?? [];
   const shown = everything.filter((n) => onSide(sideOf(n.project), side.choice));
+  const pages = usePages({ total: shown.length, waiting: !notes.data });
   return (
     <section className="panel-section" aria-labelledby="notes-title">
       <PageHeader id="notes-title" title={t("notes.title")} subtitle={everything.length > 0 ? t("notes.sub") : undefined} reserveSubtitle={notes.isPending} primary={props.onHandIn ? <Button variant="primary" onClick={props.onHandIn}>{t("notes.write")}</Button> : undefined} />
@@ -41,11 +44,13 @@ export function Notes(props: { onHandIn?: () => void }) {
             <FilteredEmpty text={t("sides.empty.notes", { side: side.named })} label={t("sides.empty.show_all")} onClear={() => side.set("all")} />
           ) : (
             <>
-              <RowList aria-label={t("notes.title")}>
-                {shown.map((n) => (
-                  <NoteRow key={n.id} note={n} where={place({ name: n.project_name, side: n.side_name })} />
-                ))}
-              </RowList>
+              <Paged by={pages} label={t("notes.title")}>
+                <RowList aria-label={t("notes.title")}>
+                  {cut(shown, pages).map((n) => (
+                    <NoteRow key={n.id} note={n} where={place({ name: n.project_name, side: n.side_name })} />
+                  ))}
+                </RowList>
+              </Paged>
               <p className="hint">{tn("notes.count", shown.length)}</p>
             </>
           )

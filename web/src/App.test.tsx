@@ -39,6 +39,7 @@ const rc = (extra: Partial<S["RuntimeConfig"]> = {}): S["RuntimeConfig"] => ({
   heavy_day_from: 30,
   group_rows: 5,
   twin_window_minutes: 10,
+  list_rows: 25,
   time_format: "auto",
   short_wait_minutes: 5,
   time_step: 15,
@@ -513,14 +514,13 @@ describe("the Handled count and where it leads", () => {
     query: "",
     item: null,
     kept_days: 30,
-    page_rows: 25,
     more_groups: 0,
     counts: { set_aside: 0, read: ids.length, work: 0 },
     kinds: [],
     groups: [{ key: "kind:other", label: null, count: ids.length, items: ids.map(handledRow) }],
   });
   const waitingWith = (handled: S["WaitingCount"]): S["WaitingCounts"] => ({ changed: { total: 0, sides: [] }, followups: { total: 0, sides: [] }, open: { total: 0, sides: [] }, handled });
-  const work = { query: "", kept_days: 30, page_rows: 25, counts: { set_aside: 0, read: 2, work: 0 }, days: [], unread: [] };
+  const work = { query: "", kept_days: 30, counts: { set_aside: 0, read: 2, work: 0 }, days: [], unread: [] };
 
   test("two new read messages open the Read list holding those two", async () => {
     window.location.hash = "#today";

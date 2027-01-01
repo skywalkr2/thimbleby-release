@@ -1,7 +1,7 @@
 // A to-do's title as the screen shows it: a date written out in the title as year-month-day is not shown raw. When the row's
 // own meta line already says the due day, the title drops the phrase; otherwise the date reads as a day ("by Mon, Nov 2").
 // This is a display rule only: the stored text is never changed.
-import { clockDay } from "./dates";
+import { clockDay, day } from "./dates";
 import { isData, plainDates } from "./read";
 import sheet from "../wording/en.json";
 
@@ -28,8 +28,9 @@ const NAMES = ["en", undefined].flatMap((locale) =>
 );
 const plain = (word: string) => word.replace(/\.$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Every way a text writes one day: "2027-01-02", "01/02/2027" (whichever of the two comes first), "Sat, Jan 2, 2027", "2 January". */
-function dayForms(iso: string): string {
+/** Every way a text writes one day: "2027-01-02", "01/02/2027" (whichever of the two comes first), "Sat, Jan 2, 2027", and, unless its
+ * year has to be there, "2 January". */
+function dayForms(iso: string, withYear = false): string {
   const [y, m, d] = clockDay(iso).split("-").map(Number);
   const at = new Date(Date.UTC(y, m - 1, d));
   const months = [...new Set(NAMES.map((n) => plain(n.month(m))))].join("|");
@@ -37,13 +38,14 @@ function dayForms(iso: string): string {
   const [month, date] = [`0?${m}`, `0?${d}`];
   const year = `(?:${y}|${String(y).slice(2)})`;
   const numbers = [`${month}([/.-])${date}`, `${date}([/.-])${month}`].map((s, i) => `${s}\\${i + 1}${year}`);
-  const named = [`(?:${months})\\.?\\s+${date}(?:st|nd|rd|th)?`, `${date}(?:st|nd|rd|th)?\\s+(?:${months})\\.?`].map((s) => `(?:(?:${weekdays})\\.?,?\\s+)?${s}(?:,?\\s+${y})?`);
+  const named = [`(?:${months})\\.?\\s+${date}(?:st|nd|rd|th)?`, `${date}(?:st|nd|rd|th)?\\s+(?:${months})\\.?`].map((s) => `(?:(?:${weekdays})\\.?,?\\s+)?${s}(?:,?\\s+${y})${withYear ? "" : "?"}`);
   return [...numbers, `${y}-0?${m}-0?${d}`, ...named].join("|");
 }
 
-/** Whether a text says a day itself, in any of the ways a day is written. */
-export function saysDay(text: string, iso: string | null | undefined): boolean {
-  return !!iso && new RegExp(`(?<![\\p{L}\\p{N}])(?:${dayForms(iso)})(?![\\p{L}\\p{N}])`, "iu").test(text);
+/** Whether a text says a day itself, in any of the ways a day is written. One whose year the screen would say (`written`, how the
+ * screen writes the day: a day of another year, as `day` does) is only said by words that give the year. */
+export function saysDay(text: string, iso: string | null | undefined, written: (iso: string) => string = day): boolean {
+  return !!iso && new RegExp(`(?<![\\p{L}\\p{N}])(?:${dayForms(iso, written(iso).includes(clockDay(iso).slice(0, 4)))})(?![\\p{L}\\p{N}])`, "iu").test(text);
 }
 
 /** A text without a day at its very end, for a row that says the day in a place of its own ("Payment date 01/02/2027" is "Payment

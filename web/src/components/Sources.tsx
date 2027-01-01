@@ -265,6 +265,13 @@ export function Sources(props: {
     if (holds) setOlder((was) => ({ key, n: (was?.n ?? 0) + 1 }));
     return holds;
   });
+  // "Read older mail" sends the person to one source's look further back: its row opens on it.
+  const [lookBack, setLookBack] = useState<{ id: string; n: number } | null>(null);
+  useReveal("look_back", (id) => {
+    const holds = (sources.data ?? []).some((s) => s.id === id && (s.look_back_choices ?? []).length > 0);
+    if (holds) setLookBack((was) => ({ id, n: (was?.n ?? 0) + 1 }));
+    return holds;
+  });
   const [form, setForm] = useState<Form | null>(() => (props.add && !props.add.services ? { type: "add", plugin: props.add.plugin } : null));
   const [addDirty, setAddDirty] = useState(false);
   const [seen, setSeen] = useState(props.add?.n ?? 0);
@@ -414,6 +421,7 @@ export function Sources(props: {
                 card={card}
                 privacy={privacyOnce(card)}
                 older={older && card.sources.some((s) => accountKey(s) === older.key) ? older.n : 0}
+                shows={lookBack && card.sources.some((s) => s.id === lookBack.id) ? lookBack.n : 0}
                 openAtFirst={cards.filter((c) => c.kind === "account").length <= 1 ? true : false}
                 onChooseSource={(plugin, _kind, account) => {
                   setAddDirty(false);
@@ -428,6 +436,7 @@ export function Sources(props: {
                     name={partNames(card.sources, (kind) => t(`connection.part.${kind}`)).get(source.id)}
                     showPrivacy={showPrivacy}
                     alert={announce?.has(source.id) ?? false}
+                    lookBack={lookBack?.id === source.id ? lookBack.n : 0}
                     kinds={kinds.data}
                     kindsFailed={kinds.isError}
                     signedOutOf={signedOutOf(source, signIns.data)}
@@ -494,6 +503,8 @@ function SourcePart(props: {
   name?: string;
   showPrivacy: boolean;
   alert: boolean;
+  /** Grows each time the person is sent here to read older mail: the look further back opens with the cursor on its list. */
+  lookBack: number;
   /** The account says once that nothing has been read yet, so the row does not say it again. */
   hideStatus?: boolean;
   kinds: Kind[] | undefined;
@@ -512,7 +523,12 @@ function SourcePart(props: {
   // Every action of a connection needs the network: held while the app is offline, and the offline bar says why.
   const offline = useConnection().offline;
   const [busy, setBusy] = useState(false);
-  const [looking, setLooking] = useState(false);
+  const [looking, setLooking] = useState(props.lookBack > 0);
+  const [askedBack, setAskedBack] = useState(props.lookBack);
+  if (props.lookBack !== askedBack) {
+    setAskedBack(props.lookBack);
+    setLooking(true);
+  }
   const { source } = props;
   const titleId = `source-${source.id}`;
   const menuId = `${titleId}-menu`;
@@ -642,7 +658,7 @@ function SourcePart(props: {
         )}
       </div>
       <div className={cardStyles.menu}>
-        <RowMenu label={source.label} actions={actions} buttonId={menuId} />
+        <RowMenu label={source.label} title={kind ? (props.name ?? t(`connection.part.${kind}`)) : undefined} actions={actions} buttonId={menuId} />
         {removal.dialog}
       </div>
       {extra && (
@@ -663,7 +679,7 @@ function SourcePart(props: {
           )}
           {unmatched.length > 0 && <UnmatchedNames source={source} names={unmatched} />}
           {source.connector === "mailbox" && source.enabled && !problem && <SentFolderOffer source={source} save={save} />}
-          {looking && <LookBack source={source} onClose={() => { setLooking(false); restoreFocus(() => document.getElementById(menuId)); }} />}
+          {looking && <LookBack key={props.lookBack} source={source} onClose={() => { setLooking(false); restoreFocus(() => document.getElementById(menuId)); }} />}
           {props.changing && (
             <SourceForm
               mode={{ type: "change", source }}

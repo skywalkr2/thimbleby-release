@@ -1,4 +1,4 @@
-import { BESIDE_MIN, DATE_MIN, LABEL_MAX, LABEL_PAD, labelMaxFor, labelWidth, measuredLabelWidth, packLane, TOUCH } from "./timeline";
+import { BESIDE_MIN, breakable, byWeek, DATE_MIN, LABEL_MAX, LABEL_PAD, labelMaxFor, labelWidth, measuredLabelWidth, packLane, panelBeside, TOUCH, weekOrder, type Weighed } from "./timeline";
 
 const one = (title: string, start: string) => ({ title, start, end: start });
 
@@ -107,4 +107,47 @@ test("a label measured in the page's fonts is given the room its words take: the
   // Nothing measured: the letters are counted, as before.
   const counted = packLane([one("Venue walk-through", "2026-11-03")], "2026-11-02", 14, 40, (i) => i.title, LABEL_MAX, undefined, () => null);
   expect(counted.placed[0].w).toBe(TOUCH + LABEL_PAD + labelWidth("Venue walk-through"));
+});
+
+describe("a busy week", () => {
+  const thing = (title: string, start: string, over: Partial<Weighed> = {}): Weighed => ({ title, start, end: start, must: false, over: false, ...over });
+
+  test("puts payments and deadlines still ahead first, then what else is open by day, then what has arrived or is done", () => {
+    const week = [
+      thing("Parcel arrived", "2026-10-26", { over: true }),
+      thing("Bill already done", "2026-10-26", { must: true, over: true }),
+      thing("Walk", "2026-10-26"),
+      thing("Bill of a day gone by", "2026-10-27", { must: true }),
+      thing("Lunch", "2026-10-30"),
+      thing("Form due", "2026-10-31", { must: true }),
+      thing("Bill", "2026-10-28", { must: true }),
+      thing("Bill past due", "2026-10-28", { must: true, due: "2026-10-01" }),
+    ];
+    expect(weekOrder(week, "2026-10-28", (w) => w).map((w) => w.title)).toEqual(["Bill past due", "Bill", "Form due", "Walk", "Bill of a day gone by", "Lunch", "Bill already done", "Parcel arrived"]);
+  });
+
+  test("holds a thing over several weeks in each of them", () => {
+    const weeks = byWeek([thing("Trip", "2026-10-30", { end: "2026-11-03" }), thing("Lunch", "2026-11-09")], "2026-10-26", 21);
+    expect(weeks.map((w) => [w.first, w.items.map((i) => i.title)])).toEqual([["2026-10-26", ["Trip"]], ["2026-11-02", ["Trip"]], ["2026-11-09", ["Lunch"]]]);
+  });
+});
+
+test("the panel stands beside the lanes where a list could have a pane and a week still holds its count", () => {
+  expect(panelBeside(null, 70)).toBe(true);
+  expect(panelBeside(960, 70)).toBe(true); // ten weeks in a window 1280 wide, beside the menu
+  expect(panelBeside(900, 70)).toBe(false);
+  expect(panelBeside(900, 14)).toBe(true);
+  expect(panelBeside(860, 14)).toBe(false);
+  expect(panelBeside(1040, 91)).toBe(false);
+});
+
+test("a long word of a narrow column's title can break between its syllables, and a short one stays whole", () => {
+  const at = (title: string) => breakable(title).replaceAll("\u00ad", "-");
+  expect(at("Chimney sweep")).toBe("Chim-ney sweep");
+  expect(at("Autumn fair")).toBe("Au-tumn fair");
+  expect(at("Concert")).toBe("Con-cert");
+  expect(at("Boat inspection")).toBe("Boat in-spec-tion");
+  expect(at("Glass Orchard")).toBe("Glass Or-chard");
+  expect(at("Pay the deposit")).toBe("Pay the de-po-sit");
+  expect(at("Pay Ana $42.50")).toBe("Pay Ana $42.50");
 });

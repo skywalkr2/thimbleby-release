@@ -14,14 +14,16 @@ The answer is one of four words:
   Personal project and handed in like any other mail; it is never hidden.
 - "sales": a newsletter, a promotion or an advertisement.
 - "notice": an automatic notice with nothing to do or track: a routine one-time code on its own (a code to verify a
-  sign-in), or a message that only says a statement or a document is ready to view, with no amount or date in its
-  header. A security or account notice is only a "notice" when its header is clearly such a routine code. One that
+  sign-in), or a message that only says a document or a bank account's statement is ready to view, with no amount or
+  date in its header. A security or account notice is only a "notice" when its header is clearly such a routine code. One that
   asks the user to do something (confirm a sign-in, verify an address, reset a password), reports a change to their
   account (a recovery address, a password, a new device or sign-in) or is unclear from its header is "work".
 
 The kind is one of four words, and it is yours to decide:
-- "bill": a bill, an invoice or a statement the user may have to pay or keep. A message that only says a statement
-  is available to view is a "notice" with the kind "none".
+- "bill": a bill, an invoice or a statement the user may have to pay or keep. The statement of a card, a loan or a
+  service the user pays is a "bill" also when its header only says that it is ready: a payment follows. That of a bank
+  account, or one whose header doesn't say what it is for, is a "notice" with the kind "none", unless a lesson or a rule
+  listed above says the user tracks it.
 - "order": an order confirmation or a receipt for something the user bought.
 - "delivery": a shipping, tracking or delivery notice.
 - "none": anything else.

@@ -230,7 +230,8 @@ def about(view: Any, cfg: Any, people: Any, source_id: str | None, raw_input: st
 def without_known(ops: list[Any], view: Any, cfg: Any, source_id: str | None) -> list[Any]:
     """The ops without a new project the person already has, by its name or an alias, on another side of their own life:
     a message read for one side is never shown another side's projects, so its answer may propose one of them as new.
-    What the answer put under it is filed as if it had named no project, and then offers the one there is (`place`).
+    What the answer put under it is filed as if it had named no project, and then offers the one there is (`place`),
+    whatever else the message names.
     A project that ended, a name that is only everyday words, a job's mailbox and a job's project are left to the
     person's answer."""
     from engine.endings import project_ended
@@ -245,13 +246,15 @@ def without_known(ops: list[Any], view: Any, cfg: Any, source_id: str | None) ->
     if not (served := sides.watch_source_sides(view, cfg, watched["source"])) or not set(served) <= open_sides:
         return ops
     everyday = sides._everyday(cfg)
-    known: set[str] = set()
+    known: dict[str, set[str]] = {}
     for project in view.list("project"):
         if sides.side_of_project(view, cfg, project.id) not in open_sides or project_ended(view, project.id):
             continue
         name = str(project.data.get("name") or "")
-        known |= {_plain_name(alias) for alias in project.data.get("aliases") or []}
-        known |= {_plain_name(name)} if _says_enough(name, everyday) else set()
+        called = {_plain_name(alias) for alias in project.data.get("aliases") or []}
+        called |= {_plain_name(name)} if _says_enough(name, everyday) else set()
+        for one in called:
+            known.setdefault(one, set()).add(project.id)
     dropped = {
         _plain_name(op.name)
         for op in ops
@@ -264,8 +267,14 @@ def without_known(ops: list[Any], view: Any, cfg: Any, source_id: str | None) ->
         if isinstance(op, ProjectAddOp) and not op.children and _plain_name(op.name) in dropped:
             continue
         under = getattr(op, "project", None)
-        if isinstance(op, _FILED) and isinstance(under, str) and _plain_name(under) in dropped:
+        if (
+            isinstance(under, str)
+            and _plain_name(under) in dropped
+            and not type(op).model_fields["project"].is_required()
+        ):
+            (meant, *others) = known[_plain_name(under)]
             op = op.model_copy(update={"project": None})
+            op._meant_project = None if others else meant
         out.append(op)
     return out
 
@@ -275,24 +284,29 @@ def _plain_name(name: Any) -> str:
 
 
 def place(ops: list[Any], found: About | None, view: Any, cfg: Any, people: Any, sender: str | None) -> list[Any]:
-    """The ops with each new to-do, question and fact the message gave under the project it is about, when the item is
-    on that project's side and the message's mailbox serves it, or else carrying the project as a suggestion. One the
+    """The ops with each new to-do, question and fact the message gave under the project it is about (`found`), when the
+    item is on that project's side and the message's mailbox serves it, or else carrying the project as a suggestion.
+    One whose answer meant a project by its name (`without_known`) carries that one as a suggestion. One the
     assistant put under another project itself is left as it is, and so is one that names somebody who is on another
     side alone."""
-    if found is None or any(isinstance(op, ProjectAddOp) for op in ops):
+    if any(isinstance(op, ProjectAddOp) for op in ops):
         return ops
     tops = set(sides.side_ids(view, cfg))
     out: list[Any] = []
     for op in ops:
+        meant = op._meant_project
+        project = meant or (found.project if found is not None else None)
+        side = sides.side_of_project(view, cfg, meant) if meant else found.side if found is not None else None
         if (
             not isinstance(op, _FILED)
+            or project is None
             or op.project not in tops
-            or op.project == found.project
-            or _someone_elsewhere(op, found.side, view, cfg, people, sender)
+            or op.project == project
+            or _someone_elsewhere(op, side, view, cfg, people, sender)
         ):
             out.append(op)
             continue
-        if op.project == found.side:
+        if not meant and op.project == side:
             if not found.own:
                 out.append(op)  # the answer put it across sides itself: left as it is, for the check that refuses it
                 continue
@@ -300,7 +314,7 @@ def place(ops: list[Any], found: About | None, view: Any, cfg: Any, people: Any,
             out.append(sides.filed(op, project=found.project, filed_by=why))
             continue
         why = op.filed_by or FiledBy(by="given", project=op.project)
-        changed = op.model_copy(update={"filed_by": why.model_copy(update={"suggested": found.project})})
+        changed = op.model_copy(update={"filed_by": why.model_copy(update={"suggested": project})})
         changed._engine_filed = op._engine_filed  # still the engine's own filing when it was
         out.append(changed)
     return out

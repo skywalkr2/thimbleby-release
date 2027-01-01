@@ -21,7 +21,8 @@ const ACTIONS: { id: BatchAction; label: string }[] = [
   { id: "label", label: "acts.label" },
 ];
 
-export function MailSelectionBar(props: { records: string[]; onClear: () => void }) {
+/** `elsewhere`: how many of the messages chosen are not on the page of the list that shows. */
+export function MailSelectionBar(props: { records: string[]; elsewhere?: number; onClear: () => void }) {
   const { t, tn } = useWords();
   const batch = useActBatch();
   const [asking, setAsking] = useState<Asking | null>(null);
@@ -50,6 +51,8 @@ export function MailSelectionBar(props: { records: string[]; onClear: () => void
   const approve = async () => {
     if (!plan) return;
     setBusy(true);
+    // Said from the press on: putting many acts in line takes a slow computer a while before its first answer.
+    setGone({ n: 0, total: plan.drafted.acts.length });
     const done = await batch.approve(plan.drafted, (n, total) => setGone({ n, total }));
     setBusy(false);
     setGone(null);
@@ -63,6 +66,7 @@ export function MailSelectionBar(props: { records: string[]; onClear: () => void
     <section className={styles.bar} aria-label={t("batch.bar")} data-selection="">
       <p role="status" className={styles.count}>
         {tn("batch.selected", n)}
+        {!!props.elsewhere && ` · ${t("batch.selected_elsewhere", { n: props.elsewhere })}`}
       </p>
       <div className={styles.buttons}>
         {ACTIONS.map((a) => (

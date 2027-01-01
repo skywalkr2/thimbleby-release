@@ -41,7 +41,6 @@ async function check2(page: Page, size: { width: number; height: number }) {
           since: "2026-11-16T00:00:00Z",
           unseen: 25,
           entries: [entry(0, "closed"), ...Array.from({ length: 24 }, (_, n) => entry(n + 1, "set_aside"))],
-          rows_shown: 25,
         },
       }),
     );

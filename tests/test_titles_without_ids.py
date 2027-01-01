@@ -12,13 +12,14 @@ import json
 import re
 
 import pytest
+from fastapi import HTTPException
 
 from engine import outward
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.applier import _label
 from engine.dispatcher import process
-from engine.id_words import title_of
+from engine.id_words import named, title_of
 from engine.intake import hand_in
 from engine.ops import OP_MODELS
 from engine.storage import Store, WriteContext
@@ -264,3 +265,41 @@ def test_the_sweep_never_touches_a_title_that_holds_an_id(env):
         tx.update("action", other["id"], {"text": text}, _TEST, read_version=rec.version)
     assert outward.sweep_ids(store, cfg) == 0
     assert store.read().get("action", other["id"]).data["text"] == text
+
+
+def test_a_refusal_the_screen_shows_never_holds_a_records_number(tmp_path):
+    """What the server says of a change it refuses shows at the foot of the screen: it names the thing, or says that it
+    isn't there, and a number the person can't use never stands in it. An outside tracker's own number stays."""
+    from fastapi.testclient import TestClient
+
+    from api.app import create_app
+    from engine.id_words import ID
+
+    ws = init_workspace(tmp_path / "refusals", template=DEMO_B, git=False)
+    cfg = ws.config(env={}, flags={"server.base_path": "/", "storage.backups.automatic": False})
+    app = create_app(ws, cfg, "refused-token", ui_dist=tmp_path / "ui", start_worker=False)
+
+    @app.get("/api/zz-refuse")
+    def refuse(words: str) -> None:
+        raise HTTPException(status_code=409, detail=words)
+
+    app.router.routes.insert(0, app.router.routes.pop())
+    with TestClient(app, headers={"Authorization": "Bearer refused-token"}) as client:
+        todo = app.state.store.read().list("action")[0]
+
+        def told(words: str) -> str:
+            return client.get("/api/zz-refuse", params={"words": words}).json()["detail"]
+
+        assert (
+            told(f"action {todo.id} isn't open")
+            == f"action {named(app.state.store.read(), 'action', todo.id)} isn't open"
+        )
+        assert told("there is no changeset CS-999") == "there is no changeset by that number"
+        assert told("The tracker's REQ-12 is closed.") == "The tracker's REQ-12 is closed."
+        gone = [
+            client.post("/api/changesets/CS-999/undo", json={}),
+            client.post("/api/actions/ACT-999/followed-up", json={}),
+        ]
+        assert all(r.status_code >= 400 and not ID.search(str(r.json()["detail"])) for r in gone), [
+            r.text for r in gone
+        ]

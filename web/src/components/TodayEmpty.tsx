@@ -5,11 +5,12 @@ import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { readinessOf } from "../lib/ai-ready";
-import { useNextSetupStep, type SetupStep } from "../lib/setup-next";
+import { useNextSetupStep, useSetupFinished, type SetupStep } from "../lib/setup-next";
 import { useWords } from "../lib/wording";
 import { EmptyState } from "../ui/EmptyState";
 import { useCoverage } from "../lib/coverage";
 import { NothingNeedsYou } from "./Coverage";
+import { Failed } from "./RailPanel";
 import { AllClear } from "./TodayAllClear";
 import { MissedOneLine } from "./MissedOne";
 import { SetupSteps } from "./TodaySetup";
@@ -18,8 +19,10 @@ export function TodayEmpty(props: { className?: string; /** The setup steps stil
   const { t } = useWords();
   const status = useQuery({ queryKey: ["status"], queryFn: api.status });
   const setupNext = useNextSetupStep();
+  const finished = useSetupFinished();
   const found = useCoverage();
-  if (!status.data) return null;
+  // Nothing waits, but how the assistant stands couldn't be read: said, never a blank card, and never that nothing needs them.
+  if (!status.data) return status.isError ? <Failed text={t("queue.empty.no_status")} retry={() => void status.refetch()} /> : null;
   if (props.steps)
     return (
       <SetupSteps steps={props.steps} onOpenGuide={props.onContinueSetup}>
@@ -44,7 +47,7 @@ export function TodayEmpty(props: { className?: string; /** The setup steps stil
         className={props.className}
         data-queue-empty="connect"
         text={t("queue.empty.connect")}
-        action={props.onContinueSetup ? { label: t("queue.empty.continue_setup"), onClick: () => props.onContinueSetup?.("ai") } : null}
+        action={props.onContinueSetup ? { label: t(finished ? "queue.empty.add_account" : "queue.empty.continue_setup"), onClick: () => props.onContinueSetup?.("ai") } : null}
       />
     );
   }

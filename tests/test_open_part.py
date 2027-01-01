@@ -5,21 +5,23 @@ it (S-1996). Names come from the fixtures; the messages are made up."""
 from __future__ import annotations
 
 import contextlib
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 
-from engine import held_lapse, proposals, today_queue
+from engine import held_lapse, proposals, record_page, today_queue
 from engine.applier import apply_as_person, pick_owner, release, undo
 from engine.contact_tally import Contact
 from engine.names import People
+from engine.open_items import open_actions
 from engine.storage import Store, StoreError
 from engine.unfiled import unfiled
 from engine.workspace import init_workspace
 from tests.conftest import DEMO_B
-from tests.test_knowledge_records import apply, source
+from tests.test_knowledge_records import _TEST, apply, source
 
 NAME = "Wren Harrow"
+TODAY = date(2026, 10, 9)
 
 
 @pytest.fixture
@@ -87,6 +89,48 @@ def test_a_to_do_for_a_name_nobody_knows_is_made_at_once_with_one_question_about
     release(store, cfg, cs_id, 0, person=who)
     assert ([o["person"] for o in todo(store, action)["owners"]], todo(store, action)["status"]) == ([who], "open")
     assert asked(store) == []
+
+
+def _said_of(store, cfg, action):
+    """What the To-dos list and the to-do's own page say of a name in it that the app is asking about."""
+    row = next(r for r in open_actions(store, cfg, TODAY) if r.id == action)
+    shown = record_page.page(store, "action", action, pm=cfg.workspace.user.person, today=TODAY, cfg=cfg)
+    assert shown["asked_who"] == row.asked_who
+    return row.asked_who
+
+
+def test_a_to_do_whose_owner_is_asked_about_says_the_name_and_the_question_until_it_is_answered(env):
+    """S-3137: who a to-do waits for stands on its page and its row, with the question that settles it."""
+    _, cfg, store = env
+    cs_id, _ = read(store, cfg, add("Order the lanterns", NAME), add("Hang the banner", NAME))
+    (question,) = asked(store)
+    for index in (0, 1):
+        said = _said_of(store, cfg, made(store, cs_id, index))
+        assert said == {"question": question.id, "name": NAME, "part": "owner", "options": []}
+    release(store, cfg, cs_id, 0, person=someone(store, cfg).id)
+    assert _said_of(store, cfg, made(store, cs_id)) is None
+
+
+def test_a_name_that_could_be_people_on_file_offers_each_by_their_name(env):
+    _, cfg, store = env
+    with store.transaction() as tx:
+        both = [tx.create("person", {"full_name": f"Wren {last}"}, _TEST).id for last in ("Harrow", "Example")]
+    cs_id, _ = read(store, cfg, add("Order the lanterns", "Wren"))
+    said = _said_of(store, cfg, made(store, cs_id))
+    assert said["name"] == "Wren"
+    assert {(o["id"], o["name"]) for o in said["options"]} == set(
+        zip(both, ("Wren Harrow", "Wren Example"), strict=True)
+    )
+
+
+def test_a_to_do_for_somebody_asked_about_says_it_is_for_them(env):
+    _, cfg, store = env
+    who = People(store, cfg)
+    mine = store.read().get("person", who.pm).data["full_name"]
+    cs_id, statuses = read(store, cfg, add("Order the lanterns", mine, promised_to=[NAME]))
+    assert statuses == ["applied"]
+    said = _said_of(store, cfg, made(store, cs_id))
+    assert (said["name"], said["part"]) == (NAME, "to")
 
 
 def test_a_question_that_asks_for_an_open_part_is_never_filing_work_as_well(env):

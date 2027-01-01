@@ -13,6 +13,7 @@ import { isLearned, itemsOf, reachWords, sectionsOf, seenWords, usedWords, type 
 import { outsideMark } from "../lib/outside-mark";
 import { useReachNames } from "../lib/reach";
 import { useSettingEdits } from "../lib/use-setting-edits";
+import { cutGroups, usePages } from "../lib/pages";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { LoadFailed } from "../ui/LoadFailed";
@@ -28,6 +29,7 @@ import { RowMenu, type MenuAction } from "./RowMenu";
 import styles from "./Knowledge.module.css";
 
 import { PageHeader } from "../ui/PageHeader";
+import { Paged } from "../ui/Pager";
 const inUse = (item: Item) => item.status === "active";
 
 export function Knowledge(props: { onOpenReview: () => void }) {
@@ -74,8 +76,20 @@ export function Knowledge(props: { onOpenReview: () => void }) {
       <RightInstead entry={place.item} text={place.item.term || place.item.text} said={place.said} onSaid={(entry) => after.said(place.item, entry)} />
     </RowItem>
   );
-  const list = (items: Item[], label: string, as: "follows" | "idle" | "retired" | "setAside") => {
-    const mark = outsideMark(items.map((i) => i.untrusted));
+  // What is followed is one list and what isn't any more is another, each in pages that run through its groups.
+  const following = sections.follows.map(({ group, items }) => ({ group, rows: items }));
+  const past = [
+    { as: "idle" as const, rows: sections.idle },
+    { as: "retired" as const, rows: sections.retired },
+    { as: "setAside" as const, rows: sections.setAside },
+  ].filter((g) => g.rows.length > 0);
+  const rowsIn = (groups: Array<{ rows: Item[] }>) => groups.flatMap((g) => g.rows.map((i) => i.id));
+  const pages = usePages({ keys: rowsIn(following), waiting: loading });
+  const pastPages = usePages({ keys: rowsIn(past), name: "past", waiting: loading });
+  // What is only not used in a while is still in use, so the title says that only when there is some.
+  const pastTitle = t(`knowledge.past.title${sections.idle.length === 0 ? "" : sections.retired.length + sections.setAside.length === 0 ? "_idle" : "_both"}`);
+  const list = (items: Item[], whole: Item[], label: string, as: "follows" | "idle" | "retired" | "setAside") => {
+    const mark = outsideMark(whole.map((i) => i.untrusted));
     return (
       <>
         {mark === "list" && <p className={styles.quiet}>{t("knowledge.outside")}</p>}
@@ -129,12 +143,14 @@ export function Knowledge(props: { onOpenReview: () => void }) {
           {sections.follows.length > 0 && (
             <section className={styles.part} aria-labelledby="knowledge-follows">
               <h2 id="knowledge-follows">{t("knowledge.follows.title")}</h2>
-              {sections.follows.map(({ group, items }) => (
-                <div key={group} className={styles.group}>
-                  <h3>{t(`knowledge.group.${group}`)}</h3>
-                  {list(items, t(`knowledge.group.${group}`), "follows")}
-                </div>
-              ))}
+              <Paged by={pages} label={t("knowledge.follows.title")}>
+                {cutGroups(following, pages).map(({ group, rows, whole }) => (
+                  <div key={group} className={styles.group}>
+                    <h3>{t(`knowledge.group.${group}`)}</h3>
+                    {list(rows, whole.rows, t(`knowledge.group.${group}`), "follows")}
+                  </div>
+                ))}
+              </Paged>
             </section>
           )}
         </>
@@ -147,27 +163,19 @@ export function Knowledge(props: { onOpenReview: () => void }) {
       }} />}
       {!failed && !loading && (sections.idle.length > 0 || sections.retired.length > 0 || sections.setAside.length > 0) && (
         <details className={`more-options ${styles.past}`}>
-          {/* What is only not used in a while is still in use, so the title says that only when there is some. */}
-          <summary>{t(`knowledge.past.title${sections.idle.length === 0 ? "" : sections.retired.length + sections.setAside.length === 0 ? "_idle" : "_both"}`)}</summary>
-          {sections.idle.length > 0 && (
-            <div className={styles.group}>
-              <h3>{t("knowledge.past.idle")}</h3>
-              <p className="hint">{t("knowledge.past.idle_hint", { days: days ?? 0 })}</p>
-              {list(sections.idle, t("knowledge.past.idle"), "idle")}
-            </div>
-          )}
-          {sections.retired.length > 0 && (
-            <div className={styles.group}>
-              <h3>{t("knowledge.past.retired")}</h3>
-              {list(sections.retired, t("knowledge.past.retired"), "retired")}
-            </div>
-          )}
-          {sections.setAside.length > 0 && (
-            <div className={styles.group}>
-              <h3>{t("knowledge.past.set_aside")}</h3>
-              {list(sections.setAside, t("knowledge.past.set_aside"), "setAside")}
-            </div>
-          )}
+          <summary>{pastTitle}</summary>
+          <Paged by={pastPages} label={pastTitle}>
+            {cutGroups(past, pastPages).map(({ as, rows, whole }) => {
+              const title = t(`knowledge.past.${as === "setAside" ? "set_aside" : as}`);
+              return (
+                <div key={as} className={styles.group}>
+                  <h3>{title}</h3>
+                  {as === "idle" && <p className="hint">{t("knowledge.past.idle_hint", { days: days ?? 0 })}</p>}
+                  {list(rows, whole.rows, title, as)}
+                </div>
+              );
+            })}
+          </Paged>
         </details>
       )}
     </section>

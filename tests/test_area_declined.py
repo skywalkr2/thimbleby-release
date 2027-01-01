@@ -261,37 +261,46 @@ def test_a_no_to_an_area_made_of_the_persons_own_mail_blocks_no_other_area_and_t
 
 
 def old_lesson(env, offer: str, senders: str) -> str:
-    """The lesson an earlier version left on a turned-down area, with the person among the senders."""
+    """The lesson an earlier version left on a turned-down area: wider than the No, and naming who the mail is from."""
     _, cfg, store = env
     record = store.read().get("area_offer", offer)
-    text = sides.word(cfg, "areas.declined_lesson").format(interest=record.data["name"])
-    text += " " + sides.word(cfg, "areas.declined_lesson.mail").format(interest=record.data["name"], senders=senders)
+    name = record.data["name"]
+    text = sides.word(cfg, "areas.declined_lesson").format(interest=name)
+    text += f" Mail about it from {senders} isn't something you need tracked."
     with store.transaction() as tx:
         lesson = tx.get("lesson", record.data["lesson"])
         tx.update("lesson", lesson.id, {"text": text}, _ASSISTANT, read_version=lesson.version)
     return record.data["lesson"]
 
 
-def test_a_lesson_already_saved_that_names_the_person_is_set_aside_and_their_no_still_stands(env):
+@pytest.mark.parametrize("mine_too", [True, False], ids=["the person", "a shop"])
+def test_a_saved_lesson_that_says_more_than_the_no_did_is_put_right_and_the_no_still_stands(env, mine_too):
+    """S-2998: turning down an area of orders taught that mail from the shop isn't worth following."""
     _, cfg, store = env
-    offer, change = offer_and_decline(env, mine(env, ("Tune", "Move", "Insure"), "piano for the piano room"), "Piano")
-    wrong = old_lesson(env, offer, my_name(env))
+    items = mine(env, ("Tune", "Move", "Insure"), "piano for the piano room") if mine_too else house_items(store, cfg)
+    offer, change = offer_and_decline(env, items, "Piano")
+    who = my_name(env) if mine_too else "Lantern Store"
+    wrong = old_lesson(env, offer, who)
     offer_mail.settle(store, cfg, NOW)
     view = store.read()
     assert view.get("lesson", wrong).data["status"] == "discarded"
     now_said = view.get("lesson", view.get("area_offer", offer).data["lesson"])
     assert now_said.id != wrong and now_said.data["status"] == "active"
-    assert "Piano" in now_said.data["text"] and my_name(env) not in now_said.data["text"]
-    assert areas.forget_own_senders(store, cfg) == 0, "once"
+    assert "Piano" in now_said.data["text"] and who not in now_said.data["text"]
+    assert "tracked" not in now_said.data["text"] and "an order" in now_said.data["text"]
+    assert areas.narrow_declined_lessons(store, cfg) == 0, "once"
     # Undo of the no takes back what stands in its place too.
     undo_changeset(store, change)
     assert store.read().get("lesson", now_said.id).data["discard_reason"] == UNDONE_REASON
 
 
-def test_a_saved_lesson_about_somebody_else_stays(env):
+def test_a_lesson_the_person_kept_or_worded_stays(env):
     _, cfg, store = env
     offer, _ = offer_and_decline(env, house_items(store, cfg))
-    lesson = store.read().get("area_offer", offer).data["lesson"]
-    assert "Someone" in store.read().get("lesson", lesson).data["text"]
-    assert areas.forget_own_senders(store, cfg) == 0
-    assert store.read().get("lesson", lesson).data["status"] == "active"
+    lesson = old_lesson(env, offer, "Lantern Store")
+    for fields in ({"kept_by": cfg.workspace.user.person}, {"kept_by": None, "text": "Their mail is never for me."}):
+        with store.transaction() as tx:
+            now = tx.get("lesson", lesson)
+            tx.update("lesson", lesson, fields, _ASSISTANT, read_version=now.version)
+        assert areas.narrow_declined_lessons(store, cfg) == 0
+        assert store.read().get("lesson", lesson).data["status"] == "active"

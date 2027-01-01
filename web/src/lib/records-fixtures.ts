@@ -42,7 +42,7 @@ export const person = (id: string, name: string, extra: Partial<S["PersonView"]>
   ...extra,
 });
 
-export const org = (id: string, name: string, people = 0): S["OrganizationView"] => ({ id, version: 1, name, aliases: [], notes: null, people });
+export const org = (id: string, name: string, people = 0): S["OrganizationView"] => ({ id, version: 1, name, aliases: [], notes: null, people, addresses: [], open_items: 0, last_contact: null, can_go: people === 0, can_join: false });
 
 export const unfiledItem = (kind: S["UnfiledItem"]["kind"], id: string, text: string, extra: Partial<S["UnfiledItem"]> = {}): S["UnfiledItem"] => ({
   kind,

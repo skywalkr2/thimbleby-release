@@ -147,7 +147,7 @@ test.describe("Today's right column", () => {
       await openDecision(page);
       await expect(page.locator("[data-inset]")).toHaveCount(1);
       // The button that opened it says Close, and closes it with the cursor still on it.
-      const close = row.getByRole("button", { name: "Close", exact: true });
+      const close = row.getByRole("button", { name: "Hide details", exact: true });
       await expect(close).toHaveCount(1);
       await close.click();
       await expect(opened).toHaveCount(0);

@@ -7,12 +7,13 @@ import type { Page } from "@playwright/test";
 /** The most a page is given to load: the machine may be busy, and the limit is for a page that never comes. */
 export const PAGE_LOAD = { timeout: 20_000 };
 
-/** Waits until the main region is marked ready at the address the page is on now (so a mark left from the screen before does not count). */
+/** Waits until the main region is marked ready at the address the page is on now (so a mark left from the screen before does not count).
+ * What a list holds after a `?` in the address (its tab, its page) is no part of the screen that is waited for. */
 export async function screenReady(page: Page): Promise<void> {
   await page.waitForFunction(
     () => {
       const main = document.getElementById("main");
-      return main !== null && main.getAttribute("data-ready") === location.hash;
+      return main !== null && main.getAttribute("data-ready") === location.hash.split("?", 1)[0];
     },
     undefined,
     PAGE_LOAD,

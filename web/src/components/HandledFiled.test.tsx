@@ -16,7 +16,7 @@ test("each item that left the side question says where it went and who put it th
   const user = userEvent.setup();
   const items = [row("ACT-1"), row("ACT-2", { how: "moved" }), row("FACT-3", { kind: "fact", how: "kept", where: "Home", side: "PRJ-1", others: [SHOP] })];
   const calls = fakeApi({
-    "GET handled/filed": () => ({ page_rows: 25, items }),
+    "GET handled/filed": () => ({ items }),
     "POST filing/wrong-side": () => ({ count: 1, changeset: "CS-9", lesson: null }),
   });
   renderApp(<HandledFiled sideId={null} />);
@@ -34,7 +34,7 @@ test("each item that left the side question says where it went and who put it th
 test("what an answer filed says whose it is, and That's wrong takes the answer back with Undo", async () => {
   const user = userEvent.setup();
   const calls = fakeApi({
-    "GET handled/filed": () => ({ page_rows: 25, items: [row("ACT-1", { how: "known", by: "people", word: "Wren Aldous", again: true }), row("ACT-2", { how: "known", by: "thread" })] }),
+    "GET handled/filed": () => ({ items: [row("ACT-1", { how: "known", by: "people", word: "Wren Aldous", again: true }), row("ACT-2", { how: "known", by: "thread" })] }),
     "POST whose/wrong": () => ({ changeset: "CS-3" }),
     "POST changesets/CS-3/undo": () => ({ restored: [0], skipped: [], kept: [] }),
   });
@@ -50,7 +50,7 @@ test("what an answer filed says whose it is, and That's wrong takes the answer b
 });
 
 test("nothing is drawn when nothing left the side question", async () => {
-  const calls = fakeApi({ "GET handled/filed": () => ({ page_rows: 25, items: [] }) });
+  const calls = fakeApi({ "GET handled/filed": () => ({ items: [] }) });
   renderApp(<HandledFiled sideId={null} />);
   await waitFor(() => expect(calls.some((c) => c.route === "GET handled/filed")).toBe(true));
   expect(screen.queryByText(/Where things were filed/)).toBeNull();

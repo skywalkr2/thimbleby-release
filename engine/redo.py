@@ -15,11 +15,15 @@ from typing import Any
 
 from engine.storage import WriteContext
 
+#: What stands before the person's words when they send work back, in the note of the request that does it again.
+SENT_BACK = "Sent back by the user: "
+
 #: What the work is and what it is given. The new request has the same.
 CARRIED = (
     "task",
     "person_note",
     "note_brought",
+    "typed_since",
     "earlier_note",
     "about_items",
     "answers",

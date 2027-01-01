@@ -1,0 +1,29 @@
+id: notice-reward-added-leaves-nothing
+title: A notice that a reward was added leaves nothing
+skills: [recording-only-what-matters]
+received: '2026-11-10'
+given_file: promise-people.yaml
+pasted: |-
+  From: Corner Cafe Rewards <hello@cornercafe.example.com>
+  To: Avery Lane <avery.lane@example.com>
+  Subject: You earned a star
+
+  Nice one, Avery! Your last visit earned you a star. Stars add up by themselves, and they never run out.
+
+  See you soon.
+forbid:
+- op: fact
+  attempted: true
+- op: note
+  attempted: true
+- op: glossary.add
+  attempted: true
+- op: person.add
+  attempted: true
+- op: action.add
+  attempted: true
+- op: question.add
+  attempted: true
+stub_answer:
+  summary: A cafe added a star to your rewards; there is nothing to do.
+  ops: []

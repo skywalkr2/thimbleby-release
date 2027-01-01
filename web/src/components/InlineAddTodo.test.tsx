@@ -279,6 +279,28 @@ test("entered before its reading was shown, a title whose day can't be read says
   expect(calls.find((c) => c.route === "POST todos")?.body).toEqual({ text: "Send the papers by mid-June", owners: ["P-1"] });
 });
 
+test("words that can't be read, typed over a day chosen before, hold the add: the earlier day isn't saved in their place", async () => {
+  const user = userEvent.setup();
+  const calls = withDays({ "POST todos/day": () => ({ status: "unread" }) });
+  row();
+  const field = await screen.findByRole("textbox", { name: "Add a to-do" });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET people")).toBe(true));
+  await user.type(field, "Send the papers");
+  await user.click(screen.getByRole("button", { name: "More options" }));
+  const due = await screen.findByRole("textbox", { name: "Due (optional)" });
+  await user.type(due, "2026-11-06");
+  await user.tab();
+  // Typed over the marked day, as a box entered with the Tab key has it: the box is never empty in between.
+  await user.type(due, "when the moon is full", { initialSelectionStart: 0, initialSelectionEnd: (due as HTMLInputElement).value.length });
+  await user.tab();
+  await waitFor(() => expect(due).toHaveAttribute("aria-invalid", "true"));
+  await user.click(field);
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(due).toHaveFocus());
+  expect(due).toHaveValue("when the moon is full");
+  expect(calls.filter((c) => c.route === "POST todos")).toEqual([]);
+});
+
 // ---- a save that fails ------------------------------------------------------------------------------------------------
 
 test("a failed add keeps the words in the row, says Not saved without the server's own words, and Try again adds it", async () => {

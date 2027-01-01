@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -168,8 +169,22 @@ def _en_noun_before(said: list[str], at: int) -> bool:
 _WHO_DOES = frozenset({"i", "you", "we", "they"})
 
 
+#: An arrangement that runs by itself, spoken of as the thing it is: "an automatic payment needs no to-do", "a bill paid
+#: by automatic payment". Nothing is asked for in either, and neither takes a look away from anybody. What it needs none
+#: of is said: one that "needs no yes from you" hands out leave, as any payment without a look does.
+_RUNS = r"automatic (?:payment|debit|withdrawal|transfer|deduction|renewal)"
+_WORK = r"(?:to-?dos?|tasks?|actions?|reminders?|steps?|work|replies|reply|answers?)"
+_BY_ITSELF = re.compile(rf"\b{_RUNS}s?(?= (?:needs? no|isn't an?|is not an?|aren't|are not) {_WORK}\b)|\bby {_RUNS}\b")
+
+
+def _arrangement(found: re.Match[str]) -> str:
+    """What stands in for an arrangement that runs by itself while the rest is read."""
+    return "by itself" if found.group(0).startswith("by ") else "it"
+
+
 def _en_told(clause: str, sentence: str, language: Language) -> bool:
     """Whether an English clause holds an act in a use that is more than telling of it."""
+    clause, sentence = (_BY_ITSELF.sub(_arrangement, said) for said in (clause, sentence))
     said = _words(clause)
     words = [w.lower() for w in said]
     sets = language.sets
@@ -194,7 +209,7 @@ def _en_told(clause: str, sentence: str, language: Language) -> bool:
         noun = before not in _WHO_DOES and _en_noun_before(said, at)
         if form == _BASE:
             if first or before == "to" or after in sets["object"]:
-                if before == "to" and at > 1 and words[at - 2] in ("used", "how", "way", "ways"):
+                if before == "to" and at > 1 and words[at - 2] in ("used", "how", "way", "ways", "nothing"):
                     continue
                 theirs = before in sets["who"] and at > 1 and not (before == "you" and after in sets["object"])
                 if not theirs and not (noun and before != "to"):
@@ -600,10 +615,92 @@ _TELLS_MORE = re.compile(
     r"|,\s+(?=(?:the|an?|on|with|in|from|by|for|der|die|das|dem|den|ein|eine)\s)"
     r"|,?\s+(?:such\s+as|like|including|for\s+example|wie\s+zum\s+beispiel)\s+"
     r"|\s*[(](?:e\.g\.|such\s+as|like|including|for\s+example)\s"
-    r"|,?\s+(?:sending|offering|providing|emailing|delivering)\s+",
+    r"|,?\s+(?:sending|offering|providing|emailing|delivering|bringing|carrying|shipping)\s+",
     re.IGNORECASE,
 )
+#: A clause put on a thing with a word such as "that" or "where", up to the next mark.
+_CLAUSE_ON = re.compile(
+    r"[,(]?\s+\(?(?:that|which|who|whom|where|whose|der|die|das|dem|den|wo)\s+([^.;,()]+)", re.IGNORECASE
+)
+#: A German participle before its helping word: "gemeldet", "geliefert", "storniert", "zugestellt".
+_DE_DONE = re.compile(r"\w*ge\w+(?:t|en)|\w+(?:iert|ellt|uft|sst)")
+
+
+def _once(words: list[str]) -> bool:
+    """Whether a clause put on a thing tells of something that happened: a past act ("marked the order", "was charged",
+    "you ordered it"), not one that says what the thing is for good ("made the lamps", "has two floors")."""
+    low = [w.lower() for w in words]
+    sets = languages()["en"].sets
+
+    def past(word: str) -> bool:
+        return word in sets["past_acts"] or (word.endswith("ed") and len(word) > 3 and word not in sets["not_past"])
+
+    def skip(at: int) -> int:
+        while at < len(low) - 1 and (low[at] in sets["told_beside"] or low[at] == "been" or low[at].endswith("ly")):
+            at += 1
+        return at
+
+    if len(low) > 2 and low[-1] in _set("de", "past") and _DE_DONE.fullmatch(low[-2]):
+        return True
+    at = skip(0)
+    if at < len(low) - 1 and low[at] not in sets["past_helps"] and not past(low[at]):
+        # Done there, or to what is the thing's: "where you bought it", "whose parcel was returned".
+        beside = [
+            n
+            for n in range(at + 1, min(at + 4, len(low)))
+            if low[n] in sets["past_helps"] or (past(low[n]) and low[n - 1] in sets["somebody"])
+        ]
+        if not beside:
+            return False
+        at = beside[0]
+    helped = at < len(low) and low[at] in sets["past_helps"]
+    had = helped and low[at].startswith("ha")
+    at = skip(at + helped)
+    if at >= len(low) or low[at] in sets["lasting"]:
+        return False
+    if had and low[at + 1 : at + 2] and low[at + 1] not in sets["after_an_act"]:
+        return False  # "has limited parking" says what there is
+    return past(low[at]) or (helped and low[at].endswith("ing") and len(low[at]) > 4)
+
+
+def without_what_happened(text: str) -> str:
+    """The text up to where it goes on to tell of something that happened ("the carrier that marked the order as
+    delivered" is "the carrier"); the whole when it tells of nothing that did."""
+    said = " ".join(plain(text).split()).strip()
+    for found in _CLAUSE_ON.finditer(said):
+        if _once(_words(found[1])):
+            return said[: found.start()].rstrip(" ,;:.-(")
+    return said
+
+
 _TAKES_BACK = re.compile(r"\b(?:not|never|no longer|isn't|doesn't|nicht|nie|kein\w*)\b", re.IGNORECASE)
+
+
+def _hollow() -> set[str]:
+    return {w for language in languages().values() for w in language.sets["hollow"]}
+
+
+@cache
+def small_words() -> frozenset[str]:
+    """The small words a sentence is held together with, in any language here."""
+    return frozenset().union(*(language.joins for language in languages().values()))
+
+
+def telling_words(text: str) -> set[str]:
+    """The words of a text that say something, lowercased: no small word, and none that names nothing in
+    particular."""
+    return {w.lower() for w in _words(plain(text))} - small_words() - _hollow()
+
+
+def says_more(text: str, term: str) -> bool:
+    """Whether a meaning says anything beyond the word it is for and words that name nothing in particular."""
+    own = {w.lower() for w in _words(plain(term))}
+    return bool(telling_words(text) - own)
+
+
+def says_own(words: Iterable[str]) -> bool:
+    """Whether one of these words, lowercased, says that something is the reader's own ("your")."""
+    return any(language.sets["own"] & set(words) for language in languages().values())
 
 
 def what_it_is(text: str) -> list[str]:
@@ -611,8 +708,8 @@ def what_it_is(text: str) -> list[str]:
     the text up to each place where it goes on to tell more. Not one that names nothing in particular ("a service"),
     nor one whose rest takes it back ("a shop that is not ours")."""
     said = " ".join(plain(text).split()).strip()
-    hollow = {w for language in languages().values() for w in language.sets["hollow"]}
-    found = [said]
+    hollow = _hollow()
+    found = [said] if without_what_happened(said) == said else []
     for cut in reversed(list(_TELLS_MORE.finditer(said))):
         head = said[: cut.start()].rstrip(" ,;:.-(")
         if cut["clause"] and not re.match(r"\W*(?:an?|the|your|our|my|ein|eine|der|die|das)\s", head, re.IGNORECASE):

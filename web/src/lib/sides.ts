@@ -51,7 +51,8 @@ export function setSideChoice(choice: SideChoice): void {
   for (const listener of listeners) listener();
 }
 
-function useStoredChoice(): SideChoice {
+/** What was picked, as it is kept: the same before and after the sides are read, so a list can tell a new pick from a read that came in. */
+export function useStoredChoice(): SideChoice {
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);

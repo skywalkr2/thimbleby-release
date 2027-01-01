@@ -9,7 +9,7 @@ from collections.abc import Callable
 from fastapi import APIRouter, HTTPException
 
 from api.schemas import Ok, UpdateLook
-from engine import app_update, update_offer
+from engine import update_offer, whats_new
 from engine.route_words import said
 from engine.sides import word
 from engine.worker import Events
@@ -63,7 +63,7 @@ def build_update_router(
     @r.post("/updated/seen")
     def seen() -> Ok:
         """The person has seen that the app was updated: its line leaves Today."""
-        app_update.mark_seen(ws)
+        whats_new.mark_seen(ws)
         events.changed()
         return Ok(ok="updated")
 

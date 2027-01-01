@@ -91,7 +91,7 @@ test("a result that arrives in the background does not move the row the person i
 const drawn = () => Array.from(document.querySelectorAll<HTMLElement>("[data-queue-list=needs] [data-line-key]")).map((el) => el.dataset.lineKey);
 const openLine = async (of: Line) => {
   await userEvent.click(within((await screen.findByText(of.text as string)).closest("[data-queue-line]") as HTMLElement).getByRole("button", { name: "Answer" }));
-  await screen.findByRole("button", { name: "Close" });
+  await screen.findByRole("button", { name: "Hide details" });
 };
 
 test("choosing an area with a line open shows that area's lines, and calls none of the others settled or new", async () => {

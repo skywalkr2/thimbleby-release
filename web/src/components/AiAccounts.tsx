@@ -35,7 +35,7 @@ import { useAccountCheck, setAccountCheck } from "../lib/account-checks";
 import { EVERYDAY, HARDER, modelsOf, planFor, useAccountActs, useConfirmAbove } from "../lib/ai-account-acts";
 import { day, monthDay, noReset, wallWhen } from "../lib/dates";
 import { useConnection } from "../lib/connection";
-import { useMoney, useSmallMoney } from "../lib/money";
+import { useCheckCost, useMoney } from "../lib/money";
 import { failedText, problemText } from "../lib/problem";
 import { changedTime, reconcile, type Refreshed } from "../lib/refreshed";
 import { asReference } from "../lib/secret-ref";
@@ -61,6 +61,7 @@ import styles from "./AiAccounts.module.css";
 import { DateField } from "../ui/DateField";
 import { FormField } from "../ui/FormField";
 import { ModelSelect } from "../ui/ModelSelect";
+import { PickOrType } from "../ui/PickOrType";
 import { CheckboxGroup } from "../ui/CheckboxGroup";
 import { Actions } from "../ui/Actions";
 
@@ -108,7 +109,9 @@ export function AiAccounts(props: {
   const endpoints = useQuery({ queryKey: ["ai-endpoints"], queryFn: api.endpoints });
   // What each model can do; a list that didn't load leaves the rows without it.
   const skills = useQuery({ queryKey: ["ai-skills"], queryFn: api.aiSkills });
-  const setup = useQuery({ queryKey: ["setup"], queryFn: api.setup, enabled: props.local === undefined });
+  const setup = useQuery({ queryKey: ["setup"], queryFn: api.setup });
+  // Until the person turns the assistant on, the account that will do the work does none: it is never called in use.
+  const notOn = setup.data?.first_go_given === false;
   const local = props.local ?? setup.data?.local ?? true;
   const offline = useConnection().offline;
   // Settings' own page shows rows in the place of the list while it loads, and a card with Try again when it didn't; a step
@@ -183,6 +186,7 @@ export function AiAccounts(props: {
                 skills={props.compact ? undefined : skills.data?.accounts.find((a) => a.name === account.name)}
                 onCompare={props.onCompare}
                 compact={props.compact}
+                notOn={notOn}
               />
             ))}
           </ul>
@@ -345,6 +349,8 @@ function AccountRow(props: {
   skills?: S["AiAccountSkills"];
   onCompare?: () => void;
   compact?: boolean;
+  /** The person hasn't turned the assistant on yet. */
+  notOn?: boolean;
 }) {
   const { t, tn } = useWords();
   const client = useQueryClient();
@@ -353,7 +359,7 @@ function AccountRow(props: {
   const freshFingerprint = useFreshFingerprint();
   const money = useMoney();
   // What a check costs is said as an amount however small it is ("about $0.0004"), never "under a cent" with no amount.
-  const checkMoney = useSmallMoney();
+  const checkMoney = useCheckCost();
   const confirmAbove = useConfirmAbove();
   const { account, kind } = props;
   const name = accountName(account, kind, t);
@@ -826,7 +832,8 @@ function AccountRow(props: {
           : t("ai_accounts.takes.some", { levels: account.content_levels.join(", ") });
   const priceWords = accountPriceWords(account.price, t, money);
   const metaLine = [covers, isOwnService(kind) ? "" : kind?.name, kindWords, pathWords, takesWords, priceWords, keyEnds].filter(Boolean).join(" · ");
-  const pillTone: PillTone = role === "work" ? "need" : "neutral";
+  const waitsForGo = role === "work" && !!props.notOn;
+  const pillTone: PillTone = role === "work" && !waitsForGo ? "need" : "neutral";
 
   const counts = props.skills ? skillCounts(props.skills.models) : null;
   // Until a kind of work has a result the row says so, with a button to measure, rather than "Good at 0 of 14".
@@ -879,7 +886,6 @@ function AccountRow(props: {
   const modelsChanged = harder.trim() !== "" || Object.entries(models).some(([short, id]) => id.trim() !== (account.models[short] ?? ""));
   const modelsBlank = Object.values(models).some((id) => id.trim() === "");
   const offeredModels = worksNow && modelsChanged && !modelsBlank && modelsOffer.data?.offered === true;
-  const examplesId = `${base}-examples`;
   // A check that stopped on a model the service no longer offers is said in words about the kind of work, never by the
   // model's name, and offers the next model the service's own list says fits, in one step.
   const refusal = result && !result.ok && result.reason === "model_retired" ? result : checkRefusal;
@@ -972,7 +978,7 @@ function AccountRow(props: {
     <>
     <Row
       state={needsYou(stateTone) ? stateTone : undefined}
-      pill={<Pill tone={pillTone}>{t(`ai_accounts.role.${role}`)}</Pill>}
+      pill={<Pill tone={pillTone}>{t(waitsForGo ? "ai_accounts.role.not_on" : `ai_accounts.role.${role}`)}</Pill>}
       title={<span id={`${base}-title`}>{name}</span>}
       aria-labelledby={`${base}-title`}
       meta={
@@ -1200,14 +1206,12 @@ function AccountRow(props: {
               {Object.keys(models).map((short, i) =>
                 typeIt ? (
                   <FormField id={`${base}-model-${short}`} label={modelLabel(short)} key={short}>
-                    <input
+                    <PickOrType
                       id={`${base}-model-${short}`}
                       ref={i === 0 ? firstField : undefined}
-                      type="text"
                       value={models[short]}
-                      autoComplete="off"
-                      list={kind?.model_examples?.length ? examplesId : undefined}
-                      onChange={(e) => setModels({ ...models, [short]: e.target.value })}
+                      choices={kind?.model_examples ?? []}
+                      onChange={(id) => setModels({ ...models, [short]: id })}
                     />
                   </FormField>
                 ) : (
@@ -1228,14 +1232,7 @@ function AccountRow(props: {
               {!(HARDER in account.models) &&
                 (typeIt ? (
                   <FormField id={`${base}-model-new`} label={t("ai_accounts.model_add_harder")}>
-                    <input
-                      id={`${base}-model-new`}
-                      type="text"
-                      value={harder}
-                      autoComplete="off"
-                      list={kind?.model_examples?.length ? examplesId : undefined}
-                      onChange={(e) => setHarder(e.target.value)}
-                    />
+                    <PickOrType id={`${base}-model-new`} value={harder} choices={kind?.model_examples ?? []} onChange={setHarder} />
                   </FormField>
                 ) : (
                   <ModelSelect
@@ -1256,13 +1253,6 @@ function AccountRow(props: {
                   <span>{t("ai_accounts.harder_backup")}</span>
                 </label>
               )}
-              {kind?.model_examples?.length ? (
-                <datalist id={examplesId}>
-                  {kind.model_examples.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-              ) : null}
             </CheckboxGroup>
             <Actions align="end">
               <Button variant="quiet" disabled={busy} onClick={close}>

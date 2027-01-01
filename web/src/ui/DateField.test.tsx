@@ -265,3 +265,32 @@ test("the list of times is a combobox: the arrows move through it at the step, E
   expect(seen.at(-1)).toMatch(/^13:00$/);
   fireEvent.blur(box);
 });
+
+test("words that name no day stay in the box with the reason under them, and typing that went on meanwhile is kept", async () => {
+  fakeApi({});
+  const user = userEvent.setup();
+  const answers: ((day: string | null) => void)[] = [];
+  const Words = () => {
+    const [value, setValue] = useState("");
+    return (
+      <FormField id="w" label="Due">
+        <DateField id="w" value={value} readWords={() => new Promise((resolve) => answers.push(resolve))} onChange={(e) => setValue(e.target.value)} />
+      </FormField>
+    );
+  };
+  renderApp(<Words />);
+  const box = screen.getByRole("textbox", { name: "Due" });
+  await user.type(box, "the blue one");
+  await user.tab();
+  answers[0](null);
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(box).toHaveValue("the blue one");
+  // Put right where it stands, the reason goes, and a late answer about the old words changes nothing.
+  await user.type(box, " please");
+  expect(screen.queryByRole("alert")).toBeNull();
+  await user.tab();
+  await user.type(box, "!");
+  answers[1]("2026-11-20");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(box).toHaveValue("the blue one please!");
+});

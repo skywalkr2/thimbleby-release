@@ -8,7 +8,7 @@
 // narrowed to, or "Not sure"), and an Add button that ends the form; nothing else opens. A save that fails keeps the words in the row
 // and says "Not saved", with Try again.
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
 import { useConnection } from "../lib/connection";
@@ -38,7 +38,8 @@ function rowWords(found: TitleReading, typed: string, t: ReturnType<typeof useWo
   return found.title === typed.split(/\s+/).join(" ") ? read : t("open.inline_add.found_and_title", { read, title: found.title });
 }
 
-export function InlineAddTodo() {
+/** The row that adds a to-do. `onForm` says when its fields open and close: open, its Add is the screen's one filled button. */
+export function InlineAddTodo(props: { onForm?: (open: boolean) => void } = {}) {
   const { t } = useWords();
   const act = useAct();
   const id = useId();
@@ -52,6 +53,12 @@ export function InlineAddTodo() {
   const [more, setMore] = useState(false);
   const fields = useTodoFields();
   const words = text.trim();
+  const formOpen = !!words && more;
+  const { onForm } = props;
+  useEffect(() => {
+    onForm?.(formOpen);
+    return () => onForm?.(false);
+  }, [formOpen, onForm]);
   // The day or the repeat the title says, unless the person dropped that very phrase or gave their own under More options.
   const { reading, ask } = useTitleReading(words);
   const used = (view: TitleReading | null): TitleReading | null => {
@@ -175,7 +182,7 @@ export function InlineAddTodo() {
           {t("addtodo.too_long", { n: over, max: TODO_TEXT_MAX })}
         </span>
       )}
-      {words && more && (
+      {formOpen && (
         <div className={styles.inlineMore} data-inline-more="">
           {fields.main}
           {fields.more}

@@ -4,7 +4,7 @@ Projects and People tables show beside each row. Reads only."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from typing import Any, Literal, get_args, get_origin
 from zoneinfo import ZoneInfo
@@ -21,7 +21,7 @@ from engine.names import render_owner
 from engine.origin import origins
 from engine.records import path_field, ref_fields, soft_ref_paths, values_at
 from engine.texts import long_text_fields
-from engine.who_is import may_change
+from engine.who_is import asked_for_todos, may_change
 
 ACTIVITY_MAX = 60
 # The op the workspace's own start writes its first records with (the person, the personal project).
@@ -34,6 +34,7 @@ _HIDDEN = {
     "ext",
     "aliases",
     "alias_sides",
+    "stands_for",
     "agenda",
     "filed_by",
     "repeat",
@@ -49,6 +50,7 @@ _HOW_KNOWN = {
     "alias_sides",
     "basis",
     "by_kind",
+    "cant_wait",
     "due_by_person",
     "due_check",
     "due_event",
@@ -169,7 +171,7 @@ def page(
             value = display_name(data)  # a delivery's words never carry its tracking number
         details.append({"field": field, "value": value, "type": _type_of(info.annotation), "refs": found})
 
-    actions, questions = _open_with(view, kind, record_id, pm)
+    actions, questions = _open_with(view, kind, record_id, pm, cfg)
     action_origin = origins(view, "action", [a.id for a in actions])
     question_origin = origins(view, "question", [q.id for q in questions])
 
@@ -218,6 +220,7 @@ def page(
         "agenda": _agenda(view, record, today, here),
         "tie": entry_ties.view_of(view, record, here) if kind == "action" else None,
         "repeat": repeats.view_of(data.get("repeat")) if kind == "action" else None,
+        "asked_who": asked_for_todos(view).get(record_id) if kind == "action" else None,
         "earlier_occurrences": repeats.earlier_occurrences(view, record)
         if kind == "action" and (data.get("repeat") or data.get("occurrence_of"))
         else [],
@@ -311,7 +314,7 @@ def _completed(
         return []
     people = {record_id} if kind == "person" else set()
     if kind == "organization":
-        people = {p.id for p in view.list("person") if p.data.get("org") == record_id}
+        people = {p for p, orgs in _at_organizations(view)[0].items() if record_id in orgs}
     found = []
     for a in view.list("action"):
         d = a.data
@@ -387,16 +390,84 @@ def fact_source(view: Any, record: Any, here: Any = None, pm: str | None = None)
     }
 
 
-def _open_with(view: Any, kind: str, record_id: str, pm: str | None = None) -> tuple[list[Any], list[Any]]:
+def _at_organizations(view: Any) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """For each person, the organizations they work for or whose own mail is kept on them (`engine/companies.py`), and
+    the last kind alone."""
+    from engine.organizations import works_for
+
+    there: dict[str, set[str]] = {}
+    mail: dict[str, set[str]] = {}
+    for p in view.list("person"):
+        its_own = {p.data["stands_for"]} if p.data.get("stands_for") else set()
+        if its_own:
+            mail[p.id] = its_own
+        if orgs := works_for(p.data) | its_own:
+            there[p.id] = orgs
+    return there, mail
+
+
+def open_by_organization(view: Any, pm: str | None, cfg: Any | None = None) -> dict[str, tuple[list[Any], list[Any]]]:
+    """The open actions and questions with each organization that has any, in one pass however many there are: what its
+    people own or are asked, and what the person owes the company itself, never what they owe each of its people. With
+    `cfg`, an organization on one side has only what is open there: what is on another side is never counted or listed
+    with it, whoever owes it."""
+    there, mail = _at_organizations(view)
+    on_its_side = _on_its_side(view, cfg)
+    found: dict[str, tuple[list[Any], list[Any]]] = {}
+    for a in view.list("action"):
+        d = a.data
+        if d.get("status") not in ("open", "held"):
+            continue
+        owners = {o.get("person") for o in d.get("owners") or []}
+        orgs = {o for p in owners for o in there.get(p, ())}
+        if pm and pm in owners:
+            orgs |= {o for p in {*(d.get("promised_to") or []), d.get("asker")} for o in mail.get(p, ())}
+        for org in orgs:
+            if on_its_side(org, "action", a.id):
+                found.setdefault(org, ([], []))[0].append(a)
+    for q in view.list("question"):
+        if q.data.get("status") in ("open", "sent"):
+            for org in there.get(q.data.get("to"), ()):
+                if on_its_side(org, "question", q.id):
+                    found.setdefault(org, ([], []))[1].append(q)
+    for actions, _ in found.values():
+        actions.sort(key=_by_due)
+    return found
+
+
+def _on_its_side(view: Any, cfg: Any | None) -> Callable[[str, str, str], bool]:
+    """Whether an item may stand with an organization: they share a side, or one of the two is on none that is known."""
+    from engine import organizations, provenance
+
+    held: dict[str, frozenset[str]] = {}
+
+    def asks(org: str, kind: str, item: str) -> bool:
+        if cfg is None:
+            return True
+        if org not in held:
+            record = view.get("organization", org)
+            held[org] = organizations.sides_of(view, cfg, record) if record is not None else frozenset()
+        return not held[org] or not provenance.elsewhere(held[org], provenance.sides_of_item(view, cfg, kind, item))
+
+    return asks
+
+
+def _by_due(a: Any) -> tuple[bool, str, str]:
+    return a.data.get("due") is None, str(a.data.get("due") or ""), a.data["text"]
+
+
+def _open_with(
+    view: Any, kind: str, record_id: str, pm: str | None = None, cfg: Any | None = None
+) -> tuple[list[Any], list[Any]]:
     """Open actions and questions with this person, in this project (or organization's people). On the page of the
     person themselves, what the app asks about its own connections is left out (it is a line on Today, not a question
     for them), and so is a question that holds an item until they say who (it is answered on the item, and is not in
     the Questions tab either), so the page and the tab count the same questions."""
     if kind not in ("person", "organization", "project"):
         return [], []
-    people = {record_id} if kind == "person" else set()
     if kind == "organization":
-        people = {p.id for p in view.list("person") if p.data.get("org") == record_id}
+        return open_by_organization(view, pm, cfg).get(record_id, ([], []))
+    people = {record_id} if kind == "person" else set()
     actions, questions = [], []
     for a in view.list("action"):
         d = a.data
@@ -405,11 +476,7 @@ def _open_with(view: Any, kind: str, record_id: str, pm: str | None = None) -> t
         owners = {o.get("person") for o in d.get("owners") or []}
         # Open with a person is what they own and what the person owes them (a promise made to them, a reply they asked
         # for): one list, so nothing has to be said again beside it.
-        owed = (
-            bool(pm)
-            and pm in owners
-            and (kind == "person" and (record_id in (d.get("promised_to") or []) or d.get("asker") == record_id))
-        )
+        owed = bool(pm) and pm in owners and bool(people & {*(d.get("promised_to") or []), d.get("asker")})
         if (people & owners) or owed or (kind == "project" and d.get("project") == record_id):
             actions.append(a)
     for q in view.list("question"):
@@ -423,7 +490,7 @@ def _open_with(view: Any, kind: str, record_id: str, pm: str | None = None) -> t
             continue
         if d.get("to") in people or (kind == "project" and record_id in (d.get("projects") or [])):
             questions.append(q)
-    actions.sort(key=lambda a: (a.data.get("due") is None, str(a.data.get("due") or ""), a.data["text"]))
+    actions.sort(key=_by_due)
     return actions, questions
 
 
@@ -446,6 +513,8 @@ def _activity(
     (`made`), with every value written in the change that made it folded in: "added", or "setup" for what the workspace
     was started with. The app's own work on what it holds is bookkeeping, and so is a person's own organization set to
     one their same change just made; neither is an entry. The same change made twice within a minute is one."""
+    from engine import organization_same, person_same
+
     entries: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     related = [("action", a.id) for a in actions] + [("question", q.id) for q in questions]
     if kind == "project":
@@ -475,8 +544,12 @@ def _activity(
         found = view.get("question", question, include_deleted=True)
         return question_sent.unsent(found.data, pm) if found is not None else None
 
-    for ref_kind, ref_id in [(kind, record_id), *related]:
+    # What happened to an entry that turned out to be this organization happened to it.
+    was = [o.id for o in person_same.entries_of(view, record_id, kind)] if kind == "organization" else []
+    for ref_kind, ref_id in [(kind, record_id), *((kind, o) for o in was), *related]:
         rows = changes_for_person(view, ref_kind, ref_id, second_move_days, here)
+        if ref_id != record_id:  # two entries becoming one is said once, on the one that stayed
+            rows = [r for r in rows if r["op"].partition("#")[0] != organization_same.OP]
         making = {r["changeset"] for r in rows if r["version"] == 1 and r.get("changeset")}
         made = False
         for row in rows:

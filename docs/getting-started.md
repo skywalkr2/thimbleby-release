@@ -172,13 +172,13 @@ no AI account there is nothing to wait for, and this screen is passed by.
 ### People
 
 Optional. If your mail is read, the assistant adds the people you write to; take out anyone who doesn't belong, and say how the others relate to
-you. You can add someone by hand or paste a list. Skipping is fine: the assistant asks about names it doesn't recognize.
+you and, if you named a job or a business, which side each belongs to. You can add someone by hand or paste a list. Skipping is fine: the assistant asks about names it doesn't recognize.
 
 *Cost: nothing* to add people yourself.
 
 ### Backups
 
-Choose a cloud drive the app found, or **Choose another folder…** for a USB drive or a network folder. The app checks the
+Choose a cloud drive the app found, or **Choose another folder…** for any folder in a cloud drive, on a USB drive or on a network drive. The app checks the
 folder first: it must be there, outside the workspace, and writable. It then shows a backup key, once: save it in a password
 manager, because without it the backups can't be opened. The first backup is made when you press **I've saved it**.
 
@@ -187,7 +187,7 @@ manager, because without it the backups can't be opened. The first backup is mad
 ### Done
 
 The last screen lists what was set up and what you skipped, each skipped item with a **Set up** button that takes you back
-to it. Optional extras are in Settings. It also links to **What this alpha doesn't do yet**.
+to it. Optional extras are in Settings.
 
 Press **Go to Today**.
 
@@ -215,7 +215,8 @@ You can also press **Hand something in** (or the `n` key) at any time to paste a
 ## If you closed the walkthrough, or want to change something
 
 - On Today, the **Setup** line shows how far you are and has **Continue setup**.
-- **Help** has **Setup guide**, and **Settings**, under You, has **Run setup again (keeps what you have)**.
+- While a step is left, **Help** has **Setup guide**, and **Settings**, under You, has **Run setup again (keeps what you have)**.
+  Once setup is finished both are gone: nothing is left to set up.
 - Everything the walkthrough sets is also in **Settings** (You, Your business, AI and spending, Connections, Backups and Add-ons) and in **People** and **Projects** in the side menu.
 
 ## If something does not work

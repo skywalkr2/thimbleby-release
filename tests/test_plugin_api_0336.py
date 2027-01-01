@@ -2,6 +2,8 @@
 wasn't allowed, says at once (and once) when the service refuses to renew it, withdraws access on sign-out, keeps the
 service's refusal code, and has a setup step of its own."""
 
+import base64
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -164,6 +166,11 @@ def test_a_sign_in_from_the_apps_window_is_answered_there_and_the_browser_is_tol
     page = browser.get(f"{api}/sign-ins/callback", params={"state": state, "code": "good"})
     assert page.status_code == 200 and "You're signed in" in page.text
     assert "refresh" not in page.text and "href" not in page.text  # nothing that leads into the app
+    # It has the app's look (S-3111), by the one style its own policy allows; nothing else may load or run on it.
+    policy = page.headers["content-security-policy"]
+    style = page.text.split("<style>")[1].split("</style>")[0]
+    assert base64.b64encode(hashlib.sha256(style.encode()).digest()).decode() in policy
+    assert policy.startswith("default-src 'none'") and "unsafe" not in policy
     told = c.get(f"{api}/sign-ins/outcome/{ticket}").json()
     assert told["outcome"] == "done" and told["name"] == "p18/service"
     assert c.get(f"{api}/sign-ins").json()[0]["account"] == "Pat at example"

@@ -47,7 +47,7 @@ export function AccountReadEvery(props: { sources: Source[]; account: string }) 
 
   return (
     <div className={styles.readEvery} data-card-read-every="">
-      <span>{said}</span>
+      <span>{open ? t("connection.read_every_how") : said}</span>
       {!open && (
         <Button variant="quiet" size="sm" className={styles.change} aria-expanded={false} aria-label={t("connection.read_every_change_named", { account: props.account })} onClick={() => setOpen(true)}>
           {t("connection.change")}

@@ -1,10 +1,11 @@
 // The two fields of the person panel that are a choice rather than free text (design 7.12). Who they are to you is a list of the
 // usual relations, with Other for the person's own words; a relation saved before as free text still shows, as Other with its words.
-// A role stays typed, with the roles already used by people on the sides in view offered beside it to pick from.
+// A role is picked from the roles already used by people on the sides in view, or typed when it is a new one.
 import { useState } from "react";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { FormField } from "../ui/FormField";
+import { PickOrType } from "../ui/PickOrType";
 import { Select } from "../ui/Select";
 import styles from "./PersonForm.module.css";
 
@@ -56,21 +57,12 @@ export function RelationField(props: { id: string; label: string; hint?: string;
   );
 }
 
+/** A person's role: one of those already in use, or a new one typed in. The line about picking one shows only when there is one to pick. */
 export function RoleField(props: { id: string; label: string; hint?: string; value: string; onChange: (v: string) => void; used: string[] }) {
-  const { t } = useWords();
+  const hint = props.used.length > 0 ? props.hint : undefined;
   return (
-    <FormField id={props.id} label={props.label} hint={props.hint}>
-      <input id={props.id} type="text" value={props.value} autoComplete="off" aria-describedby={props.hint ? `${props.id}-hint` : undefined} onChange={(e) => props.onChange(e.target.value)} />
-      {props.used.length > 0 && (
-        <Select aria-label={t("person.role.used")} value="" onChange={(e) => e.target.value && props.onChange(e.target.value)}>
-          <option value="">{t("person.role.used_none")}</option>
-          {props.used.map((r) => (
-            <option key={r} value={r}>
-              {r}
-            </option>
-          ))}
-        </Select>
-      )}
+    <FormField id={props.id} label={props.label} hint={hint}>
+      <PickOrType id={props.id} value={props.value} onChange={props.onChange} choices={props.used} aria-describedby={hint ? `${props.id}-hint` : undefined} />
     </FormField>
   );
 }

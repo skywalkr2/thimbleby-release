@@ -186,8 +186,9 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
     def new_person(qid: str, body: NewPersonIn) -> NewPersonDone:
         """Answer a "Who is this?" question with a new person, saved as the person's own with Undo. An organization no
         record has is added with them, the held items waiting on the name go ahead, and a routed correction is
-        recorded naming the new person. Its Undo takes back the answer first
-        (`POST /questions/{qid}/answer/undo`), then the changes in `undo`."""
+        recorded naming the new person. With `sides` they are put on those sides in the same step, which files what
+        waited to know it. Its Undo takes back `placed` first, then the answer (`POST /questions/{qid}/answer/undo`),
+        then the changes in `undo`."""
         need("question", qid)
         done = guard(lambda: add_new_person(store, cfg, ws, qid, NewPersonForm(**body.model_dump())))
         events.wrote()
@@ -198,6 +199,8 @@ def build_correction_router(ws: Workspace, cfg: Config, store: Store, events: Ev
             changeset=done.changeset,
             released=done.released,
             filled=done.filled,
+            placed=done.placed,
+            filed=done.filed,
         )
 
     @r.post("/changesets/{cs_id}/ops/{index}/part-of")

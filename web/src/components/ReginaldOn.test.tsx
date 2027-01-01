@@ -1,5 +1,4 @@
 import "@testing-library/jest-dom/vitest";
-import userEvent from "@testing-library/user-event";
 import { screen } from "@testing-library/react";
 import type { S } from "../lib/api";
 import { fakeApi, renderApp } from "../test-utils";
@@ -49,14 +48,9 @@ test("an account whose check passed but whose model has no price still says Pric
   expect(screen.queryByText(/to read and/)).toBeNull();
 });
 
-test("rates that differ by kind of work open in place before Turn on, with no model named (S-0918)", async () => {
+test("rates that differ by kind of work are said to differ before Turn on, and listed only on the account's own row above (S-3108)", async () => {
   open({ kind: "priced", varies: true, uses: [{ tiers: ["routine"], input_per_million: 1, output_per_million: 5 }, { tiers: ["deep"], input_per_million: 3, output_per_million: 15 }] });
   expect(await screen.findByText("Main: Price differs by kind of work")).toBeInTheDocument();
-  const button = screen.getByRole("button", { name: "See the rate for each kind of work" });
-  expect(button).toHaveAttribute("aria-expanded", "false");
-  await userEvent.setup().click(button);
-  expect(button).toHaveAttribute("aria-expanded", "true");
-  expect(screen.getByText("everyday work: $1.00 to read and $5.00 to write, per million text units")).toBeInTheDocument();
-  expect(screen.getByText("harder work: $3.00 to read and $15.00 to write, per million text units")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "See the rate for each kind of work" })).toBeNull();
   expect(document.body.textContent).not.toMatch(/model-a/);
 });

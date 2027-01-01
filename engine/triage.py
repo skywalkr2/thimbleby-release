@@ -276,7 +276,7 @@ def classify_placed(store: Any, cfg: Any, change: dict[str, Any]) -> tuple[dict[
     """`classify`, and whether a rule says the mail is personal. Personal mail is never set aside: such a rule closes
     nothing and keeps the mail with the assistant (so no later sorting sets it aside), and the caller files the mail
     under the Personal project."""
-    from engine import mail_project
+    from engine import mail_project, own_conversations
 
     found = matchers(store)
     kept = False
@@ -311,6 +311,8 @@ def classify_placed(store: Any, cfg: Any, change: dict[str, Any]) -> tuple[dict[
         return closed, kept, False
     if kept or not change.get("message"):
         return None, kept, False
+    if own_conversations.wrote_in(store.read(), cfg, change):
+        return None, True, False  # what the person sent, or what may be the answer they wait for
     if mail_project.letter_about(store, cfg, change):
         return None, True, False  # somebody wrote to the person about their own work: it reaches them
     if cfg.watch.sorting == "ai":

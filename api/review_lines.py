@@ -78,14 +78,14 @@ def _as_asked(view: Any, line: Any) -> Any:
 
 def _with_way_on(view: Any, item: Any) -> Any:
     """A row that could not be recorded, with the message it was found in, the words it rests on, and the to-do it would
-    have changed, so the person can do it from the row."""
+    have changed or that is there already in the same words, so the person can do it from the row."""
     op, request = _op(view, item), view.get("request", item.request) if item.request else None
     about = view.get("action", op["id"]) if str(op.get("op")).startswith("action.") and op.get("id") else None
     return replace(
         item,
         quote=(op.get("evidence") or {}).get("quote") or None,
         evidence_source=(request.data.get("source") if request else None) or None,
-        made=f"action:{about.id}" if about else None,
+        made=f"action:{about.id}" if about else item.made,
     )
 
 

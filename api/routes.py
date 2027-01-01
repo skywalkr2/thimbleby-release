@@ -78,6 +78,9 @@ from api.schemas import (
     DropDone,
     DropNotesView,
     EndingAnswer,
+    EndingLeft,
+    EndingsAnswer,
+    EndingsDone,
     EntryTodoMade,
     FieldView,
     FileChanged,
@@ -215,6 +218,10 @@ from api.schemas import (
     RuleAnswer,
     RuleAnswered,
     SaidRecordView,
+    SameOrganizationChoice,
+    SameOrganizationJoin,
+    SameOrganizationJoined,
+    SameOrganizationPreview,
     SendBack,
     SentCounts,
     SentText,
@@ -273,6 +280,7 @@ from api.scoped import read_scoped, waits_outside
 from engine import (
     acquisition,
     act_sides,
+    answer_about_mail,
     answer_groups,
     answer_hold,
     area_readers,
@@ -291,10 +299,13 @@ from engine import (
     meeting_dates,
     meeting_prep,
     message_copies,
+    message_endings,
     name_asks,
     new_terms,
+    not_added,
     offer_mail,
     open_items,
+    organization_same,
     own_edits,
     own_repeats,
     people_to_add,
@@ -310,6 +321,7 @@ from engine import (
     rule_contradiction,
     safe_lists,
     said_records,
+    same_name,
     submission,
     to_you,
     typed_rule,
@@ -379,7 +391,7 @@ from engine.names import People, render_owner
 from engine.next_steps import add_project as add_held_project
 from engine.next_steps import unfile_missing
 from engine.ops import StageMoveOp
-from engine.origin import origins, whose_words
+from engine.origin import origins, read_from_note_alone, typed_alone, whose_words
 from engine.owners import suggest_owner
 from engine.plugin_api import CORE_LINE_ACTIONS
 from engine.plugin_host import check_about
@@ -795,12 +807,12 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
             if start is None and fields.get("due"):
                 start = guard(lambda: date.fromisoformat(str(fields["due"])))
             ops.append(repeat_op(store, cfg, body.id, body.repeat.phrase, start))
-        cs_id = guard(lambda: apply_as_person(store, cfg, ops, "Changed on screen", all_or_nothing=True))
+        cs_id = guard(lambda: apply_as_person(store, cfg, ops, "Changed", all_or_nothing=True))
         saved = store.read().get("changeset", cs_id).data["ops"][0]["status"] == "applied"
         if saved and body.kind == "action" and "notes" in body.fields and before is not None:
             added = _added_text(before.data.get("notes"), body.fields["notes"])
-            # The field doesn't say which words were pasted into it, so a far-reaching step from them asks.
-            hand_note(("action", body.id), added, "notes_edited", brought=True)
+            # Unless it is said that they were typed, a far-reaching step from the words added asks.
+            hand_note(("action", body.id), added, "notes_edited", brought=body.brought is not False)
         wrote()
         return Applied(changeset=cs_id)
 
@@ -850,8 +862,14 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         if state is None:
             return HandoverView(state="clear", folder_set=folder_set, last_checked=checked)
         if state[0] == "unreadable":
-            return HandoverView(state="unreadable", problem=state[1], folder_set=folder_set, last_checked=checked)
-        found = handover.situation(ws, cfg) if state[0] != "taken" else None
+            return HandoverView(
+                state="unreadable",
+                problem=state[1],
+                chosen="here" if handover.chosen_unread(ws) else None,
+                folder_set=folder_set,
+                last_checked=checked,
+            )
+        found = handover.situation(ws, cfg) if state[0] not in ("taken", "newer") else None
 
         def side(entry: Any) -> HandoverSideView | None:
             if entry is None:
@@ -903,7 +921,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         if not worker.sync_held:
             raise HTTPException(status_code=409, detail=said("routes.no_copy_choice"))
         try:
-            handover.choose(ws, cfg, body.which)
+            (handover.choose_unread if worker.sync_unreadable else handover.choose)(ws, cfg, body.which)
         except handover.Refused as err:
             raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         changed()
@@ -1928,16 +1946,20 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
     def sorting_cost_of_a_day() -> SortingCostView:
         """About what the assistant's sorting costs a typical day of mail, shown beside the switch that turns it on."""
         from engine import sorting_cost
+        from engine.ai import spending
         from engine.ai.router import Router
 
         live = current()
         found = sorting_cost.cost_of_a_day(ws, store, live, Router(live, store, env=os.environ))
+        day_usd, days = spending.usual_day(store, live, worker.now()) or (None, 0)
         return SortingCostView(
             kind=found.kind,
             messages=found.messages,
             runs=found.runs,
             estimate_usd=found.estimate_usd,
             measured=found.measured,
+            day_usd=day_usd,
+            days=days,
         )
 
     @r.get("/knowledge/person-look-cost")
@@ -2071,7 +2093,9 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                 side_name=sides.side_name_of(store.read(), cfg, n.data.get("project")),
                 created_at=filed.get(n.id),
                 trust=n.data.get("trust", "trusted"),
-                words=words.get(n.data.get("source") or ""),
+                words="own"
+                if words.get(n.data.get("source") or "") == "pasted" and typed_alone(store.read(), n, cfg.language)
+                else words.get(n.data.get("source") or ""),
             )
             for n in notes
         ]
@@ -2457,7 +2481,9 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                     status=cs.data["status"],
                     reviewed=cs.data["reviewed"],
                     trust=cs.data["trust"],
-                    words=whose_words(
+                    words="own"
+                    if source is not None and not source.get("watched") and read_from_note_alone(d, cs.data)
+                    else whose_words(
                         source,
                         source_text(ws, store, d.get("source"))
                         if details
@@ -2578,7 +2604,9 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         stays, and a `dismissed` signal is recorded. Undo is POST /api/changesets/bring-back."""
         for cs_id in body.changesets:
             need("changeset", cs_id)
-        found = guard(lambda: review_batches.dismiss(store, body.changesets, worker.now()))
+        found = guard(
+            lambda: review_batches.dismiss(store, body.changesets, worker.now(), only_read=bool(body.only_read))
+        )
         wrote()
         return BatchDismissed(changesets=found.changesets, signals=found.signals)
 
@@ -2614,7 +2642,11 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
     @r.post("/changesets/{cs_id}/send-back")
     def sendback(cs_id: str, body: SendBack) -> Requeued:
         need("changeset", cs_id)
-        new = guard(lambda: send_back(store, cs_id, body.note, undo_first=body.undo_first, ops=body.ops))
+        new = guard(
+            lambda: send_back(
+                store, cs_id, body.note, undo_first=body.undo_first, ops=body.ops, brought=bool(body.brought)
+            )
+        )
         wrote()
         worker.poke()
         return Requeued(request=new)
@@ -2653,7 +2685,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         if typed_rule.is_held_for(held):
             guard(lambda: typed_rule.save(store, cfg, cs_id, index, body.text, ws=ws))
         elif (held.get("op") or {}).get("op") == "project.add":
-            guard(lambda: add_held_project(store, cfg, cs_id, index, ws=ws))
+            guard(lambda: add_held_project(store, cfg, cs_id, index, ws=ws, side=body.side))
         else:
             guard(lambda: release(store, cfg, cs_id, index, person=body.person, ws=ws, organization=body.organization))
         # The same person named by other messages is answered with it, so none of those is left waiting; so is the same
@@ -2694,6 +2726,19 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
             acts=drafted.acts,
             notes=DropNotesView.of(drafted.notes(People(store, cfg))),
         )
+
+    @r.post("/changesets/{cs_id}/endings")
+    def answer_endings(cs_id: str, body: EndingsAnswer) -> EndingsDone:
+        """Answer the endings one message asks for at once: each step in `close` is closed as its own yes would, each in
+        `keep` stays open as its own no would leave it, with the same correction. A step that isn't an ending of this
+        change refuses the whole answer; one that can't take its answer any more is left and named, and the others go
+        on. Undo takes back each step (`unrelease`, `undecline`)."""
+        need("changeset", cs_id)
+        done = guard(
+            lambda: message_endings.answer(store, cfg, People(store, cfg), cs_id, body.close, body.keep, ws=ws)
+        )
+        wrote()
+        return EndingsDone(closed=done.closed, kept=done.kept, left=[EndingLeft(**each) for each in done.left])
 
     @r.get("/changesets/{cs_id}/ops/{index}/project-ending")
     def project_ending(cs_id: str, index: int) -> ProjectEndingView:
@@ -2831,10 +2876,12 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
     @r.post("/questions/{qid}/answer/undo")
     def answer_undo(qid: str) -> Ok:
         """Take back who the person said a name is, or that it is a business: what the answer did in every message it
-        settled is as it was, and each question is asked again. Refused, with nothing taken back, when something it did
+        settled is as it was, and each question is asked again. An answer that had its message read again is taken back
+        too, with what came of that reading. Refused, with nothing taken back, when something it did
         was changed since."""
         need("question", qid)
-        guard(lambda: name_asks.take_back(store, qid))
+        about_mail = answer_about_mail.reads(store.read(), qid)
+        guard(lambda: (answer_about_mail if about_mail else name_asks).take_back(store, qid))
         wrote()
         return Ok(ok=qid)
 
@@ -2879,6 +2926,12 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         else:
             if not words:
                 raise HTTPException(status_code=422, detail=said("routes.write_answer"))
+            if not brought:
+                read = guard(lambda: answer_about_mail.answer(store, cfg, qid, body.text or "", brought=body.brought))
+                if read is not None:  # the message it is about is read again with the answer, in place of a note
+                    wrote()
+                    worker.poke()
+                    return Noted(ok=qid, request=read, reads_again=True)
 
             def do() -> None:
                 with store.transaction() as tx:
@@ -3487,6 +3540,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                 is_pm=p.id == pm,
                 track_only=bool(p.data.get("track_only")),
                 unlisted=p.data.get("unlisted") or None,
+                stands_for=p.data["stands_for"] if p.data.get("stands_for") in orgs else None,
                 added_after=p.data.get("added_after"),
                 is_new=person_look.is_new(p.data) or None,
                 says_added=person_look.says_added(p.data, today) or None,
@@ -3875,7 +3929,8 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         if {"full_name", "first_name", "aliases"} & changes.keys():
             changes["name_verified"] = True  # the person wrote the spelling
         if body.full_name and _existing(store.read(), "person", pid).data.get("unlisted"):
-            changes["unlisted"] = False  # named by the person: one of their people from now on
+            # Named by the person: one of their people from now on, and no longer a company they took off their list.
+            changes |= {"unlisted": False, "stands_for": None}
         if not adding and not taking:
             now = None
             if read is not None:
@@ -4342,8 +4397,12 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
 
     @r.get("/organizations")
     def organizations() -> list[OrganizationView]:
-        """The organizations people work for, by name."""
-        from engine import sides
+        """The organizations people work for and the companies the person deals with, by name."""
+        with store.read_scope():
+            return _organizations()
+
+    def _organizations() -> list[OrganizationView]:
+        from engine import companies, sides
 
         view = store.read()
         own = {s.organization: s for s in sides.side_list(view, cfg) if s.organization}
@@ -4358,6 +4417,9 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                 counted |= {by_side[side] for side in held if side in by_side}
             for org_id in counted:
                 count[org_id] = count.get(org_id, 0) + 1
+        dealt = companies.dealings(view, cfg, People(store, cfg), worker.now())
+        joinable = organization_same.can_join(view, cfg)
+        beside = same_name.apart(view, cfg, view.list("organization"))
         found = [
             OrganizationView(
                 id=o.id,
@@ -4366,6 +4428,12 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                 aliases=o.data.get("aliases", []),
                 notes=o.data.get("notes"),
                 people=count.get(o.id, 0),
+                addresses=dealt[o.id].addresses,
+                open_items=dealt[o.id].open_items,
+                last_contact=dealt[o.id].last_contact,
+                can_go=dealt[o.id].can_go,
+                can_join=o.id in joinable,
+                apart=beside.get(o.id),
                 side=own[o.id].project if o.id in own else None,
                 side_kind=own[o.id].kind if o.id in own else None,
             )
@@ -4413,10 +4481,71 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
 
     @r.post("/organizations/{oid}/remove")
     def remove_organization(oid: str) -> Ok:
+        """Take an organization off the list, with Undo. Whom the assistant put under a company goes back to working
+        nowhere in the same change; one with somebody the person put there is refused."""
+        from engine import companies
+        from engine.applier import apply_as_person
+
         need("organization", oid)
-        guard(lambda: _remove(store, "organization", oid))
+        ops = companies.take_off_ops(store.read(), oid)
+        if len(ops) < 2:
+            guard(lambda: _remove(store, "organization", oid))
+        else:
+            named = store.read().get("organization", oid).data["name"]
+            guard(lambda: apply_as_person(store, cfg, ops, f"Removed {named}", edit_signals="none"))
         wrote()
         return Ok(ok=oid)
+
+    @r.get("/organizations/{oid}/same")
+    def same_organization_choices(oid: str) -> list[SameOrganizationChoice]:
+        """The organizations this one may be joined with: those on its side, and those on none."""
+        from engine import companies
+
+        need("organization", oid)
+        view = store.read()
+        mail = companies.entries(view)
+        return [
+            SameOrganizationChoice(
+                id=o.id,
+                name=o.data["name"],
+                addresses=[v for p in mail.get(o.id, []) for v in all_values(p.data.get("how_to_reach")) if "@" in v],
+            )
+            for o in organization_same.choices(view, cfg, oid)
+        ]
+
+    @r.get("/organizations/{oid}/same/{other}")
+    def same_organization_preview(oid: str, other: str) -> SameOrganizationPreview:
+        """What joining `other` into this organization would do, and why it can't be done when it can't. Changes
+        nothing."""
+        found = guard(lambda: organization_same.preview(store, cfg, oid, other))
+        return SameOrganizationPreview(
+            stays=oid,
+            stays_name=found.stays.data["name"],
+            stays_version=found.stays.version,
+            goes=other,
+            goes_name=found.goes.data["name"],
+            goes_version=found.goes.version,
+            problem=found.problem,
+            people=found.people,
+            todos=found.todos,
+            questions=found.questions,
+            names=found.names,
+            lost_notes=found.lost_notes,
+            approved=found.approved,
+        )
+
+    @r.post("/same-organization/join")
+    def same_organization_join(body: SameOrganizationJoin) -> SameOrganizationJoined:
+        """Make one organization of two, as the person's own change: everything that names `goes` names `stays`, and
+        `goes` is removed. Undo brings both back. Refused when either changed since the preview."""
+        change = guard(
+            lambda: organization_same.join(
+                store, cfg, body.stays, body.goes, stays_version=body.stays_version, goes_version=body.goes_version
+            )
+        )
+        wrote()
+        named = store.read().get("organization", body.stays).data["name"]
+        return SameOrganizationJoined(changeset=change, organization=body.stays, name=named)
 
     @r.post("/organizations/{oid}/restore")
     def restore_organization(oid: str) -> Ok:
@@ -4441,7 +4570,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         meant = {p.id: describe(view, "project-status", p.data.get("status")) for p in listed}
         groups = set(sides.side_ids(view, cfg))
         spent = spent_by_project(store)
-        from engine import project_health
+        from engine import dated_facts, project_health
         from engine.open_items import open_actions as _open_actions
 
         today = datetime.now(zone_of(cfg)).date()
@@ -4449,6 +4578,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         for row in _open_actions(store, cfg, today, light=True):
             if row.state == "overdue" and row.project:
                 late[row.project] = late.get(row.project, 0) + 1
+        finished = dated_facts.finished_projects(view, today)
         health = {
             p.id: project_health.read(
                 meaning=meant[p.id].meaning,
@@ -4457,6 +4587,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
                 target=str(p.data["target"]) if p.data.get("target") else None,
                 today=today,
                 quiet_after_weeks=cfg.workspace.project.quiet_weeks,
+                finished=p.id in finished,
             )
             for p in listed
         }
@@ -4573,7 +4704,7 @@ def build_router(ws: Workspace, cfg: Config, store: Store, events: Events, worke
         if person is None:
             raise HTTPException(status_code=409, detail=said("routes.say_who_you_are"))
         op = {"op": "project.role", "project": prj, "person": person, "role": body.role}
-        cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Set a role on screen"))
+        cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Set a role"))
         wrote()
         return Applied(changeset=cs_id)
 
@@ -4853,7 +4984,7 @@ def _edit_on_screen(
         "fields": changes,
         "read_version": current.version if read_version is None else read_version,
     }
-    return apply_as_person(store, cfg, [*([op] if changes else []), *also], "Changed on screen")
+    return apply_as_person(store, cfg, [*([op] if changes else []), *also], "Changed")
 
 
 def _dates_op(store: Store, cfg: Config, pid: str, dates: list[dict[str, Any]], read: int | None) -> dict[str, Any]:
@@ -5008,10 +5139,10 @@ def _remove(store: Store, kind: str, record_id: str, cfg: Config | None = None) 
 
 
 def _removed_by(store: Store, kind: str, record_id: str) -> str | None:
-    """The change that removed a project with what named it as a side (`_remove`): its last op deletes the project and
-    every other op only takes people off it or removes a view inside it. None for a record removed on its own, one
-    removed by any other change, or one that isn't removed."""
-    if kind != "project":
+    """The change that removed a project with what named it as a side (`_remove`), or a company with whom the assistant
+    put under it: its last op deletes the record and every other op only takes people off it or removes a view inside
+    it. None for a record removed on its own, one removed by any other change, or one that isn't removed."""
+    if kind not in ("project", "organization"):
         return None
     read = store.read()
     entries = read.ledger(kind=kind, record_id=record_id)
@@ -5051,6 +5182,8 @@ def _restore(store: Store, kind: str, record_id: str) -> None:
             raise KeyError(f"{kind} {record_id} doesn't exist")
         if kind == "person" and cur.data.get("same_as"):
             raise StoreError(sides.word(None, "same.restore").format(name=cur.data["full_name"]))
+        if kind == "organization" and cur.data.get("same_as"):
+            raise StoreError(sides.word(None, "companies.same.restore").format(name=cur.data["name"]))
         tx.undelete(kind, record_id, _setup(f"{kind}.restore"), read_version=cur.version)
         named_now(tx, kind, record_id, _setup(f"{kind}.restore"))
 
@@ -5153,7 +5286,10 @@ def _ask(
         status=q.data["status"],
         about=about,
         name=resolves.get("name"),
-        options=[Option(id=pid, name=people.name(pid)) for pid in q.data.get("options", [])],
+        options=[
+            Option(id=pid, name=name)
+            for pid, name in same_name.option_names(store.read(), cfg, people, q.data.get("options", []))
+        ],
         suggestion=suggestion,
         **settles,
     )
@@ -5297,11 +5433,12 @@ def _op_view(
                 unsent=_unsent(o, record, people),
                 # A reminder is said with what it is for, in the list as well as when the change is opened.
                 **({"field": op["field"], "value": op["value"]} if reminds(op) else {}),
+                fields=_fields_changed(op),
             ),
             record={"kind": record[0], "id": record[1].id} if record else None,
             ask=_ask(store, people, o.get("question"), cfg, in_full=False),
         )
-    meta: dict[str, Any] = {}
+    meta: dict[str, Any] = {"fields": _fields_changed(op)}
     if record:
         kind, rec = record
         d = rec.data
@@ -5349,6 +5486,8 @@ def _op_view(
         meta["edited"] = sorted(op["fields"])
     if op["op"] == "project.add":
         meta["name"] = op["name"]
+        if o["status"] == "held" and cfg is not None:
+            meta["side_name"] = held_ask.project_side(store.read(), cfg, op)
         if op.get("link") and cfg is not None:
             from engine.projects import source_for_link
 
@@ -5366,6 +5505,8 @@ def _op_view(
         asked = held_ask.of_outcome(
             store.read(), people, o, cfg=cfg, request=request, asked_at=asked_at, outcomes=outcomes
         )
+    # Which side a project goes on is asked with the project's name alone, never with words of the message.
+    which_side = asked is not None and asked["ask"] == held_ask.PROJECT_SIDE
     return OpView(
         index=o["index"],
         op=op["op"],
@@ -5373,15 +5514,23 @@ def _op_view(
         reason=review_lines.own_reason(held_ask.reason_of(o)) if asked else o.get("reason"),
         held=asked,
         lapsed=held_lapse.how_closed(o),
+        not_added=not_added.why(o),
         group=o["group"],
         answer_group=o.get("answer_group"),
         title=title,
         meta=meta,
-        evidence={"quote": evidence["quote"]} if evidence else None,
+        evidence={"quote": evidence["quote"]} if evidence and not which_side else None,
         record={"kind": record[0], "id": record[1].id} if record else None,
         ask=_ask(store, people, o.get("question"), cfg),
         read_back=o.get("read_back"),
     )
+
+
+def _fields_changed(op: dict[str, Any]) -> list[str] | None:
+    """The fields a step that edits a record changed, so a row can say what the change was."""
+    if op.get("op") == "record.edit":
+        return sorted(op.get("fields") or {}) or None
+    return [op["field"]] if op.get("op") == "record.set" and op.get("field") else None
 
 
 def _unsent(outcome: dict[str, Any], record: tuple[str, Any] | None, people: People) -> question_sent.Unsent | None:
@@ -5685,7 +5834,7 @@ def _followup_question(
                 for key, name in zip(("mine", "theirs"), document_author.choices(cfg, q), strict=True)
             ]
             if resolves.get("kind") == document_author.QUESTION
-            else [Option(id=pid, name=people.name(pid)) for pid in q["options"]]
+            else [Option(id=pid, name=name) for pid, name in same_name.option_names(view, cfg, people, q["options"])]
         ),
         origin=question_origin.get(q["id"]),
         side=q.get("side"),

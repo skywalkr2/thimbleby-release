@@ -30,7 +30,8 @@ def own(store, title, start, **more):
 
 
 def titles(entries):
-    return [e.item.title for e in entries]
+    """The titles, without the demo's to-dos past due, which today holds."""
+    return [e.item.title for e in entries if e.state != "overdue"]
 
 
 def test_each_day_has_its_all_day_entries_apart_and_its_timed_entries_in_time_order(tmp_path):
@@ -136,7 +137,7 @@ def test_the_route_answers_for_the_screen(tmp_path):
     page = client.get(f"{api}/schedule").json()
     assert page["today"] == page["first"] == today.isoformat()
     assert len(page["days"]) == cfg.ui.today.schedule_days
-    assert [e["title"] for e in page["days"][0]["all_day"]] == ["Own all day"]
+    assert [e["title"] for e in page["days"][0]["all_day"] if e["state"] != "overdue"] == ["Own all day"]
     [tomorrow] = page["days"][1]["timed"]
     assert tomorrow["title"] == "Own tomorrow" and tomorrow["own"] is True and tomorrow["slot"] == "timed"
     assert tomorrow["begins"].startswith(f"{(today + timedelta(days=1)).isoformat()}T09:30")
@@ -216,15 +217,24 @@ def test_a_due_date_is_an_all_day_entry_on_its_day_linking_to_its_to_do(tmp_path
     try:
         on = (DAY + timedelta(days=1)).isoformat()
         mine = _to_do(store, cfg, "Send the figures", on)
-        _to_do(store, cfg, "Date to check", on, due_check=True)
-        _to_do(store, cfg, "Done already", on, status="done")
+        unsure = _to_do(store, cfg, "Date to check", on, due_check=True)
+        finished = _to_do(store, cfg, "Done already", on, status="done")
         _to_do(store, cfg, "Far off", (DAY + timedelta(days=30)).isoformat())
         other = next(p.id for p in store.read().list("person") if p.id != cfg.workspace.user.person)
         with store.transaction() as tx:
-            tx.create("action", {"text": "Not mine", "owners": [{"person": other}], "status": "open", "due": on}, _PM)
+            theirs = tx.create(
+                "action", {"text": "Not mine", "owners": [{"person": other}], "status": "open", "due": on}, _PM
+            ).id
         first, second, third = schedule(store, cfg, NOW, days=3)
-        assert first.all_day == [] and third.all_day == []
-        [due] = second.all_day
+        assert titles(first.all_day) == [] and third.all_day == []
+        # Somebody else's says whose it is, and a finished one that it is done and last: the Timeline has both too.
+        by = {e.action: e for e in second.all_day}
+        assert set(by) == {mine, unsure, theirs, finished} and second.all_day[-1].action == finished
+        due, asked, done = by[mine], by[theirs], by[finished]
+        assert by[unsure].state == "to_check"  # it stands on its day, and says that the day is to be checked
+        assert (asked.action, asked.state, [o["person"] for o in asked.whose]) == (theirs, "open", [other])
+        assert (done.action, done.state, done.whose) == (finished, "done", [])
+        assert due.state == "open" and due.whose == []
         assert (due.kind, due.action, due.item.title, due.slot) == ("due", mine, "Send the figures", "all_day")
         assert due.item.snapshot == mine and due.item.days == [DAY + timedelta(days=1)]
         assert len(schedule(store, cfg, NOW, days=MOST_DAYS)[30].all_day) == 1
@@ -240,7 +250,7 @@ def test_a_parcel_is_a_delivery_and_an_undated_one_is_listed_apart(tmp_path):
         own(store, "Parcel", "2030-03-04", delivery={"order": "O-1", "dated": True})
         own(store, "Order", "2030-03-04", delivery={"order": "O-2", "dated": False})
         [day] = schedule(store, cfg, NOW, days=1)
-        assert [(e.item.title, e.kind) for e in day.all_day] == [("Parcel", "delivery")]
+        assert [(e.item.title, e.kind) for e in day.all_day if e.state != "overdue"] == [("Parcel", "delivery")]
         assert [(e.item.title, e.kind) for e in on_its_way(store, cfg, NOW)] == [("Order", "delivery")]
     finally:
         store.close()
@@ -260,7 +270,7 @@ def test_the_route_gives_six_weeks_the_kinds_the_settings_and_refuses_more(tmp_p
     page = client.get(f"{api}/schedule", params={"days": 42}).json()
     assert len(page["days"]) == 42
     assert client.get(f"{api}/schedule", params={"days": 43}).status_code == 422
-    [due] = page["days"][0]["all_day"]
+    [due] = [e for e in page["days"][0]["all_day"] if e["state"] != "overdue"]
     assert (due["kind"], due["action"], due["snapshot"], due["side"]) == ("due", to_do, to_do, None)
     assert [e["title"] for e in page["on_its_way"]] == ["Order"]
     assert page["work_days"] == [0, 1, 2, 3, 4]

@@ -185,7 +185,7 @@ def of_line(view: Any, line: Any, zone: Any = None) -> dict[str, Any] | None:
         if line.actions:
             return of_record(view, "action", line.actions[0], state="suggested", zone=zone, maker="assistant")
         return None
-    if kind in ("promise", "reminder", "reply") and len(line.actions) == 1:
+    if kind in ("promise", "reminder", "reply", "todo_now") and len(line.actions) == 1:
         return of_record(view, "action", line.actions[0], state="added", zone=zone)
     if kind in ("overdue", "stale") and line.count == 1 and len(line.actions) == 1:
         return of_record(view, "action", line.actions[0], state="added", zone=zone)

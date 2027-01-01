@@ -6,6 +6,7 @@ import { project } from "../lib/records-fixtures";
 import { fakeApi, renderApp } from "../test-utils";
 import { act, renderHook } from "@testing-library/react";
 import { vi } from "vitest";
+import { setSideChoice } from "../lib/sides";
 import { MENU_FROM } from "../lib/widths";
 import { Sidebar, useSidebarMode } from "./Sidebar";
 
@@ -364,4 +365,30 @@ describe("where the page has no room for the menu's words and two columns, the m
     resize(1440);
     expect(result.current.expanded).toBe(false);
   });
+});
+
+test("with a side chosen in the header, each number in the menu is that side's, and All brings the whole numbers back (S-3209)", async () => {
+  const PERSONAL = "PRJ-personal";
+  const SHOP = "PRJ-shop";
+  const on = (all: number, own: number, shop: number): S["WaitingCount"] => ({ total: all, sides: [{ side: PERSONAL, count: own }, { side: SHOP, count: shop }] });
+  setSideChoice("all");
+  fakeApi({
+    "GET setup/business": () => ({ business: true, personal: PERSONAL, name: "Orrin Prints", sides: [{ project: SHOP, kind: "business", name: "Orrin Prints" }] }),
+    "GET views": () => [],
+    "GET waiting": () => ({ changed: none(), followups: on(6, 2, 5), open: on(9, 7, 0), handled: none() }),
+    "GET panels": () => [],
+    "GET status": () => ({ has_stages: false }),
+    "GET today/queue": () => [line("a"), { ...line("b"), side: SHOP }, { ...line("c"), side: PERSONAL }],
+    [`GET today/queue?side=${SHOP}`]: () => [line("a"), { ...line("b"), side: SHOP }],
+    "GET plugin-today": () => [],
+  });
+  renderApp(<Sidebar current="today" expanded onToggle={() => undefined} />);
+  const says = (view: string) => nav().querySelector(`a[data-view='${view}'] [data-nav-count]`)?.textContent ?? "";
+  await waitFor(() => expect([says("today"), says("work/followups"), says("work/open")]).toEqual(["3", "6", "9"]));
+  act(() => setSideChoice(SHOP));
+  // Nothing waits among this side's to-dos: the entry then has no number, never another side's.
+  await waitFor(() => expect([says("today"), says("work/followups"), says("work/open")]).toEqual(["2", "5", ""]));
+  expect(within(nav()).getByRole("link", { name: "To-dos" })).toBeInTheDocument();
+  act(() => setSideChoice("all"));
+  await waitFor(() => expect([says("today"), says("work/followups"), says("work/open")]).toEqual(["3", "6", "9"]));
 });

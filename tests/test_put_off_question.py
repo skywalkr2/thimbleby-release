@@ -5,7 +5,7 @@ for the same thing. Words with no readable day change nothing. Names and ids com
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 import time_machine
@@ -268,8 +268,6 @@ def test_not_yet_with_a_day_only_puts_the_question_off_and_it_comes_back_that_da
 @pytest.mark.parametrize(
     "words",
     [
-        "Not yet",
-        "Not yet, thanks",
         "Not yet, I'll have it by Friday",  # when it will be there, not when to ask
         "Not yet, the printer closes on Friday. Follow up on Monday",
         "Do not follow up on Friday",
@@ -282,6 +280,27 @@ def test_not_yet_alone_or_with_something_more_is_the_answer(api, words):
     data = store.read().get("question", qid).data
     assert done["request"] and done["held_until"] is None
     assert (data["status"], data.get("answer"), data.get("held_for")) == ("answered", words, None)
+
+
+@pytest.mark.parametrize("words", ["Not yet", "Not yet, thanks", "I can't answer this yet, sorry", "Too early to say"])
+def test_an_answer_that_only_says_not_yet_is_asked_again_no_sooner_than_the_next_day(api, words):
+    """S-3183: "Not yet" alone is no answer to ask about again at once."""
+    client, store, cfg, ws = api
+    qid = ask(store, cfg)
+    done = client.post(f"/api/questions/{qid}/answer", json={"text": words}).json()
+    days = cfg.steward.attention.question_again_days
+    assert days >= 1 and (done["request"], done["held_until"]) == (None, (TUESDAY + timedelta(days=days)).isoformat())
+    data = store.read().get("question", qid).data
+    assert data["status"] == "open" and data["held_for"]["words"] == words and not data.get("answer")
+    assert not on_today((ws, cfg, store), qid)
+    assert on_today((ws, cfg, store), qid, NOW + timedelta(days=days))
+
+
+@pytest.mark.parametrize("words", ["Not yet, ask Ana", "I can't say yet but probably the 3rd", "Nothing yet from $500"])
+def test_an_answer_that_says_more_than_not_yet_is_read_whole(api, words):
+    client, store, cfg, _ = api
+    qid = ask(store, cfg)
+    assert client.post(f"/api/questions/{qid}/answer", json={"text": words}).json()["request"]
 
 
 def test_putting_off_again_undoes_to_the_earlier_day_with_its_words(api):

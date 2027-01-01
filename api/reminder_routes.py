@@ -170,7 +170,7 @@ def build_reminder_router(ws: Workspace, cfg: Config, store: Store, events: Even
             "fields": {"remind_at": value},
             "read_version": body.read_version or record.version,
         }
-        cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Changed on screen"))
+        cs_id = guard(lambda: apply_as_person(store, cfg, [op], "Changed"))
         events.wrote()
         return Applied(changeset=cs_id)
 

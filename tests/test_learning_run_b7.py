@@ -243,20 +243,18 @@ def test_an_open_promise_says_who_it_is_promised_to_and_a_plain_to_do_says_nothi
         people = [p for p in _people(DEMO_B)]
         owner, owed = people[1], people[2]
         with store.transaction() as tx:
+            made = {"owners": [{"person": owner["id"]}], "promised_to": [owed["id"]]}
             promise = tx.create(
-                "action",
-                {
-                    "text": "Send the floor plan to the printer",
-                    "owners": [{"person": owner["id"]}],
-                    "promised_to": [owed["id"]],
-                },
-                _SETUP,
+                "action", {**made, "text": "Send the floor plan to the printer", "basis": "said"}, _SETUP
             )
+            asked = tx.create("action", {**made, "text": "Bring the measurements"}, _SETUP)
             plain = tx.create("action", {"text": "Order the bookmarks", "owners": [{"person": owner["id"]}]}, _SETUP)
         listing = _open_actions(store, People(store, cfg))
         lines = {line.split()[1]: line for line in listing.splitlines()}
         assert f"promised to {owed['full_name']}" in lines[promise.id]
         assert "promised" not in lines[plain.id]
+        # What somebody only asked for says whom it is for, and is no promise (S-3235).
+        assert f"; for {owed['full_name']}" in lines[asked.id] and "promised" not in lines[asked.id]
     finally:
         store.close()
 

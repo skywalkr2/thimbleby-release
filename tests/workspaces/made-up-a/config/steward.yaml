@@ -78,6 +78,7 @@ attention:
   threshold: 0.0   # a suggestion that matters less than this (0 to 1) is not shown
   quiet_after_dismissals: 3   # putting off the same kind of suggestion this many times keeps that kind for the morning brief; 0 is off
   question_again_days: 2   # after Not now on a question, it stays off Today this many days, then comes back
+  answer_waits_days: 4   # an answer that says what has to happen first puts the question off this long, or until news of it
   stop_after_dismissals: 0   # putting it off this many times stops that kind altogether; 0 never stops one
   learn_days: 30   # how many days back dismissals are counted
   keep_showing_days: 14   # after Keep showing, how many days before Today asks again about quieting or stopping a kind

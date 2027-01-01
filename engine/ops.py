@@ -60,6 +60,9 @@ class OpModel(BaseModel):
     #: Set by the engine, never read from an answer: the project of this op is the engine's own filing (its rules or the
     #: settled project of the hand-in), not something the assistant named.
     _engine_filed: bool = PrivateAttr(default=False)
+    # The project of the person's that the answer meant by its name where it proposed it as a new one
+    # (`mail_project.without_known`): offered on what came of the message, never filed under by itself.
+    _meant_project: str | None = PrivateAttr(default=None)
 
     def describe(self) -> str | None:
         """A one-line plain label for this op in review lists; plugin ops may override it. A plugin op may instead
@@ -74,7 +77,7 @@ class EvidenceIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    quote: str = Field(min_length=3, description="The exact words from the input that justify this op.")
+    quote: str = Field(min_length=1, description="The exact words from the input that justify this op.")
 
     @model_validator(mode="before")
     @classmethod
@@ -173,6 +176,11 @@ class FactOp(OpModel):
         description="The id of an existing fact this one replaces (the same thing, newer). The older fact stays on "
         "record.",
     )
+    repeats: str | None = Field(
+        None,
+        description="The id of an existing fact that already says this, when the input only says it again. No second "
+        "fact is made: these words are kept as one more source of that one. Never with supersedes.",
+    )
     basis: Literal["inferred", "said"] | None = Field(
         None,
         description="Who the fact rests on, when it isn't what the input's origin says (leave it out then: the "
@@ -202,7 +210,8 @@ class FactOp(OpModel):
     )
     on: DayOrMonthDay | None = Field(
         None,
-        description="For a dated fact: the day a deadline, renewal, expiry, warranty end or bill falls on, written "
+        description="For a dated fact: the day a deadline, renewal, expiry, warranty end or bill falls on, or the day "
+        "the project itself started or was finished, written "
         "YYYY-MM-DD, or --MM-DD when the input gives the month and day with no year (the app works out the year from "
         "the day the input came; never work it out yourself). Never worked out from other words and never guessed: "
         "with no date at all, leave it out. A bill is a reminder only; never record an amount owed or a balance.",
@@ -212,8 +221,25 @@ class FactOp(OpModel):
         description="True only when the input says the day in `on` already happened, so a day with no year takes the "
         "latest such day before the input came, not the next one.",
     )
-    on_kind: Literal["deadline", "renewal", "expiry", "warranty", "bill"] | None = Field(
-        None, description="With `on`: deadline, renewal, expiry, warranty (its end) or bill (a payment's due day)."
+    on_kind: Literal["deadline", "renewal", "expiry", "warranty", "bill", "started", "finished"] | None = Field(
+        None,
+        description="With `on`: deadline, renewal, expiry, warranty (its end) or bill (a payment's due day); or a day "
+        "of the project in `project` itself: started (the day work on it began or begins) or finished (the day it was "
+        "published, came out, launched, opened or done). The day it is only meant to be finished is its target.",
+    )
+    on_asks: Literal["act", "use", "nothing"] | None = Field(
+        None,
+        description="With `on`: what the day asks of the user. act: they have to do something by then. use: something "
+        "of theirs runs out then that they may use and needn't (an offer, a voucher, a credit). nothing: there is "
+        "nothing for them to do by then (the other side's own day, the end of what is already cancelled). Leave it "
+        "out when you can't tell.",
+    )
+    on_line: str | None = Field(
+        None,
+        description="With `on`: the day told to the user in a few everyday words, as a friend would say it, ending so "
+        'that the day can follow (the app adds it): "Your $90 offer on The Lantern Keeper ends", "Renew your '
+        'library card by", "Your $80 payment to Harbor Bank goes out". At most twelve words, with no day, no item '
+        "or order number, and no name or amount the fact itself doesn't give.",
     )
 
 
@@ -615,14 +641,21 @@ class ActionAddOp(OpModel):
     reply_owed: bool = Field(
         False,
         description="True for the one action that is the reply the person owes to a message that asks them something "
-        "(owned by the person). The rules then read the message: automatic mail, mail the person sent and a message "
-        "that says no reply is needed are refused. Leave it false for any other action.",
+        "(owned by the person). Nobody waits for a reply to automatic mail, mail the person sent or a message that "
+        "says no reply is needed: leave it false for those and for any other action.",
     )
     event: Annotated[str | None, RefTo("event")] = Field(
         None, description="The calendar entry it is for, when the input ties it to one."
     )
     series: Annotated[str | None, RefTo("series")] = Field(
         None, description="The series of a repeating meeting it is for; it sits on the next instance."
+    )
+    cant_wait: str | None = Field(
+        None,
+        max_length=200,
+        description="The exact words of the input in which a person says that what they ask of the user can't wait ('I "
+        "need this today', 'as soon as you can'), copied. Never for an advertisement, a newsletter, an automatic "
+        "notice or loud words alone.",
     )
     offer_draft: DraftOfferIn | None = Field(
         None,
@@ -993,11 +1026,12 @@ class QuestionAddOp(OpModel):
     series: Annotated[str | None, RefTo("series")] = Field(
         None, description="The series of a repeating meeting it is for; it sits on the next instance."
     )
-    asks_about: Literal["date", "decision", "design", "mistake", "other"] = Field(
+    asks_about: Literal["date", "decision", "design", "mistake", "sender", "other"] = Field(
         "other",
         description="What the question asks about: date (chasing when something will be done, or a promise), "
         "decision, design (how they do their own work, or its detail), mistake (an apparent contradiction with a "
-        "recorded decision or fact: link both sides), or other.",
+        "recorded decision or fact: link both sides), sender (who the input is from, or whether it is really from "
+        "who it says; the answer has the input read again), or other.",
     )
     kind: Literal["question", "decision"] = Field(
         "question",
@@ -1072,18 +1106,25 @@ class QuestionUpdateOp(OpModel):
 
 
 class QuestionKeepOpenOp(OpModel):
-    """Say why the question whose answer you are judging stays open: the answer depends on material you weren't given
-    and names no link or file ("See my comment on the ticket"). Give each place in the answer that points at the missing
-    material, copied exactly as written in the answer. It only records that; it never closes the question, changes its
-    words, or reads anything. The question is open again with no answer, and the person sees what couldn't be read. Only
-    for the question whose answer you are judging."""
+    """Say why the question whose answer you are judging stays open. Either the answer depends on material you weren't
+    given and names no link or file ("See my comment on the ticket"): give each place that points at it in `unread`. Or
+    it says the question can't be answered until something has happened ("The parcel hasn't come yet, so I can't say"):
+    give those words in `waits_for`, and the question is asked again when there is news of it, or in a few days. Copy
+    the words exactly from the answer. It only records that; it never closes the question, changes its words, or reads
+    anything. Only for the question whose answer you are judging."""
 
     op: Literal["question.keep_open"] = "question.keep_open"
     id: str = Field(description="The id of the question whose answer you are judging.")
     unread: list[str] = Field(
-        min_length=1,
+        default_factory=list,
         max_length=10,
         description="The words of the answer that point at material you weren't given, each copied exactly from it.",
+    )
+    waits_for: str | None = Field(
+        None,
+        min_length=1,
+        max_length=300,
+        description="The words of the answer that say what has to happen before it can be answered, copied exactly.",
     )
 
     @field_validator("unread")
@@ -1092,6 +1133,12 @@ class QuestionKeepOpenOp(OpModel):
         if any(not words.strip() or len(words) > 300 for words in value):
             raise ValueError("give each place in the answer as a few words, copied exactly")
         return value
+
+    @model_validator(mode="after")
+    def _says_why(self) -> QuestionKeepOpenOp:
+        if not self.unread and not (self.waits_for or "").strip():
+            raise ValueError("say why it stays open: the words that point at what wasn't read, or what it waits for")
+        return self
 
     def describe(self, view: Any = None) -> str | None:
         return f"Keep open: {named(view, 'question', self.id)}"
@@ -1687,6 +1734,47 @@ class PersonSameOp(OpModel):
         return f"Make one entry of {named(view, 'person', self.person)} and {named(view, 'person', self.other)}"
 
 
+class OrganizationSameOp(OpModel):
+    """The person's own word that two organizations are one company (design 6.11): everything that names `goes` names
+    `stays` instead, `stays` gets its names, its notes and its side when it has none of its own, and `goes` is removed.
+    Both are on one side, or one of them is on none. Undo brings both back with who was under each. Only the person
+    makes it."""
+
+    op: Literal["organization.same"] = "organization.same"
+    stays: str = Field(pattern=r"^ORG-[0-9]+$", description="The organization that stays.")
+    goes: str = Field(pattern=r"^ORG-[0-9]+$", description="The second entry for the same company, which is removed.")
+    stays_version: int = Field(ge=1, description="The version of the one that stays that was read.")
+    goes_version: int = Field(ge=1, description="The version of the one that goes that was read.")
+
+    def describe(self, view: Any = None) -> str | None:
+        return f"Join {named(view, 'organization', self.goes)} with {named(view, 'organization', self.stays)}"
+
+
+class FactGoneIn(BaseModel):
+    """A fact that is removed because another one says the same, and the version of it that was read."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^FACT-[0-9]+$", description="The fact's id.")
+    read_version: int = Field(ge=1, description="Its version, as the list gives it.")
+
+
+class FactJoinOp(OpModel):
+    """Facts on file that say the same thing, as one: `stays` is kept with its own words and gets every source of the
+    others, and those in `goes` are removed. The first of them in the list is the one that stays. Only facts that mean
+    the same: two that state different days, numbers, amounts or addresses, or that are about different people or
+    things, all stay. Undo brings every one back. Part of the one look at what is on file, never of reading an input."""
+
+    op: Literal["fact.join"] = "fact.join"
+    stays: str = Field(pattern=r"^FACT-[0-9]+$", description="The id of the fact that stays.")
+    stays_version: int = Field(ge=1, description="The version of the fact that stays, as the list gives it.")
+    goes: list[FactGoneIn] = Field(min_length=1, description="The facts that say the same and are removed.")
+
+    def describe(self, view: Any = None) -> str | None:
+        stays = named(view, "fact", self.stays)
+        return f"Keep one fact instead of {len(self.goes) + 1} that say the same: {stays}"
+
+
 class AreaReaderOp(OpModel):
     """The person's choice that one AI account may, or may not, read an area of life (design 6.32), as the picker on
     the area's page makes it. The settings that carry it out are saved with it; `content_levels` are the area's own
@@ -1819,7 +1907,8 @@ class RecordEditOp(OpModel):
     """The person's own change to fields of any record (core or a plugin's), such as an edit made to the record's file
     in the synced folder: it applies at once as theirs, unless the record changed meanwhile, a field they emptied can't
     be told from one left out, or others write the folder too, which are asked about. Long text, the stage, the id and
-    plugin extension fields aren't changed this way. Only the person uses it."""
+    plugin extension fields aren't changed this way, nor is anything of an outward act but the words of a draft
+    (`parts`): its approval, state, target and account have their own ops. Only the person uses it."""
 
     op: Literal["record.edit"] = "record.edit"
     record: RecordRef = Field(description="The record to change.")
@@ -3098,6 +3187,8 @@ Op = Annotated[
     | FileForgetOp
     | PersonForgetOp
     | PersonSameOp
+    | OrganizationSameOp
+    | FactJoinOp
     | AreaReaderOp
     | FileAddOp
     | ProjectAddOp
@@ -3216,6 +3307,8 @@ OP_MODELS: dict[str, type[OpModel]] = {
     "file.forget": FileForgetOp,
     "person.forget": PersonForgetOp,
     "person.same": PersonSameOp,
+    "organization.same": OrganizationSameOp,
+    "fact.join": FactJoinOp,
     "area.reader": AreaReaderOp,
     "file.add": FileAddOp,
     "project.add": ProjectAddOp,
@@ -3343,6 +3436,8 @@ NON_OVERWRITING_OPS: frozenset[str] = frozenset(
         "file.forget",
         "person.forget",
         "person.same",
+        "organization.same",
+        "fact.join",
         "area.reader",
         "file.add",
         "project.add",
@@ -3488,6 +3583,7 @@ PERSON_ONLY_OPS = {
     "file.forget",
     "person.forget",
     "person.same",
+    "organization.same",
     "area.reader",
     "text.edit",
     "text.copy",
@@ -3525,6 +3621,7 @@ TIERS: dict[str, Tier] = (
         "rule.retire": "system",
         "person.stance": "system",
         "person.same": "system",
+        "organization.same": "system",
         "area.reader": "system",
         "agenda.add": "system",
     }

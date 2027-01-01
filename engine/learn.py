@@ -107,7 +107,9 @@ APP_NOTE_KINDS = ("pulled_back", "set_aside", "undone", "not_needed")
 #: a field may be in it, so its words can be quoted; its form ("project: was …, now …") and its ids never are.
 MOVED_NOTE_KINDS = ("edited", "reworded")
 _MOVED = re.compile(
-    r"\b[a-z_]+: (?:was|now) |\bwas (?:none\b|['\"\[{])|\bnow (?:none\b|['\"\[{])",
+    r"\b[a-z_]+: (?:was|now) |\bwas (?:none\b|['\"\[{])|\bnow (?:none\b|['\"\[{])"
+    # A number, a day or a yes or no stands there without quotation marks.
+    r"|\bwas (?:[\d.:t+-]+|true|false), now\b|\bwas [^,]*, now (?:[\d.:t+-]+|true|false)(?![\w%])",
 )
 #: The kinds of correction whose note is what the person wrote.
 _THEIR_NOTE_KINDS = ("sent_back", "draft_edited", "answered_assistant", "missed", "dropped")
@@ -154,6 +156,24 @@ def evidence_is_app_words(reader: Any, request_data: Mapping[str, Any], op: Any)
             "quote the person's note or the message, or leave the evidence out"
         )
     return None
+
+
+def quotes_the_person(reader: Any, data: Mapping[str, Any]) -> bool:
+    """Whether the words an entry rests on are ones the person typed: in the entry they wrote themselves, or in what
+    they wrote with the correction it was learned from. Words they pasted there are somebody's they brought."""
+    evidence = data.get("evidence") or {}
+    said = _plain(evidence.get("quote"))
+    if not said:
+        return False
+    if data.get("origin") == "person":
+        return True
+    theirs = (*_THEIR_NOTE_KINDS, "change_requested")
+    for ref in (evidence.get("signal"), data.get("signal")):
+        signal = reader.get("signal", ref) if ref else None
+        typed = signal is not None and signal.data["kind"] in theirs and not signal.data.get("pasted")
+        if typed and said in _plain(signal.data.get("note")):
+            return True
+    return False
 
 
 def is_learning(task: str | None) -> bool:
@@ -483,16 +503,19 @@ def _close_in(tx: Any, request_id: str, why: str) -> None:
         tx.update("request", request_id, changes, _NETTED, read_version=current.version)
 
 
-def net_out(store: Any, kind: str, refs: list[str], *, at: Collection[Any] | None = None) -> list[str]:
-    """The person undid the act that made the newest correction of this kind naming any of `refs` (and, when `at` is
-    given, recorded at one of those times): it doesn't teach (`net_signal_in`). The signal itself is untouched. Returns
-    the requests netted. An act whose Undo knows its own signal takes that one back instead (`engine.reversal`)."""
+def net_out(
+    store: Any, kind: str, refs: list[str], *, at: Collection[Any] | None = None, every: bool = False
+) -> list[str]:
+    """The person undid the act that made the newest correction of this kind naming any of `refs` (all of them with
+    `every`; and, when `at` is given, recorded at one of those times): it doesn't teach (`net_signal_in`). The signal
+    itself is untouched. Returns the requests netted. An act whose Undo knows its own signal takes that one back
+    instead (`engine.reversal`)."""
     times = {_when(a) for a in at} if at is not None else None
     named = [
         s
         for s in store.read().list("signal")
         if s.data["kind"] == kind
-        and set(s.data.get("refs") or []) & set(refs)
+        and (set(refs) <= set(s.data.get("refs") or []) if every else set(s.data.get("refs") or []) & set(refs))
         and (times is None or _when(s.data["at"]) in times)
     ]
     if not named:

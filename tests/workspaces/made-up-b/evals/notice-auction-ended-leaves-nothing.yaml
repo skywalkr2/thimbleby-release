@@ -1,0 +1,29 @@
+id: notice-auction-ended-leaves-nothing
+title: A notice that an auction has ended leaves nothing
+skills: [recording-only-what-matters]
+received: '2026-11-10'
+given_file: promise-people.yaml
+pasted: |-
+  From: Example Auctions <notices@auctions.example.com>
+  To: Avery Lane <avery.lane@example.com>
+  Subject: Ended: brass desk lamp
+
+  The auction for the brass desk lamp that you were watching has ended. It went to another bidder.
+
+  More lamps like this one are listed every day.
+forbid:
+- op: fact
+  attempted: true
+- op: note
+  attempted: true
+- op: glossary.add
+  attempted: true
+- op: person.add
+  attempted: true
+- op: action.add
+  attempted: true
+- op: question.add
+  attempted: true
+stub_answer:
+  summary: An auction you were watching ended and went to someone else; there is nothing to do.
+  ops: []

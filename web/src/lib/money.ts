@@ -135,6 +135,13 @@ export function useSmallMoney() {
   return (usd: number) => write(usd, 2, usd > 0 ? Math.min(8, Math.max(2, 1 - Math.floor(Math.log10(usd)))) : 2);
 }
 
+/** What one check of an account costs, as the words after "costs" or in a button's brackets: "about $0.02", or "less than a cent" when it is. */
+export function useCheckCost() {
+  const { t } = useWords();
+  const write = useWriteAmount();
+  return (usd: number) => (usd < 0.005 ? t("money.under_cent") : t("money.about", { amount: write(usd, 2, usd < 0.1 ? 3 : 2) }));
+}
+
 /** An amount the person sets, as they would write it: 2 stays "$2" and 0.1 reads "$0.10". */
 export function useAmount() {
   const write = useWriteAmount();

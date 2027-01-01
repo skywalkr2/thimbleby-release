@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { Refuse, fakeApi, renderApp, snapshotOf } from "../test-utils";
+import { ContinueSlotProvider } from "../lib/walkthrough-continue";
 import { WelcomeAi } from "./WelcomeAi";
 
 /** Made-up addresses are built from this, so no address is written out whole. */
@@ -1993,7 +1994,7 @@ test("choosing a service leaves only that service's fields, with a way back to t
   expect(screen.queryByRole("button", { name: "Choose a different service" })).toBeNull();
 });
 
-test("the cost of a check is said as its amount, never only as under a cent (S-1652)", async () => {
+test("the cost of a check that is under a cent is said as less than a cent, never as a fraction of one (S-3108)", async () => {
   const user = userEvent.setup();
   api({ "GET ai/check-size": () => ({ input_tokens: 400, output_tokens: 60 }) });
   open();
@@ -2004,8 +2005,31 @@ test("the cost of a check is said as its amount, never only as under a cent (S-1
   // The suggested model costs $3 a million in and $15 out: 400 in and 60 out is $0.0021.
   const line = await waitFor(() => {
     const p = document.querySelector("[data-check-cost]");
-    expect(p).toHaveTextContent(/Each check costs about \$0\.002/);
+    expect(p).toHaveTextContent(/Each check costs less than a cent, even when it fails\./);
     return p as HTMLElement;
   });
-  expect(line).not.toHaveTextContent(/cent/);
+  expect(line).not.toHaveTextContent(/\$|about/);
+});
+
+test("where Continue saves the account the lines under the key and the check name Continue; the drawer's name its own button (S-3108)", async () => {
+  const user = userEvent.setup();
+  api({ "GET ai/check-size": () => ({ input_tokens: 400, output_tokens: 60 }) });
+  const step = renderApp(
+    <ContinueSlotProvider value={() => undefined}>
+      <WelcomeAi local done={false} />
+    </ContinueSlotProvider>,
+  );
+  await pick(user, "Service A");
+  await user.click(screen.getByLabelText("Access key"));
+  await user.paste("pasted-key");
+  await screen.findByText("Works. The check passed.");
+  expect(document.querySelector("[data-check-cost]")).toHaveTextContent("Nothing is saved until you press Continue.");
+  expect(document.getElementById("ai-key-hint")).toHaveTextContent(/^Saved when you press Continue/);
+  expect(document.body).not.toHaveTextContent(/add(ing)? the account/);
+  step.unmount();
+  window.sessionStorage.clear();
+  open();
+  await pick(user, "Service A");
+  expect(document.getElementById("ai-key-hint")).toHaveTextContent("If you reload this page before adding the account, paste the key again.");
+  expect(document.body).not.toHaveTextContent("press Continue");
 });

@@ -1,0 +1,6 @@
+/* The list a foot turns the pages of: its top stops under the app's header when a page is turned. */
+.list { min-width: 0; scroll-margin-top: calc(var(--header-h, 0px) + var(--space-4)); }
+.list:focus { outline: none; }
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-2) var(--space-4); margin-top: var(--space-4); min-width: 0; }
+.where { margin: 0; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; text-align: center; }
+.previous > :global([data-icon]) { transform: scaleX(-1); }

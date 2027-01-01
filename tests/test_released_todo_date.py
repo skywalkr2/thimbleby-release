@@ -3,7 +3,7 @@ marked to check and never turns into the person's own because they said who some
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -18,7 +18,10 @@ from tests.test_open_part import NAME, read, someone
 
 _TEST = WriteContext(actor="engine", trust="trusted", op="test.held")
 SAID = "Could you send me the lantern order"
-DAY = "2026-11-05"
+#: A day still to come whenever the tests run: one worked out that is already past is never given.
+_SOON = date.today() + timedelta(days=30)
+DAY = _SOON.isoformat()
+BY = f"by {_SOON:%B} {_SOON.day}, {_SOON.year}"
 
 
 @pytest.fixture
@@ -97,7 +100,7 @@ def test_a_held_to_do_with_a_reckoned_date_and_an_asker_released_by_a_who_is_ans
 
 def test_a_day_the_message_states_is_not_the_persons_because_they_said_who_someone_is(env):
     ws, cfg, store = env
-    said = "Could you send me the lantern order by November 5, 2026"
+    said = f"{SAID} {BY}"
     cs_id, _ = waiting(env, said, promised_to=[NAME], text=said, evidence={"quote": said}, due=DAY)
     asks_who(store, cs_id)
     release(store, cfg, cs_id, 0, person=someone(store, cfg, 1).id, ws=ws)
@@ -108,7 +111,7 @@ def test_a_day_the_message_states_is_not_the_persons_because_they_said_who_someo
 @pytest.mark.parametrize("stated", [True, False])
 def test_a_plain_yes_makes_a_stated_day_the_persons_and_leaves_a_reckoned_one_to_check(env, stated):
     _, cfg, store = env
-    said = "Could you send me the lantern order by November 5, 2026" if stated else SAID
+    said = f"{SAID} {BY}" if stated else SAID
     cs_id, sender = waiting(env, said, text=said, evidence={"quote": said})
     release(store, cfg, cs_id, 0)
     made = todo(store, cs_id)

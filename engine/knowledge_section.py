@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
-from datetime import UTC, date
+from datetime import UTC, date, timedelta
 from typing import Any, NamedTuple
 
-from engine import knowledge, mail_reach, person_facts, provenance, sides
+from engine import knowledge, mail_reach, order_numbers, person_facts, provenance, sides, term_names
 from engine.config.schema import KnowledgeSettings
 from engine.language_words import language_words, shipped
 from engine.local_day import day_of
@@ -738,10 +738,12 @@ def per_input_section(
     for entry in _active(view, "glossary_entry"):
         scope = _scope(entry)
         if entry.id in whole:
-            wanted = not send_whole and _uses(entry.data["term"], text)
+            wanted = not send_whole and term_names.used_in(entry.data, text)
         elif passes(entry, scope, entry.data.get("project")):
             # An entry for some projects goes with them; one only narrowed by an exclusion goes when its term is used.
-            wanted = scope.scope == "projects" or bool(entry.data.get("project")) or _uses(entry.data["term"], text)
+            wanted = (
+                scope.scope == "projects" or bool(entry.data.get("project")) or term_names.used_in(entry.data, text)
+            )
         else:
             wanted = False
         if wanted:
@@ -775,11 +777,14 @@ def _facts_section(
     and ids they share, then newest; cut at `budget` characters with the count of those left out said. A fact of a
     project above them (`scoped` holds the projects and their ancestors) goes too when it is marked as reaching the
     projects inside it; any other fact of an ancestor stays with that project. A fact about one of the records the run
-    works on (`about`) goes with them."""
+    works on (`about`) goes with them, and so does a day still to come that is filed in no project and that the input
+    may be about (`_may_be_about`), so a message saying it is over can replace it."""
     from engine.facts import replaced_ids
 
     above = (scoped or projects) - projects
-    facts, replacing = _fact_candidates(view, projects | above, about or set())
+    facts, replacing = _fact_candidates(view, projects | above, about or set(), today)
+    words = _overlap_words(text)
+    numbers = set(order_numbers.named(text))
     replaced = replaced_ids(replacing, hide)
     mine = [
         f
@@ -790,11 +795,11 @@ def _facts_section(
             f.data.get("project") in projects
             or (f.data.get("project") in above and f.data.get("reaches_children"))
             or (about and f.data.get("about") in about)
+            or _may_be_about(f, words, numbers, today)
         )
     ]
     if not mine:
         return "", [], 0, None
-    words = _overlap_words(text)
 
     def when(fact: Any) -> date | None:
         if fact.data.get("as_of"):
@@ -850,10 +855,30 @@ def _facts_section(
     return "\n".join(lines), [f.id for f, _ in shown], cut, bound
 
 
-def _fact_candidates(view: Any, projects: set[str], about: set[str]) -> tuple[list[Any], list[Any]]:
-    """The facts that can be for these projects or about these records, and the facts that replace another one (which
-    decide what is replaced). Read by their project and record in the database, not by reading every fact, where the
-    view can; a view that can't gives every fact for both."""
+def _may_be_about(fact: Any, words: set[str], numbers: set[str], today: date) -> bool:
+    """Whether an input may be about a day on file that is filed in no project: the two share an item or order number,
+    or most of the words that name the thing. One whose day went by before yesterday has no line left to end."""
+    d = fact.data
+    if d.get("project") or not d.get("on") or date.fromisoformat(str(d["on"])) < today - timedelta(days=1):
+        return False
+    scope = provenance.current()
+    if scope is not None and scope.hides_record(fact):
+        return False
+    if numbers & set(order_numbers.named(d["text"])):
+        return True
+    named = {w for w in _overlap_words(d["text"]) if not any(c.isdigit() for c in w)}
+    return len(named & words) >= max(_SHARED_WORDS, len(named) // 2)
+
+
+#: The fewest words a day on file and an input share before the two may be about one thing.
+_SHARED_WORDS = 3
+
+
+def _fact_candidates(view: Any, projects: set[str], about: set[str], today: date) -> tuple[list[Any], list[Any]]:
+    """The facts that can be for these projects or about these records, with the days from yesterday on that are filed
+    in no project, and the facts that replace another one (which decide what is replaced). Read by their project,
+    record and day in the database, not by reading every fact, where the view can; a view that can't gives every fact
+    for both."""
     if not hasattr(view, "sql") or not hasattr(view, "get_many"):
         every = view.list("fact")
         return every, every
@@ -870,6 +895,14 @@ def _fact_candidates(view: Any, projects: set[str], about: set[str]) -> tuple[li
                     tuple(chunk),
                 )
             )
+    ids.update(
+        row[0]
+        for row in view.sql(
+            "SELECT id FROM records WHERE kind='fact' AND deleted=0 AND json_extract(data, '$.on') >= ? "
+            "AND json_extract(data, '$.project') IS NULL",
+            ((today - timedelta(days=1)).isoformat(),),
+        )
+    )
     replacing = {
         row[0]
         for row in view.sql(

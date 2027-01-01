@@ -8,6 +8,7 @@
 // the view just left is kept as that view's place. When the person arrives at a view that has one, from the view it led to, and
 // did not arrive through the navigation menu, the place is restored once its row is on the page.
 import { matches as asked } from "./media";
+import { heldNow, holdAgain } from "./address";
 import { PANE_QUERY } from "./widths";
 import { useEffect, useRef } from "react";
 import { rowAwaited } from "./reveal";
@@ -30,6 +31,8 @@ export interface Place {
   row?: string;
   scroll: number;
   opener?: Opener;
+  /** What the screen held in its address: its tab, its filters, the page of its list. */
+  held?: string;
 }
 
 interface Note extends Omit<Place, "to"> {
@@ -46,6 +49,8 @@ interface Note extends Omit<Place, "to"> {
 export interface Opened {
   view: string;
   title?: string;
+  /** What it held in its address when the other was opened from it. */
+  held?: string;
 }
 
 /** How long an activation is taken to be what changed the view. */
@@ -84,6 +89,7 @@ function noteActivation(target: EventTarget | null): void {
     side: storedSide(),
     row: row?.dataset.rowKey ?? document.querySelector<HTMLElement>("[data-row][data-selected]")?.dataset.rowKey,
     scroll: window.scrollY,
+    held: heldNow() || undefined,
     opener: control ? describe(control) : undefined,
     at: Date.now(),
     fresh: !!(control ?? target).closest("nav, [data-nav-menu]"),
@@ -114,16 +120,18 @@ export function trackPlace(view: () => string): () => void {
 const screenOf = (view: string): string => (/^work\/(changed|since|handled)$/.test(view) ? "work/changed" : /^settings(\/|$)/.test(view) ? "settings" : /^guide(\/|$)/.test(view) ? "guide" : view);
 
 /** Follows one change of view: from the menu nothing is behind the page; a return (the page's way back, or the browser's) goes back along the
- * trail; anything else was opened from the page just left. */
-function follow(from: string, to: string, by: Note | null): void {
-  if (screenOf(from) === screenOf(to)) return;
+ * trail; anything else was opened from the page just left. Returns the page gone back to. */
+function follow(from: string, to: string, by: Note | null): Opened | null {
+  if (screenOf(from) === screenOf(to)) return null;
   if (by?.fresh) {
     trail = [];
-    return;
+    return null;
   }
   const at = by && !by.back ? -1 : trail.map((o) => screenOf(o.view)).lastIndexOf(screenOf(to));
-  if (at >= 0) trail = trail.slice(0, at);
-  else if (!by?.back) trail = [...trail, { view: from, title: by?.title }].slice(-TRAIL_MAX);
+  const back = trail[at] ?? null;
+  if (back) trail = trail.slice(0, at);
+  else if (!by?.back) trail = [...trail, { view: from, title: by?.title, held: by?.held }].slice(-TRAIL_MAX);
+  return back;
 }
 
 /** The page the one showing was opened from; null when it was opened from the menu or directly. */
@@ -137,14 +145,16 @@ export const behind = (test: (view: string) => boolean): Opened | null => trail.
 export function moved(from: string, to: string): void {
   if (from === to) return;
   const fresh = note && note.view === from && Date.now() - note.at < FRESH_MS ? note : null;
-  follow(from, to, fresh);
-  if (fresh && !fresh.fresh) kept.set(from, { view: fresh.view, side: fresh.side, row: fresh.row, scroll: fresh.scroll, opener: fresh.opener, to });
+  const back = follow(from, to, fresh);
+  if (fresh && !fresh.fresh) kept.set(from, { view: fresh.view, side: fresh.side, row: fresh.row, scroll: fresh.scroll, opener: fresh.opener, held: fresh.held, to });
   const place = kept.get(to);
   const arrivedFresh = !!note && Date.now() - note.at < FRESH_MS && note.fresh;
   const returning = !!place && place.to === from && !arrivedFresh;
   // Sent to one row of the screen, the person is not coming back to where they were: the row has the cursor.
   restoring = returning && !rowAwaited() ? place : null;
   if (returning) kept.delete(to);
+  // The page's own way back names only the screen: it opens at the tab, the filters and the page it was left at.
+  if (!rowAwaited()) holdAgain(restoring?.held ?? (back?.view === to ? back.held : undefined));
   // An activation explains one change of view only.
   note = null;
   // Whatever place was kept for a view not arrived at again soon would restore much later: a place only stands for one return.
@@ -155,6 +165,10 @@ export function moved(from: string, to: string): void {
 export function restoredRow(): string | null {
   return restoring?.row ?? null;
 }
+
+/** Whether the screen is still being put back as it was: the side it was left on comes back a moment after it opens, and is not a new
+ * choice of the person's. */
+export const beingRestored = (): boolean => restoring !== null;
 
 /** For a screen with a list: selects the restored row once it is among `keys`. Where the detail would open as a drawer over the
  * list (ui/ListDetail) nothing is selected: a drawer the person never opened would take the cursor from the row they used. */

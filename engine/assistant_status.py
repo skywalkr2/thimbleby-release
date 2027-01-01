@@ -39,6 +39,7 @@ WORK_WORDS = {
     "learn-correction": "learning",
     "follow-on": "updating",
     "guess-fit": "updating",
+    "tidy-facts": "updating",
 }
 OTHER_WORK = "working"
 #: Reading a source's older mail (its first window, a reach or a look further back), never called new mail.

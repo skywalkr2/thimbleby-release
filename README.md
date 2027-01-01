@@ -29,10 +29,10 @@ uv run thimbleby
 
 The first run makes your workspace and opens a setup walkthrough. Nothing is spent on AI until you press Start.
 
-## What it doesn't do yet
+## Good to know
 
-The alpha's known gaps are one list in [`CHANGELOG.md`](CHANGELOG.md), "What this alpha doesn't do yet": English only, an AI
-account of your own, only on the computer it is installed on, and the rest. The app has the same list under Help.
+It is in English, uses an AI account of your own, and runs on the computer it is installed on. Each version's notes in
+[`CHANGELOG.md`](CHANGELOG.md) have a short "Good to know" list with the rest.
 
 ## What leaves your computer
 

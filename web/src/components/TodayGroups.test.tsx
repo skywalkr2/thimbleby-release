@@ -105,6 +105,17 @@ test("an account that isn't being read is an undated At-risk row: it comes after
   expect(order).toEqual(["Question risk 1", "Question decide 2", "account", "Question review 3"]);
 });
 
+test("every line of the list, an account's too, is one of its items to a screen reader, with its row inside (S-3175)", async () => {
+  show([decision(1, "risk"), decision(2)], { "GET watch": () => [expired()] });
+  const list = await loaded();
+  await waitFor(() => expect(list.querySelector("[data-account-line]")).not.toBeNull());
+  const lists = [...(list.matches("ul, ol") ? [list] : []), ...list.querySelectorAll("ul, ol")];
+  expect(lists.length).toBeGreaterThan(0);
+  for (const one of lists) for (const item of one.children) expect(item.tagName === "LI" && !item.hasAttribute("role"), item.outerHTML.slice(0, 120)).toBe(true);
+  expect(list.querySelector("[data-account-line]")!.parentElement!.tagName).toBe("LI");
+  expect(screen.getByRole("group", { name: /isn't being read/ })).toBeInTheDocument();
+});
+
 test("an expired account is the first line at risk, naming its side and since when, tinted, with the screen's one filled Sign in again, and it is counted", async () => {
   show([decision(1, "risk")], { "GET watch": () => [expired()] });
   const risk = await loaded("At risk");

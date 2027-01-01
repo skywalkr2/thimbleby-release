@@ -6,6 +6,7 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
+import { forgetBackup } from "../lib/backup-now";
 import { todayOn } from "../lib/dates";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
 import { Today } from "./Today";
@@ -157,7 +158,7 @@ test("the Schedule card holds today's agenda and not the week, which is never a 
 
 // ---- one follow-up line per person ------------------------------------------------------------------------------------
 
-test("a person waited on is one follow-up line naming what is overdue with its day, with Draft a nudge", async () => {
+test("a person waited on is one follow-up line naming what is overdue with its day, with Write a reminder", async () => {
   const user = userEvent.setup();
   const waiting: S["FollowupSection"] = {
     person: "PER-2",
@@ -176,10 +177,10 @@ test("a person waited on is one follow-up line naming what is overdue with its d
     "GET followups": () => [waiting],
   });
   const found = await screen.findByRole("group", { name: "Follow up with Robin Sample" });
-  expect(found).toHaveTextContent("To-do: Send the index, overdue since Tue, Oct 13 · To-do: Book the room, overdue since Thu, Oct 15");
+  expect(found).toHaveTextContent("Still to come from them: Send the index, was due Tue, Oct 13 · Still to come from them: Book the room, was due Thu, Oct 15");
   expect(found).not.toHaveTextContent("and ");
   expect(document.querySelectorAll("[data-queue-line]")).toHaveLength(1);
-  await user.click(within(found).getByRole("button", { name: "Draft a nudge" }));
+  await user.click(within(found).getByRole("button", { name: "Write a reminder" }));
   expect(await screen.findByRole("textbox", { name: /Message to Robin Sample/ })).toHaveValue("Hi Sam,\n\nTwo things.");
   // A promise they owe that was never sent to them is a row of its own below the message, with its own Followed up.
   const rows = await screen.findAllByText("Book the room");
@@ -205,7 +206,7 @@ test("a follow-up names a to-do due soon as due, a late one as overdue since, an
     }),
   ]);
   const found = await screen.findByRole("group", { name: "Follow up with Robin Sample" });
-  expect(found).toHaveTextContent("To-do: Send the floor plan, overdue since Tue, Oct 13 · To-do: Order the signs, due Tue, Oct 27");
+  expect(found).toHaveTextContent("Still to come from them: Send the floor plan, was due Tue, Oct 13 · Still to come from them: Order the signs, due Tue, Oct 27");
   // Never an "action" or a "task": a to-do is a to-do.
   expect(found).not.toHaveTextContent(/\b(action|task)\b/i);
 });
@@ -230,18 +231,24 @@ test("more than two dated to-dos name the first two, earliest first, then how ma
     }),
   ]);
   const found = await screen.findByRole("group", { name: "Follow up with Robin Sample" });
-  expect(found).toHaveTextContent("To-do: Send the floor plan, overdue since Tue, Oct 13 · To-do: Order the signs, due Tue, Oct 20 · and 3 more");
+  expect(found).toHaveTextContent("Still to come from them: Send the floor plan, was due Tue, Oct 13 · Still to come from them: Order the signs, due Tue, Oct 20 · and 3 more (open this to see them)");
   expect(found).not.toHaveTextContent("Print the badges");
 });
 
 test("one dated to-do among others waiting says how many more wait", async () => {
   show([line("nudge", { key: "nudge:PER-2", person: "PER-2", person_name: "Robin Sample", count: 2, waiting_days: 5, actions: ["ACT-2"], questions: ["Q-1"], due_items: [{ id: "ACT-2", text: "Send the index", due: "2026-10-27", overdue: false }] })]);
-  expect(await screen.findByRole("group", { name: "Follow up with Robin Sample" })).toHaveTextContent("To-do: Send the index, due Tue, Oct 27 · and 1 more");
+  expect(await screen.findByRole("group", { name: "Follow up with Robin Sample" })).toHaveTextContent("Still to come from them: Send the index, due Tue, Oct 27 · and 1 more (open this to see it)");
 });
 
 test("a follow-up with no dated to-do reads as waiting: the count and the longest wait", async () => {
   show([line("nudge", { key: "nudge:PER-2", person: "PER-2", person_name: "Robin Sample", count: 2, waiting_days: 6, questions: ["Q-1", "Q-2"] })]);
   expect(await screen.findByRole("group", { name: "Follow up with Robin Sample" })).toHaveTextContent("Waiting 6 days · 2 items awaiting a reply");
+});
+
+test("a follow-up says what they were asked, so it is understood without opening it (S-3260)", async () => {
+  show([line("nudge", { key: "nudge:PER-2", person: "PER-2", person_name: "Robin Sample", count: 2, waiting_days: 14, actions: ["ACT-1", "ACT-2"], text: "Send a copy of the parish register." })]);
+  const found = await screen.findByRole("group", { name: "Follow up with Robin Sample" });
+  expect(found).toHaveTextContent("Waiting 14 days · Still to come from them: Send a copy of the parish register · and 1 more (open this to see it)");
 });
 
 test("a follow-up nobody has waited a day for says nothing was heard yet, never that it was sent or waited zero days", async () => {
@@ -314,6 +321,17 @@ test("a backup folder that isn't there is one line that starts with the verb, an
   expect(onOpenGuide).toHaveBeenCalledWith("backup");
   await user.click(within(found).getByRole("button", { name: /More|menu/i }));
   expect(await screen.findByRole("menuitem", { name: "Back up now" })).toBeInTheDocument();
+});
+
+test("Back up now in the menu of a missing folder's line is gray and says it is backing up while a backup runs", async () => {
+  const user = userEvent.setup();
+  show([line("backup", { key: "backup", state: "folder_missing", subject: "cloud folder" })], { "POST backup": () => new Promise(() => {}) });
+  const found = await screen.findByRole("group", { name: "Reconnect the backup folder" });
+  await user.click(within(found).getByRole("button", { name: /More|menu/i }));
+  await user.click(await screen.findByRole("menuitem", { name: "Back up now" }));
+  await user.click(within(found).getByRole("button", { name: /More|menu/i }));
+  expect(await screen.findByRole("menuitem", { name: "Backing up…" })).toHaveAttribute("aria-disabled", "true");
+  forgetBackup();
 });
 
 test("a backup folder that isn't there with no copy time known never says no backup has worked", async () => {

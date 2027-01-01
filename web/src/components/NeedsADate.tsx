@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { api } from "../lib/api";
 import { useAct } from "../lib/act";
-import { day } from "../lib/dates";
+import { day, writtenDay } from "../lib/dates";
 import type { ListChoice } from "../lib/list-choice";
 import type { OpenAction } from "../lib/open-items";
 import type { KeptRows } from "../lib/ticked-rows";
@@ -54,21 +54,24 @@ function DayAndSet(props: { id: string; label: string; onSet: (day: string) => v
 }
 
 /** `hint` names the wording of the note under the group (its `.one` and `.other` forms), for a screen where the dated to-do goes
- * somewhere other than the list below. */
-export function NeedsADate(props: { rows: OpenAction[]; kept: KeptRows | null; first?: boolean; hint?: string; headless?: boolean; choice?: ListChoice }) {
+ * somewhere other than the list below. `every`: every to-do that needs a date, where `rows` are those on the page of the list that is shown; the page then holds how many show,
+ * and the button that gives them all a day says how many that is. */
+export function NeedsADate(props: { rows: OpenAction[]; every?: readonly OpenAction[]; kept: KeptRows | null; first?: boolean; hint?: string; headless?: boolean; choice?: ListChoice }) {
   const { t, tn } = useWords();
   const act = useAct();
   const [expanded, setExpanded] = useState(false);
   const [bulk, setBulk] = useState(false);
   if (props.rows.length === 0) return null;
   // A to-do just ticked keeps its row and its Undo, and is not one that needs a date any more.
-  const open = props.rows.filter((a) => !props.kept?.has(a.id));
-  const waiting = new Set((expanded ? [] : open.slice(NEEDS_DATE_SHOWN)).map((a) => a.id));
+  const open = (props.every ?? props.rows).filter((a) => !props.kept?.has(a.id));
+  const waiting = new Set((expanded || props.every ? [] : open.slice(NEEDS_DATE_SHOWN)).map((a) => a.id));
   const shown = props.rows.filter((a) => !waiting.has(a.id));
+  // One day for all is for those with none: a day still to be checked is kept or changed in its own row.
+  const undated = open.filter((a) => !a.due);
   const hidden = waiting.size;
   const edit = (row: OpenAction, picked: string) => api.editRecord({ kind: "action", id: row.id, fields: { due: picked, due_words: null, due_check: false }, read_version: row.version });
   const setDay = (row: OpenAction, picked: string) => {
-    if (!FULL_DAY.test(picked)) return;
+    if (!FULL_DAY.test(writtenDay(picked))) return;
     void act(
       () => edit(row, picked),
       (result) => ({
@@ -85,7 +88,7 @@ export function NeedsADate(props: { rows: OpenAction[]; kept: KeptRows | null; f
     void act(
       async () => {
         const changesets: string[] = [];
-        for (const row of open) changesets.push((await edit(row, picked)).changeset);
+        for (const row of undated) changesets.push((await edit(row, picked)).changeset);
         return changesets;
       },
       (changesets) => ({
@@ -122,23 +125,32 @@ export function NeedsADate(props: { rows: OpenAction[]; kept: KeptRows | null; f
             kept={props.kept}
             data-needs-row=""
             choice={props.choice}
-            primary={<DayAndSet id={`needs-date-${a.id}`} label={t("open.needs_date.pick", { text: shortTitle(a.text) })} onSet={(d) => setDay(a, d)} onOpen={props.choice ? () => props.choice?.choose(a.id) : undefined} />}
+            primary={
+              <>
+                {a.due && (
+                  <Button size="sm" aria-label={t("open.needs_date.keep_label", { date: day(a.due), text: shortTitle(a.text) })} onClick={() => setDay(a, a.due ?? "")}>
+                    {t("open.needs_date.keep", { date: day(a.due) })}
+                  </Button>
+                )}
+                <DayAndSet id={`needs-date-${a.id}`} label={t("open.needs_date.pick", { text: shortTitle(a.text) })} onSet={(d) => setDay(a, d)} onOpen={props.choice ? () => props.choice?.choose(a.id) : undefined} />
+              </>
+            }
           />
         ))}
       </RowList>
-      {(hidden > 0 || open.length > 1) && (
+      {(hidden > 0 || undated.length > 1) && (
         <div className={styles.needsFoot}>
           {hidden > 0 && (
             <Button variant="quiet" size="sm" data-show-more="needs-date" onClick={() => setExpanded(true)}>
               {tn("open.show_more", hidden)}
             </Button>
           )}
-          {open.length > 1 &&
+          {undated.length > 1 &&
             (bulk ? (
-              <DayAndSet id="needs-date-all" label={t("open.needs_date.all_label", { n: String(open.length) })} onSet={setEvery} />
+              <DayAndSet id="needs-date-all" label={t("open.needs_date.all_label", { n: String(undated.length) })} onSet={setEvery} />
             ) : (
               <Button variant="quiet" size="sm" onClick={() => setBulk(true)}>
-                {t("open.needs_date.all")}
+                {undated.length > shown.length ? t("open.needs_date.all_pages", { n: String(undated.length) }) : t("open.needs_date.all")}
               </Button>
             ))}
         </div>
@@ -164,10 +176,10 @@ export function NeedsADateLink(props: { rows: OpenAction[]; note: string }) {
 
 /** The to-dos that need a date, listed at the foot of the list under one line that counts them ("2 to-dos need a date"), each with
  * its date picker beside it, never behind a button. Nothing at all with none. */
-export function NeedsADateLine(props: { rows: OpenAction[]; kept: KeptRows; choice?: ListChoice }) {
+export function NeedsADateLine(props: { rows: OpenAction[]; every: readonly OpenAction[]; kept: KeptRows; choice?: ListChoice }) {
   const { tn } = useWords();
   if (props.rows.length === 0) return null;
-  const open = props.rows.filter((a) => !props.kept.has(a.id)).length;
+  const open = props.every.filter((a) => !props.kept.has(a.id)).length;
   return (
     <li className={styles.needsLine} data-needs-date-line="">
       {open > 0 && (
@@ -176,7 +188,7 @@ export function NeedsADateLine(props: { rows: OpenAction[]; kept: KeptRows; choi
           <span>{tn("open.needs_date.line", open)}</span>
         </div>
       )}
-      <NeedsADate rows={props.rows} kept={props.kept} headless choice={props.choice} />
+      <NeedsADate rows={props.rows} every={props.every} kept={props.kept} headless choice={props.choice} />
     </li>
   );
 }

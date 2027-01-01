@@ -851,10 +851,10 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
     ) -> HandledView:
         """One of the two lists of what was handled for the person, in groups: by kind, by reason or by sender (the
         configured grouping when none is asked for), newest first, narrowed by the words of `q`, by the kind of item
-        and by a `side` (what came from a source serving it, or no one side), with the counts of both lists. It is a
-        page: the first `groups` groups, and the first `rows` rows of each (the configured numbers when none is asked
-        for). The tab `closed` of an earlier version reads as `set_aside`. Reads only: what has left the list is
-        deleted by the worker's own pass."""
+        and by a `side` (what came from a source serving it, or no one side), with the counts of both lists. It is the
+        start of the list, as far as the page shown needs it: the first `groups` groups, and the first `rows` rows of
+        each (one page when none is asked for). The tab `closed` of an earlier version reads as `set_aside`. Reads only:
+        what has left the list is deleted by the worker's own pass."""
         config = current()
         found = handled.listing(
             ws,
@@ -905,7 +905,6 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         return HandledWorkView(
             query=q.strip(),
             kept_days=config.watch.handled_keep_days,
-            page_rows=config.ui.handled_rows_shown,
             counts=counts,
             days=[{"day": day, "count": len(items), "items": items} for day, items in days.items()],
             unread=handled_work.unread(ws, store, config, now, side or None),
@@ -920,7 +919,6 @@ def build_watch_router(ws: Workspace, cfg: Config, store: Store, events: Events,
         config = current()
         found = filed_rows.rows(store, config, worker.now(), side or None)
         return HandledFiledView(
-            page_rows=config.ui.handled_rows_shown,
             items=[
                 HandledFiledRow(
                     kind=row.kind,  # type: ignore[arg-type]

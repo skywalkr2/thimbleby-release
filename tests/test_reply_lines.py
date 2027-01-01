@@ -195,24 +195,33 @@ def test_an_action_the_model_does_not_mark_has_none_of_those_fields(env):
     assert (action.data["reply_owed"], action.data["replies_to"], action.data["asker"]) == (False, None, None)
 
 
+OTHER_ADDRESS = "the.person.at.work@example.com"
+
+
 @pytest.mark.parametrize(
-    ("what", "subject", "body", "from_asker", "why"),
+    ("sender", "extra"),
     [
-        ("automatic mail", "Automatic reply: " + SUBJECT, ASK, True, "automatic mail"),
-        ("mail the person sent", SUBJECT, ASK, False, "you sent this message"),
+        (named(ASKER, address_of(ASKER)), ("Auto-Submitted: auto-replied",)),
+        (("The person", MY_ADDRESS), ()),
+        (("The person", OTHER_ADDRESS), ()),
     ],
+    ids=["automatic mail", "mail the person sent", "mail from another address of theirs"],
 )
-def test_automatic_mail_and_mail_the_person_sent_are_not_replies_owed(env, what, subject, body, from_asker, why):
+def test_a_reply_owed_to_nobody_is_kept_as_a_plain_to_do(env, sender, extra):
+    """Nobody waits for the reply, but the thing to do is real: only the reply, the asker and the message to answer are
+    left out."""
     ws, cfg, store = env
-    sender = named(ASKER, address_of(ASKER)) if from_asker else ("The person", MY_ADDRESS)
-    quote = body.splitlines()[0]
-    extra = ("Auto-Submitted: auto-replied",) if from_asker else ()
-    text = mail(sender, [("The person", MY_ADDRESS)], subject, body, extra=extra)
-    outcome, _ = asked(env, text=text, body=body)
-    assert outcome["status"] == "refused", what
-    assert [p["check"] for p in outcome["problems"] if p["severity"] == "refuse"] == ["reply-not-owed"]
-    assert outcome["reason"].startswith("no reply is owed") and why in outcome["reason"] and owed(store) == []
-    assert quote  # the quote was in the input: the refusal is the rules', not an evidence problem
+    with store.transaction() as tx:
+        mine = tx.get("person", me(cfg))
+        reach = {**(mine.data.get("how_to_reach") or {}), "email": [MY_ADDRESS, OTHER_ADDRESS]}
+        tx.update("person", mine.id, {"how_to_reach": reach}, _TEST, read_version=mine.version)
+    text = mail(sender, [("The person", MY_ADDRESS)], SUBJECT, ASK, extra=extra)
+    outcome, _ = asked(env, text=text, body=ASK)
+    assert outcome["status"] == "applied" and not outcome.get("reason"), outcome
+    assert owed(store) == []
+    kept = store.read().get("action", outcome["records"][0]["id"]).data
+    assert (kept["reply_owed"], kept["replies_to"], kept["asker"], kept["reply"]) == (False, None, None, None)
+    assert kept["status"] == "open" and kept["owners"][0]["person"] == me(cfg)
 
 
 def listed(env, body):
@@ -265,7 +274,7 @@ def test_a_list_mark_is_a_hint_in_the_packet_and_never_refuses_a_reply_owed(env)
     assert outcome["status"] == "applied" and len(owed(store)) == 1
 
 
-def test_an_auto_reply_on_a_list_is_still_refused_by_the_rules(env):
+def test_an_auto_reply_on_a_list_is_still_owed_no_reply_by_the_rules(env):
     ws, cfg, store = env
     text = mail(
         named(ASKER, address_of(ASKER)),

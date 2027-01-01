@@ -1,5 +1,6 @@
 // One account on setup's mail step as a card (design 7.8): its address and what is read there, how it stands (connected, or the
-// service no longer lets it in, with Sign in again), how private it is, and what it is for, asked as a list to pick from.
+// service no longer lets it in, with Sign in again), and what it is for, asked as a list to pick from. How private each thing read there is
+// stands on Connections, where it can be changed; here nothing would say what the mark means.
 import type { ReactNode } from "react";
 import type { S } from "../lib/api";
 import type { AccountState } from "../lib/connections";
@@ -9,7 +10,6 @@ import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { StateMark } from "../ui/StateMark";
 import { useAccountWords, useSignInAgain } from "./AccountRow";
-import { privacyFact } from "./Sources";
 import { SignInWaiting } from "./SignInWaiting";
 import styles from "./SetupAccountRow.module.css";
 
@@ -48,8 +48,10 @@ export function SetupAccountRow(props: {
   need?: AccountState;
   /** The question of what the account is for (a list of the person's sides); none when the person has no sides to pick from. */
   question?: ReactNode;
-  /** The service and how private it is are said once above the rows (several accounts of one service, all at one level), so a row says only its own. */
+  /** The service is said once above the rows (several accounts of one service), so a row says only its own. */
   grouped?: boolean;
+  /** What has just happened to this account (it is connected), above the question it leads to. */
+  news?: ReactNode;
   /** A button of the row's own (Remove, for a mailbox connected another way). */
   action?: ReactNode;
   /** A line of the row's own under what it says (the full-read choice). */
@@ -57,8 +59,6 @@ export function SetupAccountRow(props: {
 }) {
   const { t } = useWords();
   const words = useAccountWords();
-  const first = props.sources[0];
-  const level = first && props.sources.every((s) => (s.data_level ?? "internal") === (first.data_level ?? "internal")) ? (first.data_level ?? "internal") : null;
   const name = props.address || props.service;
   // The latest time any of the account's sources was read well, said as the header and Connections say it.
   const lastRead = lastReadOf(props.sources);
@@ -90,13 +90,9 @@ export function SetupAccountRow(props: {
                 <span>{t("walkthrough.mail.account.connected")}</span>
               </span>
             )}
-            {level && !props.grouped && (
-              <span className={styles.privacy} title={first ? privacyFact(first, t) : undefined}>
-                {level === "restricted" ? t("walkthrough.mail.account.private") : t(`sources.level.${level}`)}
-              </span>
-            )}
           </span>
         </span>
+        {props.news}
         {props.question}
         {props.below}
         {lastRead && (

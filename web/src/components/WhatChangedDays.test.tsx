@@ -110,15 +110,26 @@ test("the count of a group is the number of its rows, and a run says ×N with th
   expect(rowsOf()).toHaveLength(2);
 });
 
-test("a group draws its first rows and a button for the rest, so a hundred rows are not a wall", async () => {
+test("Changes comes in pages: a hundred rows are not a wall, the day's count is the whole day's, and its heading stands again on the next page", async () => {
   const user = userEvent.setup();
   const many = Array.from({ length: 120 }, (_, i) => item(`r${i}`, { state: "done", source_title: `Different ${i}`, created_at: new Date(Date.now() - i * 1000).toISOString() }));
   fakeApi({ "GET changes": () => many });
   renderApp(<WhatChanged />);
   await screen.findByText("Different 0");
   expect(rowsOf()).toHaveLength(25);
-  await user.click(screen.getByRole("button", { name: "Show 95 more" }));
-  expect(rowsOf()).toHaveLength(120);
+  expect(screen.queryByRole("button", { name: /^Show \d+ more$/ })).toBeNull();
+  const dayCount = () => screen.getAllByRole("heading", { level: 3 })[0].querySelector("[data-group-count]")?.textContent;
+  const wholeDay = dayCount();
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  expect(rowsOf()).toHaveLength(25);
+  expect(rowsOf()[0]).toHaveTextContent("Different 25");
+  expect(dayCount()).toBe(wholeDay);
+  expect(screen.getByText("Page 2 of 5")).toBeInTheDocument();
+  // The last page holds what is left, and every row was on one of the pages.
+  for (let n = 0; n < 3; n++) await user.click(screen.getByRole("button", { name: "Next page" }));
+  expect(rowsOf()).toHaveLength(20);
+  expect(rowsOf()[19]).toHaveTextContent("Different 119");
+  expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled();
 });
 
 test("what waits on Today and what was handled are one line of links, and the held-for-restart reason is in plain words", async () => {

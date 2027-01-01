@@ -11,10 +11,12 @@ import { useAct } from "../lib/act";
 import { useOpenedVersion } from "../lib/opened-version";
 import { day } from "../lib/dates";
 import { plainDates } from "../lib/read";
+import { shortTitle } from "../lib/title-dates";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
 import { OriginLink } from "./Origin";
+import { RowMenu } from "./RowMenu";
 import styles from "./PromiseWhy.module.css";
 import { Select } from "../ui/Select";
 import { FormField } from "../ui/FormField";
@@ -22,10 +24,16 @@ import { WhosePart } from "./WhosePart";
 import { DateField } from "../ui/DateField";
 import { Actions } from "../ui/Actions";
 import { ItemList } from "../ui/ItemList";
-import { DefinitionList, Definition } from "../ui/DefinitionList";
+import { ChangeButton, DefinitionList, Definition, ValueLine } from "../ui/DefinitionList";
 
 type View = S["PromiseView"];
 type Field = "owner" | "to" | "due" | "basis";
+
+/** What the name of whoever it is owed to stands under: a promise only where somebody made one, else whom it is for. */
+const toLabel = (v: View, t: ReturnType<typeof useWords>["t"]): string => t(v.promised ? "promise.to" : "promise.for");
+
+/** People by name, one after the other; the person themselves is `you`, never their own full name. */
+const namesOf = (list: readonly { id: string; name: string }[], people: S["PersonView"][], you: string): string => list.map((p) => (people.some((x) => x.is_pm && x.id === p.id) ? you : p.name)).join(", ");
 
 /** Whether the action says anything a promise carries; a plain to-do with none of it has no "why" to show. */
 export const carriesPromise = (v: View): boolean => !!v.quote || !!v.basis || v.promised_to.length > 0 || !!v.due_words || v.news.length > 0;
@@ -84,7 +92,7 @@ export function PromiseWhy(props: { action: string; quiet?: boolean; omitQuote?:
       <section className={styles.line} aria-label={t("promise.why")} data-promise-why={view.action}>
         <PromiseMeta view={view} people={names} editing={editing} setEditing={setEditing} done={done} />
         {!props.omitOrigin && <OriginLink origin={view.origin} />}
-        <PromiseNews news={view.news} />
+        <PromiseNews view={view} />
       </section>
     );
   }
@@ -95,12 +103,7 @@ export function PromiseWhy(props: { action: string; quiet?: boolean; omitQuote?:
         {editing === field ? (
           editor
         ) : (
-          <>
-            <span>{value}</span>
-            <button type="button" className={`link-button ${styles.change}`} aria-label={t("promise.change_named", { what: label })} onClick={() => setEditing(field)}>
-              {t("promise.change")}
-            </button>
-          </>
+          <ValueLine after={<ChangeButton label={t("promise.change_named", { what: label })} onClick={() => setEditing(field)} />}>{value}</ValueLine>
         )}
       </dd>
     </Definition>
@@ -120,13 +123,13 @@ export function PromiseWhy(props: { action: string; quiet?: boolean; omitQuote?:
         {!props.skip?.includes("owner") && row(
           "owner",
           t("promise.owner"),
-          view.owners.map((o) => o.name).join(", "),
+          view.owners.length > 0 ? namesOf(view.owners, names, t("setup.you")) : t("promise.line.no_owner"),
           <PickOwner view={view} people={names} done={done} onCancel={() => setEditing(null)} />,
         )}
         {!ownTodo && row(
           "to",
-          t("promise.to"),
-          view.promised_to.length > 0 ? view.promised_to.map((p) => p.name).join(", ") : t("promise.no_one"),
+          toLabel(view, t),
+          view.promised_to.length > 0 ? namesOf(view.promised_to, names, t("setup.you")) : t("promise.no_one"),
           <PickPromisedTo view={view} people={names} done={done} onCancel={() => setEditing(null)} />,
         )}
         {!props.skip?.includes("due") && row(
@@ -166,7 +169,7 @@ export function PromiseWhy(props: { action: string; quiet?: boolean; omitQuote?:
           </Definition>
         )}
       </DefinitionList>
-      <PromiseNews news={view.news} />
+      <PromiseNews view={view} />
     </section>
   );
 }
@@ -202,7 +205,7 @@ function PromiseMeta(props: {
   const { view, editing, setEditing, done } = props;
   const toggle = (field: Field) => (open: boolean) => setEditing(open ? field : editing === field ? null : editing);
   const close = () => setEditing(null);
-  const owner = view.owners.length > 0 ? view.owners.map((o) => o.name).join(", ") : t("promise.line.no_owner");
+  const owner = view.owners.length > 0 ? namesOf(view.owners, props.people, t("setup.you")) : t("promise.line.no_owner");
   const parts: ReactNode[] = [
     <MetaPart key="owner" label={t("promise.owner")} text={owner} open={editing === "owner"} onOpenChange={toggle("owner")}>
       <PickOwner view={view} people={props.people} done={done} onCancel={close} />
@@ -219,8 +222,8 @@ function PromiseMeta(props: {
     </MetaPart>,
     <MetaPart
       key="to"
-      label={t("promise.to")}
-      text={view.promised_to.length > 0 ? t("promise.line.to", { names: view.promised_to.map((p) => p.name).join(", ") }) : t("promise.line.to_none")}
+      label={toLabel(view, t)}
+      text={view.promised_to.length > 0 ? t(view.promised ? "promise.line.to" : "promise.line.for", { names: namesOf(view.promised_to, props.people, t("fact.you")) }) : t(view.promised ? "promise.line.to_none" : "promise.line.for_none")}
       open={editing === "to"}
       onOpenChange={toggle("to")}
     >
@@ -249,21 +252,36 @@ function PromiseMeta(props: {
 
 /** What was heard that didn't end it, newest first, each with its day and words; a delivered part reads as done and is
  * credited to its owners. */
-export function PromiseNews(props: { news: View["news"] }) {
+export function PromiseNews(props: { view: View }) {
   const { t } = useWords();
-  if (props.news.length === 0) return null;
+  const act = useAct();
+  const { action, news, version } = props.view;
+  const off = (place: number) =>
+    void act(
+      () => api.newsOff(action, { place, read_version: version }),
+      (done) => ({ message: t("promise.news.off"), undo: () => api.undo(done.changeset) }),
+      undefined,
+      { once: `news-off:${action}:${version}:${place}`, key: `todo:${action}` },
+    );
+  if (news.length === 0) return null;
   return (
     <div className="promise-news">
       <h4>{t("promise.news")}</h4>
       <ItemList>
-        {props.news.map((n, i) => (
-          <li key={`${n.on}-${i}`} data-delivered={n.delivered ? "" : undefined}>
+        {news.map((n) => (
+          <li key={`${n.on}-${n.place}`} className={styles.news} data-delivered={n.delivered ? "" : undefined}>
             <div>
-              {n.delivered
-                ? t("promise.news.delivered", { date: day(n.on), text: n.text, names: (n.credited ?? []).join(", ") })
-                : t("promise.news.item", { date: day(n.on), text: n.text })}
+              <div>
+                {n.delivered
+                  ? t("promise.news.delivered", { date: day(n.on), text: n.text, names: (n.credited ?? []).join(", ") })
+                  : t("promise.news.item", { date: day(n.on), text: n.text })}
+              </div>
+              {n.quote && <div className="hint">{t("promise.news.quote", { quote: n.quote })}</div>}
             </div>
-            {n.quote && <div className="hint">{t("promise.news.quote", { quote: n.quote })}</div>}
+            {/* A part that was delivered changed the to-do's words too: it is taken back where it was done. */}
+            {!n.delivered && (
+              <RowMenu label={shortTitle(n.text)} actions={[{ id: "not-about", label: t("promise.news.not_about"), run: () => off(n.place) }]} />
+            )}
           </li>
         ))}
       </ItemList>
@@ -299,7 +317,7 @@ function PickPromisedTo(props: { view: View; people: S["PersonView"][]; done: Co
   if (view.promised_to.length > 1) {
     return (
       <PickInPlaceOf
-        label={t("promise.to")}
+        label={toLabel(view, t)}
         partLabel={t("promise.in_place_of")}
         current={view.promised_to}
         people={people}
@@ -310,7 +328,7 @@ function PickPromisedTo(props: { view: View; people: S["PersonView"][]; done: Co
       />
     );
   }
-  return <PickPerson label={t("promise.to")} value={view.promised_to[0]?.id ?? ""} people={people} none={t("promise.no_one")} onPick={(person) => void done({ promised_to: person ? [person] : [] })} onCancel={onCancel} />;
+  return <PickPerson label={toLabel(view, t)} value={view.promised_to[0]?.id ?? ""} people={people} none={t("promise.no_one")} onPick={(person) => void done({ promised_to: person ? [person] : [] })} onCancel={onCancel} />;
 }
 
 /** The choice that puts nobody in the place of the person who goes; no person id can look like it. */

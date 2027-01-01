@@ -12,7 +12,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from api.app import create_app
-from engine import filed_rows, filing, notifications, people_to_add, side_needed, sides, suggestions, whose
+from engine import filed_rows, filing, held_ask, notifications, people_to_add, side_needed, sides, suggestions, whose
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.applier import apply_as_person, release, undo
@@ -181,6 +181,31 @@ def test_someone_new_can_be_a_business_after_all(env):
     done = whose.answer(store, cfg, ask.key, business=True, on=[BUSINESS_ID], now=NOW)
     assert (done.person, done.filed) == (None, 1) and of(env, item)["project"] == BUSINESS_ID
     assert names(env) == before and whose.ruled_side(store.read(), cfg, NEW[1]) == BUSINESS_ID
+
+
+@pytest.mark.parametrize("where", ["on its own row", "on Today"])
+def test_a_side_given_in_one_place_answers_it_in_every_place_and_undo_asks_in_all_again(env, where):
+    """S-3214: a to-do's own row and the list on Projects read `/api/unfiled`, Today asks in its line; one answer in any
+    of them is the answer in all."""
+    ws, cfg, store = env
+    (item,) = read(env, mail("The spring booking"))
+    client = TestClient(create_app(ws, cfg, "test-token-value"), headers={"Authorization": "Bearer test-token-value"})
+
+    def asked() -> tuple[list[str], list[str]]:
+        listed = [i["id"] for i in client.get("/api/unfiled").json()["items"]]
+        return listed, [x.key for x in queue(ws, store, cfg, NOW) if x.kind in ("whose", "unfiled")]
+
+    before = asked()
+    assert before[0] == [item] and len(before[1]) == 1
+    if where == "on Today":
+        whose.answer(store, cfg, one(env, "new").key, on=[BUSINESS_ID], now=NOW)
+        assert of(env, item)["project"] == BUSINESS_ID and asked() == ([], [])
+        return
+    body = {"project": BUSINESS_ID, "items": [{"kind": "action", "id": item}]}
+    done = client.post("/api/unfiled/file", json=body).json()
+    assert of(env, item)["project"] == BUSINESS_ID and asked() == ([], [])
+    client.post(f"/api/changesets/{done['changeset']}/undo", json={}).raise_for_status()
+    assert asked() == before
 
 
 @pytest.mark.parametrize("known", [shared.BUSINESS_PEOPLE[0], NO_SIDE_PERSON], ids=["on a side", "on none"])
@@ -907,6 +932,11 @@ def test_what_a_message_gives_waits_for_the_yes_to_the_project_the_same_message_
         store, cfg, [{"op": "person.join", "id": one(env, "side").person, "side": BUSINESS_ID}], "Their page"
     )
     assert whose.settle(store, cfg) == 0 and not any(of(env, m).get("project") for m in made)
+    view = store.read()
+    held = held_ask.of_outcome(
+        view, People(store, cfg), start, cfg=cfg, outcomes=view.get("changeset", change).data["ops"]
+    )
+    assert set(held["todos"]) == set(made), "the question about the project names what waits for it (S-3166)"
     keep("declined")  # the project was turned down, so their side says where it goes
     assert whose.settle(store, cfg) == 2
 
@@ -1114,6 +1144,24 @@ def test_an_entry_of_a_calendar_for_one_side_goes_there_with_no_question(env):
     filed = of(env, item)
     assert filed["project"] == PERSONAL_ID and filed["filed_by"]["by"] == "source"
     assert whose.settle(store, cfg) == 0
+
+
+def test_saying_whose_calendar_it_is_in_settings_files_what_waited_at_once(env):
+    """S-3162: nothing else has to be written first."""
+    from engine.worker import Events, Worker
+    from tests.test_join_by_id import save_changes
+
+    ws, cfg, store = env
+    diary = {"id": "diary", "label": "Diary", "connector": "folder", "settings": {}}
+    sources = [s.model_dump(mode="json", exclude_defaults=True) for s in cfg.watch.sources]
+    save_changes(ws, cfg, store, {"watch.sources": [*sources, diary]})
+    cfg = ws.config(env={})
+    item = _from_a_calendar((ws, cfg, store), WEEK_PERSON["name"])
+    worker = Worker(ws, store, cfg, Events())
+    assert worker.settle_questions_if_due() == 0 and of(env, item)["project"] is None
+    save_changes(ws, cfg, store, {"watch.sources": [*sources, {**diary, "sides": [PERSONAL_ID]}]})
+    assert worker.apply_live() and worker.settle_questions_if_due() == 1
+    assert of(env, item)["project"] == PERSONAL_ID
 
 
 def test_an_entry_that_names_someone_of_another_side_goes_to_theirs_whatever_its_calendar_is_for(env):

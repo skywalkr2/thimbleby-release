@@ -766,7 +766,7 @@ def write_folder(
     manifest = read_manifest(folder)
     if not replace_theirs:
         _refuse_newer(ws, folder, sealer, wanted, manifest)
-    _remember(ws, folder, writing=True)
+    _remember(ws, folder, writing=_to_write(wanted, manifest, known if sealer is not None else manifest))
     result = SyncResult()
     for rel in sorted(wanted):
         data, path = wanted[rel], folder / rel
@@ -835,10 +835,22 @@ def write_folder(
     _write_atomic(folder / MANIFEST, (json.dumps(manifest, sort_keys=True, indent=1) + "\n").encode())
     if sealer is not None:
         sync_lock.write_known(ws.private_dir, salt, sealed_now)
-    _remember(ws, folder, writing=False)
+    _remember(ws, folder, writing=None)
     if (folder / LEDGER).is_file():
         _OWN_HISTORY[str(folder / LEDGER)] = _file_digest(folder / LEDGER)
     return result
+
+
+def _to_write(wanted: dict[str, bytes | Blob], manifest: dict[str, str], last: dict[str, str]) -> dict[str, str]:
+    """The folder's records a write is about to change, with the hash of what each will hold (`last`: what they held
+    when this computer last wrote them)."""
+    export = f"{MACHINE}/export/"
+    changed = {}
+    for rel, data in wanted.items():
+        digest = data.digest if isinstance(data, Blob) else _digest(data)
+        if rel.startswith(export) and last.get(rel) != digest:
+            changed[rel] = digest
+    return {**changed, **{rel: GONE for rel in manifest if rel.startswith(export) and rel not in wanted}}
 
 
 def _refuse_newer(
@@ -858,10 +870,9 @@ def _refuse_newer(
         known = theirs is None or mine[: len(theirs)] == theirs
         if not known and compare(mine, theirs or []) not in ("same", "newer_here"):
             raise NewerThere("its history goes on past this one")
-    if more_is_coming(ws, folder, lambda: len(_history(wanted[LEDGER]))):
+    # Counted against the history that is there, not this computer's own, which may hold as many entries of its own.
+    if more_is_coming(ws, folder, lambda: _count_there(path, sealer, manifest, wanted)):
         raise NewerThere("its lease says it holds more")
-    if still_writing(ws, folder):
-        return
     for path in sorted((folder / MACHINE / "export").rglob("*")):
         rel = path.relative_to(folder).as_posix()
         if not path.is_file() or path.name.endswith((TEMP_SUFFIX, OLD_TEMP_SUFFIX)):
@@ -869,7 +880,56 @@ def _refuse_newer(
         found, data = _file_digest(path), wanted.get(rel)
         ours = data is not None and found == (data.digest if isinstance(data, Blob) else _digest(data))
         if (data is not None or rel in manifest) and manifest.get(rel) != found and not ours:
+            if _was_writing(ws, folder, rel, path, sealer):
+                continue
             raise NewerThere(f"{rel} is not what its list says")
+
+
+def _count_there(path: Path, sealer: Any, manifest: dict[str, str], wanted: dict[str, bytes | Blob]) -> int:
+    """How many entries of the folder's history this computer has: none when it isn't there, and its own count for one
+    it can't open (that is told when the folder is opened)."""
+    if not path.is_file():
+        return 0
+    mine, there = len(_history(wanted[LEDGER])), _history_there(path, sealer, manifest)
+    return mine if there is None else min(mine, len(there))
+
+
+def _was_writing(ws: Any, folder: Path, rel: str, path: Path, sealer: Any) -> bool:
+    """Whether what stands at `path` (or that nothing does) is from a write this computer was cut off in: its mark
+    names the file with what it was putting there. A mark from before it named files answers for all of them."""
+    mark = _mark(ws, folder)
+    if mark is None:
+        return False
+    files = mark.get("files")
+    if not isinstance(files, dict):
+        return True
+    wrote = files.get(rel) or []
+    if not path.is_file():
+        return GONE in wrote
+    raw = path.read_bytes()
+    try:
+        if sealer is not None:
+            raw = sealer.open_bytes(raw, rel)
+    except (sync_lock.LockError, sync_lock.BackupDamaged):
+        return False
+    return _digest(raw) in wrote
+
+
+def left_by_own_write(ws: Any, folder: Path, sealer: Any, manifest: dict[str, str]) -> bool:
+    """Whether every one of the folder's records that isn't what its list says is from a write this computer was cut
+    off in."""
+    export = f"{MACHINE}/export/"
+    names = {rel for rel in manifest if rel.startswith(export)}
+    for path in (folder / MACHINE / "export").rglob("*"):
+        if path.is_file() and not path.name.endswith(TEMP_SUFFIX):
+            names.add(path.relative_to(folder).as_posix())
+    for rel in sorted(names):
+        path = sync_lock.confined(folder, rel)
+        if path.is_file() and _file_digest(path) == manifest.get(rel):
+            continue
+        if not _was_writing(ws, folder, rel, path, sealer):
+            return False
+    return True
 
 
 def _history(data: bytes | Blob) -> list[str]:
@@ -901,24 +961,40 @@ LEDGER = f"{MACHINE}/export/ledger.jsonl"
 _OWN_HISTORY: dict[str, str] = {}
 #: Kept on this computer: the synced folder it is writing, or stopped in the middle of writing.
 WRITING = "sync-writing.json"
+#: In that note, a file this computer was taking out of the folder.
+GONE = ""
 
 
 def still_writing(ws: Any, folder: Path) -> bool:
     """Whether this computer began writing the synced folder and hasn't finished: what is there without its list may
     be its own."""
+    return _mark(ws, folder) is not None
+
+
+def _mark(ws: Any, folder: Path) -> dict[str, Any] | None:
     try:
-        return bool(json.loads((ws.private_dir / WRITING).read_text(encoding="utf-8"))["folder"] == str(folder))
+        mark = json.loads((ws.private_dir / WRITING).read_text(encoding="utf-8"))
+        return mark if mark["folder"] == str(folder) else None
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
-def _remember(ws: Any, folder: Path, *, writing: bool) -> None:
+def _remember(ws: Any, folder: Path, *, writing: dict[str, str] | None) -> None:
+    """Note what is about to be written to the folder's records ({path: the content's hash, `GONE` for one taken out}),
+    beside what an earlier write that was cut off was writing; or, with None, that the write is finished."""
     path = ws.private_dir / WRITING
-    if not writing:
+    if writing is None:
         path.unlink(missing_ok=True)
-    elif not still_writing(ws, folder):
-        ws.private_dir.mkdir(parents=True, exist_ok=True)
-        write_whole(path, json.dumps({"folder": str(folder)}) + "\n")
+        return
+    before = _mark(ws, folder)
+    files = (before or {}).get("files", {} if before is None else None)
+    if isinstance(files, dict):
+        files = {rel: list(wrote) for rel, wrote in files.items()}
+        for rel, digest in writing.items():
+            if digest not in files.setdefault(rel, []):
+                files[rel].append(digest)
+    ws.private_dir.mkdir(parents=True, exist_ok=True)
+    write_whole(path, json.dumps({"folder": str(folder), **({"files": files} if files is not None else {})}) + "\n")
 
 
 ARRIVING = "It may still be arriving from the other computer. Nothing was loaded; try again in a minute."

@@ -2289,6 +2289,8 @@ class PluginHost:
                 raise ValueError("a task may only draft an act: the person's yes and the publisher's states are theirs")
             if "file.add" in task.ops:
                 raise ValueError("file.add is made only by person actions, never by a task")
+            if "fact.join" in task.ops:
+                raise ValueError("fact.join belongs to the one look at the facts on file, never to an add-on's task")
             if {"file.forget", "person.forget"} & set(task.ops):
                 raise ValueError("file.forget and person.forget are the person's own, never a task's")
             for on_kind in task.on_kinds:

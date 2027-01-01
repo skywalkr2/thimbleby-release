@@ -461,7 +461,7 @@ def test_today_and_the_page_show_the_refusals_words_and_a_choice_is_refused(two,
         page = client.get("/api/sync/handover").json()
         assert page["state"] == "unreadable" and page["problem"] == opened.problem and page["folder_set"]
         assert client.get("/api/sync").json()["handover"] == "unreadable"
-        assert client.post("/api/sync/handover", json={"which": "here"}).status_code == 409
+        assert client.post("/api/sync/handover", json={"which": "folder"}).status_code == 409  # it can't be read
         assert client.post("/api/sync/check").json()["state"] == "unreadable"  # Check now writes nothing either
 
 
@@ -479,3 +479,101 @@ def test_the_installed_apps_start_builds_the_held_app_on_a_damaged_history(two, 
     finally:
         shut_down()
     assert _files(folder) == before and read_lease(folder) == lease
+
+
+@pytest.mark.parametrize("lost", ["damaged history", "no list"])
+def test_a_folder_that_is_lost_for_good_is_replaced_from_the_screen_and_set_aside_first(two, tmp_path, lost):  # noqa: F811
+    """S-2979: the message offers to keep this computer's copy; the restart sets aside what is there and replaces it."""
+    from pathlib import Path
+
+    from engine.handover import install_id, open_or_hold, read_lease
+
+    a, cfg_a, folder, _ = ahead_of_a_damaged_folder(two, manifest_matches=True)
+    if lost == "no list":
+        (folder / ".cockpit" / "manifest.json").unlink()
+    there = (folder / ".cockpit" / "export" / "ledger.jsonl").read_bytes()
+    opened = open_or_hold(a, cfg_a)
+    assert opened.held == "unreadable"
+    app = create_app(a, cfg_a, TOKEN, ui_dist=tmp_path / "no-ui", sync_held=True, folder_unreadable=opened.problem)
+    with TestClient(app, headers=HEADERS) as client:
+        before = _files(folder)
+        kept = client.post("/api/sync/handover", json={"which": "here"}).json()
+        assert (kept["state"], kept["chosen"]) == ("unreadable", "here") and _files(folder) == before
+        assert client.delete("/api/sync/handover").json()["chosen"] is None
+        client.post("/api/sync/handover", json={"which": "here"})
+    opened = open_or_hold(a, cfg_a)
+    assert not opened.held and opened.kept[0] == "here"
+    assert (Path(opened.kept[1]) / "export" / "ledger.jsonl").read_bytes() == there  # what was there is set aside
+    assert read_lease(folder).holder == install_id(a) and "Made here after the write" in projects(a, cfg_a)
+    assert not open_or_hold(a, cfg_a).held  # and it reads cleanly from then on
+
+
+def test_the_choice_to_replace_a_lost_copy_is_dropped_once_the_folder_reads_again(two):  # noqa: F811
+    from engine.handover import choose_unread, chosen_unread, open_or_hold
+
+    a, cfg_a, _folder, good = ahead_of_a_damaged_folder(two, manifest_matches=True)
+    assert open_or_hold(a, cfg_a).held == "unreadable"
+    choose_unread(a, cfg_a, "here")
+    for path, data in good.items():
+        path.write_bytes(data)
+    opened = open_or_hold(a, cfg_a)
+    assert not opened.held and opened.kept is None
+    _damage_history(_folder, manifest_matches=True)
+    assert not chosen_unread(a) and open_or_hold(a, cfg_a).held == "unreadable"  # never carried out later, unasked
+
+
+def test_what_cant_be_set_aside_is_never_replaced(two, monkeypatch):  # noqa: F811
+    import shutil
+
+    from engine.handover import choose_unread, open_or_hold
+
+    a, cfg_a, folder, _ = ahead_of_a_damaged_folder(two, manifest_matches=True)
+    open_or_hold(a, cfg_a)
+    choose_unread(a, cfg_a, "here")
+    before = _files(folder)
+
+    def refuses(*args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(shutil, "copytree", refuses)
+    opened = open_or_hold(a, cfg_a)
+    assert opened.held == "unreadable" and "Permission denied" in opened.problem and _files(folder) == before
+
+
+def test_a_computer_left_running_says_to_restart_once_the_others_changes_have_come_whole(two, tmp_path):  # noqa: F811
+    """S-2979: while they are on their way it waits; once all of it is there, one restart loads it."""
+    from engine.handover import COME, NEWER_THERE, open_or_hold, open_workspace, release, take
+    from engine.storage import Store
+    from engine.worker import Events, Worker
+
+    a, cfg_a, b, cfg_b, folder = two
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+    store = Store(a.db_path, cfg=cfg_a)
+    try:
+        worker = Worker(a, store, cfg_a, Events())
+        worker.HEARTBEAT_SECONDS = 0
+        worker.sync_if_changed()
+        release(a, cfg_a)
+        open_workspace(b, cfg_b)
+        worker.sync_if_changed()
+        assert worker.handover_state()[0] == "elsewhere"  # the other one has it open
+        change(b, cfg_b, "Made on B")
+        write(b, cfg_b)
+        release(b, cfg_b)
+        manifest = folder / ".cockpit" / "manifest.json"
+        whole = manifest.read_bytes()
+        manifest.write_bytes(whole[: len(whole) // 2])
+        before = _files(folder)
+        assert not worker.sync_if_changed() and worker.handover_state()[0] == "elsewhere"
+        manifest.write_bytes(whole)
+        assert not worker.sync_if_changed() and worker.handover_state()[0] == "newer"
+        assert worker.sync_problem == COME and worker.sync_problem != NEWER_THERE
+        assert {k: v for k, v in _files(folder).items() if k not in before} == {}
+        take(b, cfg_b, ledger=0)  # it opens there again: back to waiting for it
+        worker.sync_if_changed()
+        assert worker.handover_state()[0] == "elsewhere"
+        release(b, cfg_b)
+    finally:
+        store.close()
+    assert open_or_hold(a, cfg_a).action == "loaded" and "Made on B" in projects(a, cfg_a)

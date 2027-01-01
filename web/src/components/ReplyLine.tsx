@@ -1,5 +1,5 @@
-// A reply the person owes (design 6.35, 7.7): one Today line, "Reply to Ana: Interior proofs", with the drafted reply under it
-// marked as a draft until the person has copied, edited or written it. Copy reply is the one button (copying marks the draft
+// A reply the person owes (design 6.35, 7.7): one Today line, "Reply to Ana: Interior proofs", which opens to the drafted reply,
+// marked as a draft until the person has copied, edited or written it. Once it is open Copy reply is the one button (copying marks the draft
 // reviewed, with Undo); No reply needed, I already replied and Edit are in the row's menu. Each is the person's own change
 // with Undo, and No reply needed is a correction the assistant learns from.
 import { useQuery } from "@tanstack/react-query";
@@ -26,8 +26,12 @@ export function replyTitle(line: Line, t: T): string {
   return t("queue.reply.title", { name, subject: line.subject ?? "" });
 }
 
+/** The choice that puts the draft on the clipboard, which also approves it as it stands. */
+export const COPY_REPLY = "copy-reply";
+
 export interface ReplyChoices {
-  primary: { label: string; run: () => void } | null;
+  /** `id` tells the one that copies the draft from the others. */
+  primary: { label: string; run: () => void; id?: string } | null;
   menu: MenuAction[];
   /** The form a choice opened (the words of a different answer, the person's own reply), shown under the row. */
   form: ReactNode;
@@ -126,18 +130,50 @@ export function useReplyChoices(line: Line, onClosed?: () => void): ReplyChoices
     </>
   );
   const toMessage = message.menu(["reply"]);
-  const copyEntry: MenuAction = { id: "copy-reply", label: t("queue.reply.copy"), run: () => void copy() };
+  const copyEntry: MenuAction = { id: COPY_REPLY, label: t("queue.reply.copy"), run: () => void copy() };
   if (draft && message.canAct) {
     return { primary: { label: t("queue.reply.send"), run: () => void message.replyNow(draft, line.secret_left_out) }, menu: [copyEntry, ...toMessage, noReply, another, edit], form: shown };
   }
   // A draft to someone nobody knows may say what the records hold: it is read, and kept or changed, before it can be copied or sent.
   if (!draft && line.reply_unread) return { primary: { label: t("queue.reply.read_draft"), run: () => setAsking("edit") }, menu: [...toMessage, noReply, another], form: shown };
   return draft
-    ? { primary: { label: t("queue.reply.copy"), run: () => void copy() }, menu: [...toMessage, noReply, another, edit], form: shown }
+    ? { primary: { id: COPY_REPLY, label: t("queue.reply.copy"), run: () => void copy() }, menu: [...toMessage, noReply, another, edit], form: shown }
     : { primary: { label: t("queue.reply.write"), run: () => setAsking("edit") }, menu: [...toMessage, noReply, another], form: shown };
 }
 
-/** The draft under the line, marked as a draft until the person has reviewed it; with none, why there is none. */
+/** What to know of a reply before writing or sending it: an address nobody known has, one the answer goes to instead, somebody a reply to
+ * everyone would leave out. It stands on the line itself, open or closed. */
+export function ReplyWarnings(props: { line: Line }) {
+  const { t } = useWords();
+  return (
+    <>
+      {props.line.sender_address && (
+        <p className="problem-note" data-unknown-sender="">
+          {props.line.sender_alike_name
+            ? t("queue.reply.unknown_alike", { person: props.line.sender_alike_name, address: props.line.sender_address })
+            : t("queue.reply.unknown", { address: props.line.sender_address })}
+        </p>
+      )}
+      {props.line.sender_unsaid && (
+        <p className="problem-note" data-sender-unsaid="">
+          {t("queue.reply.unsaid")}
+        </p>
+      )}
+      {props.line.reply_address && (
+        <p className="problem-note" data-reply-address="">
+          {t("queue.reply.goes_to", { address: props.line.reply_address })}
+        </p>
+      )}
+      {(props.line.reply_leaves_out ?? []).length > 0 && (
+        <p className="problem-note" data-reply-leaves-out="">
+          {t("queue.reply.leaves_out", { who: (props.line.reply_leaves_out ?? []).join(" · ") })}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** The draft of a line that is open, marked as a draft until the person has reviewed it; with none, why there is none. */
 export function ReplyDraft(props: { line: Line }) {
   const { t } = useWords();
   const draft = props.line.reply;
@@ -162,28 +198,6 @@ export function ReplyDraft(props: { line: Line }) {
         )
       )}
       <OriginLink origin={props.line.origin} label={t("queue.reply.open_message")} />
-      {props.line.sender_address && (
-        <p className="problem-note" data-unknown-sender="">
-          {props.line.sender_alike_name
-            ? t("queue.reply.unknown_alike", { person: props.line.sender_alike_name, address: props.line.sender_address })
-            : t("queue.reply.unknown", { address: props.line.sender_address })}
-        </p>
-      )}
-      {props.line.sender_unsaid && (
-        <p className="problem-note" data-sender-unsaid="">
-          {t("queue.reply.unsaid")}
-        </p>
-      )}
-      {props.line.reply_address && (
-        <p className="problem-note" data-reply-address="">
-          {t("queue.reply.goes_to", { address: props.line.reply_address })}
-        </p>
-      )}
-      {(props.line.reply_leaves_out ?? []).length > 0 && (
-        <p className="problem-note" data-reply-leaves-out="">
-          {t("queue.reply.leaves_out", { who: (props.line.reply_leaves_out ?? []).join(" · ") })}
-        </p>
-      )}
       {draft ? (
         <>
           <span className="hint">{t(props.line.reply_reviewed ? "queue.reply.reviewed" : "queue.reply.draft")}</span>
@@ -242,6 +256,7 @@ function OwedReplyOf(props: { line: Line }) {
   return (
     <section aria-labelledby={id} data-owed-reply="">
       <h2 id={id}>{t("queue.reply.on_page")}</h2>
+      <ReplyWarnings line={props.line} />
       <ReplyDraft line={props.line} />
       {choices.form}
       {choices.primary && (

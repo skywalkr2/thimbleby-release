@@ -1,8 +1,8 @@
 """What the browser test of one name in two messages is seeded with (`tests/e2e_server.py --one-name`), beside a
 workspace made as a person with no work makes it: a business added as setup adds it, two people on file who share a
 first name, and mails that ask something of a name, one on each side each time: of that first name alone, of a first and
-a last name nobody knows, and of a last name behind a title. Mails from senders nobody knows come last, whose questions
-stand under one row."""
+a last name nobody knows, and of a last name behind a title. A note the person typed has someone nobody knows promise
+them something by a day. Mails from senders nobody knows come last, whose questions stand under one row."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ NAMED = [
     (TITLED, "business", "Fix the broken till"),
     (TITLED, "personal", "Sign the school form"),
 ]
+#: Who the person's own note says will do something for them by a day, and what it is.
+PROMISED, PROMISE = "Dana Lark", "Send the signed hire form for the hall"
 STRANGERS = ["Wren Aldous", "Tamsin Orrell", "Linnet Farrow", "Corin Haske"]
 _PM = WriteContext(actor="pm", trust="trusted", op="e2e.one-name")
 _MAIL = WriteContext(actor="assistant", trust="untrusted", op="e2e.one-name")
@@ -55,6 +57,24 @@ def seed_one_name(client, store, cfg) -> dict:
         with store.transaction() as tx:
             asked = tx.get("request", tx.get("changeset", changes[text]).data["request"])
             tx.update("request", asked.id, {"changeset": changes[text]}, _MAIL, read_version=asked.version)
+    day = now.date() + timedelta(days=3)
+    due = day.isoformat()
+    said = f"{PROMISED} will {PROMISE[0].lower()}{PROMISE[1:]} by {day:%A}."
+    step = {
+        "op": "action.add",
+        "text": PROMISE,
+        "owners": [PROMISED],
+        "due": due,
+        "due_words": f"by {day:%A}",
+        "promised_to": [cfg.workspace.user.person],
+        "basis": "said",
+        "evidence": {"quote": said},
+    }
+    note = source(store, title=said, received_at=now.isoformat(), trust="trusted")
+    changes[PROMISE], _ = apply(store, cfg, [step], origin="pm", trust="trusted", source_id=note, raw=said)
+    with store.transaction() as tx:
+        asked = tx.get("request", tx.get("changeset", changes[PROMISE]).data["request"])
+        tx.update("request", asked.id, {"changeset": changes[PROMISE]}, _PM, read_version=asked.version)
     with store.transaction() as tx:
         for minutes, name in enumerate(STRANGERS, start=9):
             sender = f"{name} <{name.lower().replace(' ', '.')}@quarryfold.example.com>"
@@ -80,5 +100,6 @@ def seed_one_name(client, store, cfg) -> dict:
         "full": {"name": FULL, **{side: text for name, side, text in NAMED if name == FULL}},
         "titled": {"name": TITLED, **{side: text for name, side, text in NAMED if name == TITLED}},
         "asked": ASKED,
+        "promised": {"name": PROMISED, "text": PROMISE, "due": due},
         "strangers": STRANGERS,
     }

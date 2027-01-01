@@ -77,6 +77,18 @@ test("an entry made from a mail that looks like a calendar event is one line ask
   expect(within(found).getByRole("button", { name: "Same" })).toBeInTheDocument();
 });
 
+const MADE_FROM = [
+  ["mail", "the message “Your tour is booked”"],
+  ["note", "your note “Your tour is booked”"],
+  ["handed", "“Your tour is booked”, which you handed in"],
+  [undefined, "something that came in"],
+] as const;
+
+test.each(MADE_FROM)("the line names what the entry was really made from, and the calendar the other is in (S-2990): %s", async (state, made) => {
+  show([{ ...same, state: state as never, subject: state ? "Your tour is booked" : null, other_source_name: "Studio calendar" }]);
+  expect(await screen.findByText(new RegExp(`^One was made from ${made}, the other is in Studio calendar\\. Same makes them one entry`))).toBeInTheDocument();
+});
+
 test("Same makes them one entry at once, and Undo takes it back", async () => {
   const user = userEvent.setup();
   const { calls } = show([same], { "POST events/EVT-3/same": () => ({ changeset: "CS-1" }) });

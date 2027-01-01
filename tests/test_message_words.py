@@ -40,6 +40,9 @@ _PM = WriteContext(actor="pm", trust="trusted", op="action.add")
         ("Send Ana and you the plan", "Send Ana and me the plan"),
         ("Reply to 'can't you come' and tell you", "Reply to 'can't you come' and tell me"),
         ("Send the YOU magazine back", "Send the YOU magazine back"),
+        ("Check you out of the hotel", "Check me out of the hotel"),
+        ("Confirm you Friday", "Confirm me Friday"),
+        ("Confirm you agree", "Confirm I agree"),
     ],
 )
 def test_the_assistants_words_to_the_person_are_turned_round_for_somebody_else(env, kept, said):
@@ -118,6 +121,22 @@ def test_a_to_do_in_the_persons_own_voice_speaks_to_whoever_reads_it(env, words)
     assert words in theirs(env).nudge.text
 
 
+@pytest.mark.parametrize(
+    ("kept", "said"),
+    [
+        ("Send you part I of the report", "Send me part I of the report"),
+        ("Bring you volume I", "Bring me volume I"),
+        ("Send you the My Garden book", "Send me the My Garden book"),
+        ("Send you the list I need", "Send you the list I need"),
+        ("My Friday is free if you want it", "My Friday is free if you want it"),
+    ],
+)
+def test_a_name_that_holds_i_or_my_is_nobody_speaking(env, kept, said):
+    _, cfg, store = env
+    made = promised(env, kept, due=TODAY, made=TODAY)
+    assert to_you.item_words(store.read(), cfg, made, kept) == said
+
+
 def test_a_step_the_person_said_yes_to_is_still_the_assistants_words(env):
     _, cfg, store = env
     store.clock = lambda: f"{TODAY - timedelta(days=9)}T09:00:00+00:00"
@@ -129,6 +148,27 @@ def test_a_step_the_person_said_yes_to_is_still_the_assistants_words(env):
     let_in = WriteContext(actor="pm", trust="trusted", op="action.add", changeset=change)
     item = promised(env, "Send you the floor plan", due=None, made=TODAY - timedelta(days=9), ctx=let_in)
     assert to_you.item_words(store.read(), cfg, item, "Send you the floor plan") == "Send me the floor plan"
+
+
+def test_the_next_time_of_a_repeating_to_do_is_in_the_words_of_whoever_wrote_it(env):
+    """S-3163: the person ends one and the app makes the next, which makes nobody the author of its words."""
+    _, cfg, store = env
+    weekly = {"rule": "FREQ=WEEKLY", "phrase": "every week", "start": TODAY.isoformat()}
+
+    def next_of(words, ctx):
+        item = promised(env, words, due=TODAY, made=TODAY - timedelta(days=9), ctx=ctx)
+        with store.transaction() as tx:
+            tx.update("action", item, {"repeat": weekly}, ctx, read_version=tx.get("action", item).version)
+        for _ in range(2):  # and the one after that
+            ended = store.read().get("action", item)
+            op = {"op": "action.close", "id": item}
+            add_todo.apply_as_person(store, cfg, [op], "Done")
+            chain = {"occurrence_of": ended.data.get("occurrence_of") or ended.id}
+            (item,) = [a.id for a in store.read().find("action", chain) if a.data["status"] == "open"]
+        return to_you.item_words(store.read(), cfg, item, words)
+
+    assert next_of("Send you the floor plan", _ASSISTANT) == "Send me the floor plan"
+    assert next_of("Tell the printer you agree", _PM) == "Tell the printer you agree"
 
 
 def test_a_note_that_something_is_called_off_is_turned_round_too(env):

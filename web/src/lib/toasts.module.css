@@ -9,6 +9,8 @@
 }
 :global([data-narrow]) .region { bottom: calc(var(--bottombar-h) + var(--space-3) + env(safe-area-inset-bottom, 0px)); }
 :global(body:has([data-step-footer=""])) .region { bottom: calc(var(--step-footer-h, 0px) + var(--space-3)); }
+/* Setup's content ends just above its footer, where the step's next button is; a wide window has room beside it, under the list of steps. */
+@media (min-width: 1280px) { :global(body:has([data-step-footer=""])) .region { left: var(--space-5); transform: none; width: 340px; } }
 :global(body:has([data-modal-open])) .region { bottom: auto; top: var(--space-4); }
 .stack { display: grid; gap: var(--space-2); }
 .toast {

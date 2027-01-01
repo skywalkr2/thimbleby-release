@@ -84,13 +84,14 @@ export function groupChanges(rows: Item[], titleOf: (c: Item) => string, stateOf
   return groups.map((g, i) => [g, i] as const).sort(([a, i], [b, j]) => rank(a) - rank(b) || (a.kind === "day" && b.kind === "day" ? (b.day ?? "").localeCompare(a.day ?? "") : i - j)).map(([g]) => g);
 }
 
-/** How many runs a group draws before "Show N more". */
-export const RUNS_SHOWN = 25;
-
-/** The runs of a group that are drawn: the first `RUNS_SHOWN`, or all once the group's own "Show more" was chosen. */
-export const shownRuns = (group: ChangeGroup, all: ReadonlySet<string>): ChangeRun[] => (all.has(group.id) ? group.runs : group.runs.slice(0, RUNS_SHOWN));
-
-/** The rows in the order the groups draw them (only the head of a run, plus the rest of a run that is open). */
-export function drawn(groups: ChangeGroup[], open: ReadonlySet<string>, all: ReadonlySet<string> = new Set()): Item[] {
-  return groups.flatMap((g) => shownRuns(g, all).flatMap((r) => (open.has(r.head.id) ? [r.head, ...r.same] : [r.head])));
+/** One row the list draws: the head of a run, or one of the rest of a run that is open. */
+export interface DrawnRow {
+  item: Item;
+  run: ChangeRun;
+  /** The last row of its run that is drawn: the button that opens or closes the run stands under it. */
+  last: boolean;
 }
+
+/** The rows a group draws, in order (only the head of a run, plus the rest of a run that is open). */
+export const drawnIn = (group: ChangeGroup, open: ReadonlySet<string>): DrawnRow[] =>
+  group.runs.flatMap((run) => (open.has(run.head.id) ? [run.head, ...run.same] : [run.head]).map((item, at, all) => ({ item, run, last: at === all.length - 1 })));

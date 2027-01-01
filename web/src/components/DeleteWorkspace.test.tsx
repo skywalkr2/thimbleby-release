@@ -99,13 +99,14 @@ test("a workspace restored beside the original says the original's copies stay, 
 test("each place that couldn't be reached, was used earlier or was set aside is named with why it stays", async () => {
   const user = userEvent.setup();
   const stay = (kind: S["EraseItemView"]["kind"], path: string) => ({ kind, path, name: path, files: 0, bytes: 0, elsewhere: false });
-  const stays = [stay("backup_place_away", "/mnt/drive"), stay("backup_place_earlier", "/mnt/old"), stay("set_aside_folder", "/home/me/my-work-left-2026-01-02-030405")];
+  const stays = [stay("backup_place_away", "/mnt/drive"), stay("backup_place_earlier", "/mnt/old"), stay("set_aside_folder", "/home/me/my-work-left-2026-01-02-030405"), stay("unowned_backup", "/mnt/shared/my-work-20260101-000000")];
   fakeApi({ "GET erase": () => ({ ...PLAN, stays }) });
   renderApp(<DeleteWorkspace />);
   await user.click(screen.getByRole("button", { name: "Delete everything…" }));
   const notes = await within(await screen.findByRole("dialog")).findAllByRole("note");
-  expect(notes).toHaveLength(3);
+  expect(notes).toHaveLength(4);
   expect(notes[0]).toHaveTextContent("it can't be opened now: /mnt/drive. Backup copies may stay in it.");
   expect(notes[1]).toHaveTextContent("backups no longer go there: /mnt/old.");
   expect(notes[2]).toHaveTextContent("set aside when it couldn't be opened: /home/me/my-work-left-2026-01-02-030405.");
+  expect(notes[3]).toHaveTextContent("doesn't say which workspace it is of: /mnt/shared/my-work-20260101-000000. Delete it yourself if it is this one's.");
 });

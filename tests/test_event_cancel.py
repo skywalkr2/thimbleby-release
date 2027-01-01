@@ -12,6 +12,7 @@ import json
 import pytest
 
 from engine import evaluate as ev
+from engine import held_lapse
 from engine.ai.adapters import stub
 from engine.applier import MADE_WAITS, Context, Inputs, apply_changeset, check, release
 from engine.dispatcher import undo_changeset
@@ -429,3 +430,64 @@ def test_an_entry_called_off_by_mail_is_a_today_line_worded_as_its_decision(cal)
         tx.update("event", other.id, {"cancelled": True}, _PERSON, read_version=cur.version)
     plain = next(x for x in today_queue.queue(ws, store, cfg, NOW) if x.key == f"called_off:{other.id}")
     assert plain.state != "mail"
+
+
+#: A day long over, whenever the tests run.
+OVER = "2020-03-07T15:00:00+00:00"
+
+
+def said(store, cfg, entry_id, op, **more):
+    """What became of one step of a mail about an entry, and the entry after it."""
+    source = mail_from(store, more.get("sender", HOTEL), "m3")
+    cs = CHANGESET.validate_python({"ops": [op]}, context={"op_models": store.plugins.ops})
+    words = op["evidence"]["quote"]
+    inputs = Inputs(make_request(store, "input", task="notes"), source, words, words, "untrusted")
+    ctx = Context(store, cfg, People(store, cfg), tuple(store.plugins.ops), inputs)
+    cs_id = apply_changeset(cs, [], ctx, run=None)
+    return cs_id, store.read().get("changeset", cs_id).data["ops"][0], store.read().get("event", entry_id).data
+
+
+def test_an_entry_whose_day_is_over_is_called_off_with_no_question_when_only_it_can_be_meant(cal):
+    """S-3134"""
+    ws, cfg, store, put = cal
+    entry = make_entry(store, title="Hotel stay", start=OVER)
+    cs_id, outcome, after = run(store, cfg, entry.id, quote="This email confirms that you canceled your stay")
+    assert outcome["status"] == "applied" and after["cancelled"] is True
+    undo_changeset(store, cs_id)
+    assert not store.read().get("event", entry.id).data["cancelled"]
+
+
+def test_an_entry_whose_day_is_over_is_left_with_no_question_when_it_isnt_clear_which_or_who(cal):
+    """S-3134: two of one sender, or a sender who isn't the one it came from."""
+    from engine import today_queue
+
+    ws, cfg, store, put = cal
+    first, second = make_entry(store, title="Hotel stay", start=OVER), make_entry(store, title="Spa", start=OVER)
+    for entry, more in ((first, {}), (second, {"sender": OTHER, "key": "m5"})):
+        cs_id, outcome, after = run(store, cfg, entry.id, quote="Your stay has been canceled", **more)
+        assert outcome["status"] == "undone" and outcome["reason"] == held_lapse.DAY_OVER and not after["cancelled"]
+        assert not [x for x in today_queue.queue(ws, store, cfg, NOW) if x.changeset == cs_id]
+    held_lapse.ask_again(store, cs_id, 0)
+    assert store.read().get("changeset", cs_id).data["ops"][0]["status"] == "held", "Undo asks it after all"
+
+
+def test_an_entry_whose_day_is_over_still_asks_while_a_to_do_waits_on_it(cal):
+    """S-3134"""
+    ws, cfg, store, put = cal
+    entry = make_entry(store, title="Hotel stay", start=OVER)
+    _todo(store, event=entry.id)
+    _, outcome, _ = run(store, cfg, entry.id, quote="Your stay has been canceled", sender=OTHER)
+    assert outcome["status"] == "held"
+
+
+def test_a_change_to_an_entry_whose_day_is_over_asks_only_when_it_moves_to_a_day_to_come(cal):
+    """S-3134"""
+    ws, cfg, store, put = cal
+    entry = make_entry(store, title="Hotel stay", start=OVER, ctx=_PERSON)
+    for day, status in (("2020-03-08T15:00:00+00:00", "undone"), ("2099-03-08T15:00:00+00:00", "held")):
+        quote = f"Your hotel stay moved to {day[:10]} at 15:00"
+        _, outcome, after = said(
+            store, cfg, entry.id, {"op": "event.set", "id": entry.id, "start": day, "evidence": {"quote": quote}}
+        )
+        assert outcome["status"] == status, outcome["reason"]
+        assert after["start"] == OVER

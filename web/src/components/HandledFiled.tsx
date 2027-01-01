@@ -7,8 +7,10 @@ import { useId, useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { whenText } from "../lib/dates";
+import { cut, usePages } from "../lib/pages";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
+import { Paged } from "../ui/Pager";
 import { Row } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 import { useWrongSide } from "./Filed";
@@ -16,24 +18,20 @@ import { useWrongSide } from "./Filed";
 export function HandledFiled(props: { sideId: string | null }) {
   const { t, tn } = useWords();
   const found = useQuery({ queryKey: ["handled", "filed", props.sideId], queryFn: () => api.handledFiled(props.sideId) });
-  const [all, setAll] = useState(false);
   const items = found.data?.items ?? [];
-  if (!found.data || items.length === 0) return null;
-  const first = found.data.page_rows;
+  const pages = usePages({ total: items.length, name: "filed", waiting: !found.data });
+  if (items.length === 0) return null;
   return (
     <details className="more-options" data-handled-filed="">
       <summary>{tn("handled.filed.count", items.length)}</summary>
       <p className="hint">{t("handled.filed.hint")}</p>
-      <RowList aria-label={t("handled.filed.list")}>
-        {items.slice(0, all ? undefined : first).map((item) => (
-          <FiledRow key={`${item.kind}:${item.id}`} item={item} />
-        ))}
-      </RowList>
-      {!all && items.length > first && (
-        <Button variant="quiet" onClick={() => setAll(true)}>
-          {t("handled.show_more", { n: items.length - first })}
-        </Button>
-      )}
+      <Paged by={pages} label={t("handled.filed.list")}>
+        <RowList aria-label={t("handled.filed.list")}>
+          {cut(items, pages).map((item) => (
+            <FiledRow key={`${item.kind}:${item.id}`} item={item} />
+          ))}
+        </RowList>
+      </Paged>
     </details>
   );
 }

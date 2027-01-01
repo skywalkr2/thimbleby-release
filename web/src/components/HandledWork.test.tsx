@@ -25,7 +25,6 @@ const result = (id: string, extra: Partial<S["HandledWorkRow"]> = {}): S["Handle
 const WORK: S["HandledWorkView"] = {
   query: "",
   kept_days: 30,
-  page_rows: 25,
   counts: COUNTS,
   days: [
     { day: "2026-10-11", count: 1, items: [result("a")] },
@@ -61,7 +60,7 @@ function open(extra: Routes = {}) {
     "GET stages/requests": () => [],
     "GET stages/records": () => [],
     "GET knowledge/learned": () => ({ lines: [] }),
-    "GET handled?tab=set_aside&q=": () => ({ tab: "set_aside", group: "kind", query: "", item: null, kept_days: 30, page_rows: 25, counts: COUNTS, kinds: [], groups: [] }),
+    "GET handled?tab=set_aside&q=": () => ({ tab: "set_aside", group: "kind", query: "", item: null, kept_days: 30, counts: COUNTS, kinds: [], groups: [] }),
     "GET silent-closes": () => ({ closes: [], measure: { total: 0, silent: 0, days: 30 } }),
     "GET settings": () => ({ fingerprint: "fp-1", items: [] }),
     ...extra,

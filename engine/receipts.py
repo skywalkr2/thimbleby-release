@@ -50,6 +50,11 @@ def _value(amount: str) -> Money:
     return currency, float(re.sub(r"[^\d.]", "", amount))
 
 
+def take_amounts(text: str) -> tuple[set[Money], str]:
+    """The amounts of money a text names, each as its currency and number, and the text without them."""
+    return {_value(a) for a in amounts(text)}, _AMOUNT.sub(" ", text)
+
+
 @dataclass(frozen=True)
 class _Line:
     """One sentence of a message, as far as a bill goes: its text, the amounts in it, the invoices it names, the last
@@ -204,7 +209,7 @@ def without_paid_days(paid: Paid, ops: list[OpModel]) -> list[OpModel]:
     kept: list[OpModel] = []
     for op in ops:
         if isinstance(op, FactOp) and op.on_kind in _KINDS and settled(op):
-            op = op.model_copy(update={"on": None, "on_kind": None})
+            op = op.model_copy(update={"on": None, "on_kind": None, "on_asks": None, "on_line": None})
         elif isinstance(op, ActionAddOp) and (op.due or op.due_words) and settled(op):
             continue
         kept.append(op)

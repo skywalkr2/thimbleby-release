@@ -52,7 +52,7 @@ def test_an_all_day_event_stays_on_its_day_in_any_zone_of_the_person(tmp_path, m
     ws, cfg, store = make(tmp_path, [event("all", "2030-03-04", "2030-03-06", all_day=True)])
     refresh(ws, store, cfg, "s", NOW)
     days = schedule(store, cfg, NOW, start=date(2030, 3, 3), days=5)
-    on = {d.date.isoformat(): [e.item.title for e in d.all_day] for d in days}
+    on = {d.date.isoformat(): [e.item.title for e in d.all_day if e.kind != "due"] for d in days}
     assert on == {
         "2030-03-03": [],
         "2030-03-04": ["Event all"],

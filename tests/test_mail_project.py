@@ -440,6 +440,37 @@ def test_a_project_on_my_business_side_is_never_offered_again_from_my_own_addres
     assert names.count(BOOK) == 1
 
 
+def test_the_project_the_answer_meant_is_offered_whatever_else_the_mail_names(mail):
+    """S-3221: with a second project named in the mail, or the name standing only in what it quotes, the to-do still
+    offers the one the answer put it under; a calendar entry given that name is kept, on the mailbox's own side."""
+    with mail.store.transaction() as tx:
+        side = tx.get("project", mail.book).data["parent"]
+        other = tx.create("project", {"name": "The Quarry Letters", "parent": side}, PM).id
+    said = f"I have been working on {BOOK} and The Quarry Letters for a year"
+    day = "We meet about it on July 20, 2026 at 3 PM"
+    made = mail.answers(
+        mail.comes(words=f"{said}. Would you try a chapter? {day}.", title="A favor?", key="n3"),
+        {"op": "project.add", "name": BOOK, "evidence": {"quote": said}},
+        {
+            "op": "action.add",
+            "text": "Hear who will try a chapter",
+            "owners": ["me"],
+            "project": BOOK,
+            "evidence": {"quote": "Would you try a chapter?"},
+        },
+        {
+            "op": "event.add",
+            "title": "Meet about the chapters",
+            "start": "2026-07-20T15:00",
+            "project": BOOK,
+            "evidence": {"quote": day},
+        },
+    )
+    assert [o["status"] for o in made] == ["applied", "applied"], made
+    todo = mail.store.read().get("action", made[0]["records"][0]["id"])
+    assert mail.offered(todo) == mail.book != other
+
+
 def test_a_project_i_dont_have_is_still_asked_about(mail):
     added = next(o for o in _asks_for_readers(mail, "The Quarry Letters") if o["op"]["op"] == "project.add")
     assert added["status"] == "held", added

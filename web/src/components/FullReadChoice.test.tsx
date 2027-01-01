@@ -46,12 +46,14 @@ test("a first sign-in is one line: a list of four choices with an estimate each,
   const pick = await pickerOf();
   expect(pick).toHaveTextContent("Choose how far back…");
   expect(screen.getByText("Older mail: read how far back?")).toBeInTheDocument();
+  // What is being read meanwhile is said beside the choice (S-3111).
+  expect(screen.getByText("New mail is read from now on. Older mail waits for this choice.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Read it" })).toBeDisabled();
   await user.click(pick);
   const options = await screen.findAllByRole("option");
   expect(options.map((o) => o.textContent)).toEqual([
     "Choose how far back…",
-    expect.stringContaining("2 weeks: No more mail to read."),
+    expect.stringContaining("2 weeks: Read already."),
     expect.stringContaining("1 month: 12 messages."),
     expect.stringContaining("3 months: 40 messages."),
     "Not now",
@@ -78,7 +80,7 @@ test("a count the mail service can't give shows the most it can take in and cost
   await user.click(await pickerOf());
   expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual([
     "Choose how far back…",
-    expect.stringContaining("2 weeks: No more mail to read."),
+    expect.stringContaining("2 weeks: Read already."),
     "1 month: Not counted yet: 509 messages at most. It costs no more than $1.75 in all; past that you are asked again.",
     "3 months: Not counted yet: 509 messages at most. It costs no more than $1.75 in all; past that you are asked again.",
     "Not now",

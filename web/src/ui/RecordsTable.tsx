@@ -3,14 +3,17 @@
 // no button of its own for that. Columns drop out as the table's own room narrows (their `rank`: 1 always, 2 from 960px, 3 from
 // 800px) and stack on a phone, so the table is never wider than the window. While a pane stands beside the table only the
 // columns marked `core` stay; the column picker shows or hides any column. A column empty for every row is not drawn. No word is ever broken: a value too long for its
-// column ends in an ellipsis, with the whole value as its title.
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+// column ends in an ellipsis, with the whole value as its title. A long table comes in pages (lib/pages): the columns and the counts are
+// those of the whole table, so turning a page never changes its shape.
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useRowKeys } from "../lib/keys";
 import { useIsNarrow } from "../lib/media";
+import { cutGroups, usePages } from "../lib/pages";
 import { useWords } from "../lib/wording";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
 import { MenuButton } from "./MenuButton";
+import { Paged } from "./Pager";
 import { usePane } from "./paneContext";
 import { Icon } from "./Icon";
 import styles from "./RecordsTable.module.css";
@@ -61,6 +64,10 @@ export function RecordsTable<T>(props: {
    * narrow it keeps a line of its own and Preview and the menu share the next. */
   lead?: (row: T) => ReactNode;
   actionsHeader?: string;
+  /** The name of the table's page in the address, where a screen has more than one table (lib/pages). */
+  page?: string;
+  /** What narrows or orders the rows (a filter, a search): another choice starts at the first page. */
+  reset?: string;
   /** What a group's heading shows in place of its plain title (a link, say), and what follows its count; a group that has one is headed even alone. */
   groupHead?: (group: TableGroup<T>) => { title: ReactNode; after?: ReactNode } | undefined;
 }) {
@@ -75,6 +82,16 @@ export function RecordsTable<T>(props: {
   // A column that is empty for every row has nothing to say, so it is not drawn (at rest, beside a pane and on a phone alike) unless
   // the person asked for it in the picker; the table shows what its rows hold.
   const allRows = props.groups.flatMap((g) => g.rows);
+  const keys = allRows.map(props.rowKey);
+  const pages = usePages({ keys, name: props.page, reset: props.reset });
+  // The row whose detail opens (a link to it, one just added) is on the page shown; turning the page afterwards leaves the detail open.
+  const opened = useRef<string | null>(null);
+  useEffect(() => {
+    const row = props.selected ?? null;
+    if (row === opened.current || (row !== null && !keys.includes(row))) return;
+    opened.current = row;
+    if (row !== null) pages.show(row);
+  });
   const emptyForAll = (c: TableColumn<T>) => allRows.every((row) => !hasContent(c.cell(row)));
   const visible = props.columns.filter((c) => (narrow || shown(c)) && (picked[c.id] || !emptyForAll(c)));
   // The last cell holds the row's Preview button when rows open a pane, and its menu when it has one.
@@ -111,6 +128,7 @@ export function RecordsTable<T>(props: {
   // A table of one column (the names alone) needs no head to say what its rows are: the head stays for a screen reader only.
   const headHidden = visible.length === 0;
   return (
+    <Paged by={pages} label={props.label}>
     <div className={styles.wrap}>
       {picker && !endCell && <div className={styles.tools}>{picker}</div>}
       <table className={styles.table} style={widths} data-many={visible.length >= 7 ? "" : undefined}>
@@ -131,7 +149,7 @@ export function RecordsTable<T>(props: {
             )}
           </tr>
         </thead>
-        {props.groups.map((group) => {
+        {cutGroups(props.groups, pages).map(({ rows, whole: group }) => {
           const head = props.groupHead?.(group);
           return (
           <tbody key={group.id} aria-label={group.title}>
@@ -149,7 +167,7 @@ export function RecordsTable<T>(props: {
                 </th>
               </tr>
             )}
-            {group.rows.map((row) => (
+            {rows.map((row) => (
               <TableRow key={props.rowKey(row)} row={row} table={props} columns={visible} rank={rank} />
             ))}
           </tbody>
@@ -157,6 +175,7 @@ export function RecordsTable<T>(props: {
         })}
       </table>
     </div>
+    </Paged>
   );
 }
 

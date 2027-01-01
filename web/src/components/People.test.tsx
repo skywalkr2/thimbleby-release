@@ -337,10 +337,10 @@ const justMe = {
   "GET projects": () => [project("PRJ-personal", "Personal")],
 };
 
-test("with no side besides Personal people have Name and Who they are, with no Role, Organization or Organizations", async () => {
+test("with no side besides Personal people have Name and Who they are, with no Role and no Organization", async () => {
   api(
     [person("P-1", "Ana Person", { relation: "my sister", role: "Editor", org: firstOrg.id, org_name: firstOrg.name, how_to_reach: { email: ["ana@example.com"] } }), person("P-2", "Ben Person")],
-    justMe,
+    { ...justMe, "GET organizations": () => [] },
   );
   renderApp(<People />);
   const tr = await row("Ana Person");
@@ -349,10 +349,37 @@ test("with no side besides Personal people have Name and Who they are, with no R
   expect(Array.from(document.querySelectorAll("thead th")).map((th) => th.textContent?.trim())).toContain("Who they are");
   expect(tr).not.toHaveTextContent("Editor");
   expect(tr).not.toHaveTextContent(firstOrg.name);
-  // No organization filter, no Organizations section.
   expect(screen.queryByRole("combobox", { name: "Organization" })).toBeNull();
-  expect(screen.queryByRole("heading", { name: /Organizations/ })).toBeNull();
-  expect(screen.queryByText(/Organization/)).toBeNull();
+});
+
+const fernhouse = { ...org("ORG-5", "Fernhouse Seeds", 0), addresses: ["orders@fernhouse.example"], open_items: 1, last_contact: "2026-10-08" };
+
+test("with no side besides Personal the companies you deal with are listed under your people, and with none there is no list", async () => {
+  let listed: S["OrganizationView"][] = [];
+  api([person("P-1", "Ana Person")], { ...justMe, "GET organizations": () => listed });
+  const { unmount } = renderApp(<People />);
+  await row("Ana Person");
+  await waitFor(() => expect(screen.queryByRole("region", { name: /Organizations|Companies/ })).toBeNull());
+  unmount();
+  listed = [fernhouse];
+  renderApp(<People />);
+  const link = await screen.findByRole("link", { name: "Fernhouse Seeds" });
+  const line = link.closest("tr")!;
+  expect(line).toHaveTextContent("orders@fernhouse.example");
+  expect(within(line.closest("table")!).queryByRole("columnheader", { name: "Yours" })).toBeNull();
+});
+
+test("a company you deal with says its address, what is open with it and when you last wrote, and can go though people stand under it", async () => {
+  const user = userEvent.setup();
+  const calls = api([], { "GET organizations": () => [{ ...fernhouse, people: 2, can_go: true }], "POST organizations/ORG-5/remove": () => ({ ok: "ORG-5" }) });
+  renderApp(<People />);
+  const line = (await screen.findByRole("link", { name: "Fernhouse Seeds" })).closest("tr")!;
+  expect(line).toHaveTextContent("orders@fernhouse.example");
+  const headers = [...line.closest("table")!.querySelectorAll("thead th")].map((th) => th.textContent?.trim());
+  expect(headers).toEqual(expect.arrayContaining(["Open items", "Last contact", "People"]));
+  await user.click(within(line).getByRole("button", { name: /More actions for/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST organizations/ORG-5/remove")).toBe(true));
 });
 
 test("with no side besides Personal an empty list asks for the people in your life, and the form asks for the name only", async () => {
@@ -414,6 +441,8 @@ test("with a side of work one column says who they are: how they relate to you f
   const pane = await screen.findByRole("dialog", { name: "Ben Person" });
   expect(within(pane).getByText("Organization").closest("div")).toHaveTextContent(firstOrg.name);
   expect(within(pane).getByText("Role").closest("div")).toHaveTextContent("supplier");
+  // The table beside the open pane may have no room for its Side column, so the pane says it.
+  expect(within(pane).getByText("Side").closest("div")).toHaveTextContent("Shop");
 });
 
 test("a person with a side but no part is said by the side's name, and one with no side known by their relation or their part", async () => {
@@ -581,7 +610,7 @@ test("People has one Add button whose menu offers Person and Organization, and t
   const section = await screen.findByRole("region", { name: "Organizations" });
   expect(within(section).queryByRole("button", { name: /^Add/ })).toBeNull();
   await user.click(add);
-  expect((await screen.findAllByRole("menuitem")).map((i) => i.textContent)).toEqual(["Person", "Organization"]);
+  expect((await screen.findAllByRole("menuitem")).map((i) => i.textContent)).toEqual(["Person", "Paste a list of people", "Organization"]);
   await user.click(screen.getByRole("menuitem", { name: "Person" }));
   expect(await screen.findByRole("dialog", { name: "Add a person" })).toBeInTheDocument();
 });
@@ -651,4 +680,49 @@ test("someone seen in the list before isn't New on the next visit, and who added
   expect(within(tr).getByRole("button", { name: "Undo adding Dana Ortiz" })).toBeInTheDocument();
   expect(await row("Ben Person")).not.toHaveTextContent("Added by");
   expect(calls.some((c) => c.route === "POST people-seen")).toBe(false);
+});
+
+// ---- a pasted list, here once setup is finished (S-3251) -------------------------------------------------------------
+
+const read = (...names: string[]): S["PeoplePastePreview"] => ({ people: names.map((name) => ({ name, kind: "new", matches: [] })), left_out: [] }) as unknown as S["PeoplePastePreview"];
+const pasted = (...names: string[]) => ({ added: names.map((name, n) => ({ id: `P-9${n}`, name })), updated: [], skipped: [], kept: [], asked: [], left_out: [] });
+
+test("a list of people is pasted from Add: who will be added is shown first, on the side picked, and nothing is added before the yes (S-3251)", async () => {
+  const user = userEvent.setup();
+  const sides = [{ project: "PRJ-2", kind: "business", name: "Maud's Press", removable: false }];
+  const calls = api([person("P-1", "Ana Person")], {
+    "GET setup/business": () => ({ business: true, name: "Maud's Press", personal: "PRJ-1", sides, chosen: "work" }),
+    "GET projects": () => [project("PRJ-1", "Personal"), project("PRJ-2", "Maud's Press")],
+    "POST setup/people-paste/preview": () => read("Osric Pell", "Dana Lark"),
+    "POST setup/people-paste": () => pasted("Osric Pell", "Dana Lark"),
+  });
+  renderApp(<People />);
+  await user.click(await screen.findByRole("button", { name: "Add" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Paste a list of people" }));
+  const drawer = await screen.findByRole("dialog", { name: "Paste a list of people" });
+  await user.selectOptions(within(drawer).getByLabelText("Add the ticked people to"), "Maud's Press");
+  const box = within(drawer).getByLabelText(/^One name per line, added to Maud's Press\./);
+  expect(within(drawer).getByRole("button", { name: "Show who will be added" })).toBeDisabled();
+  await user.type(box, "Osric Pell{Enter}Dana Lark");
+  await user.click(within(drawer).getByRole("button", { name: "Show who will be added" }));
+  expect(await within(drawer).findByText("Osric Pell")).toBeInTheDocument();
+  expect(calls.filter((c) => c.route === "POST setup/people-paste")).toHaveLength(0);
+  await user.click(within(drawer).getByRole("button", { name: "Add 2 people" }));
+  // The words point to each person's entry, not to a list of setup's that isn't here.
+  expect(await within(drawer).findByText("Added 2 people. You can say who they are to you on each one's entry.")).toBeInTheDocument();
+  expect(calls.find((c) => c.route === "POST setup/people-paste")?.body).toMatchObject({ text: "Osric Pell\nDana Lark", sides: ["PRJ-2"] });
+});
+
+test("with no side besides Personal the list has a button of its own, asks for no side, and a refusal is said with the text kept (S-3251)", async () => {
+  const user = userEvent.setup();
+  api([person("P-1", "Ana Person")], { ...justMe, "POST setup/people-paste/preview": () => new Refuse(422, "The list couldn't be read.") });
+  renderApp(<People />);
+  await user.click(await screen.findByRole("button", { name: "Paste a list of people" }));
+  const drawer = await screen.findByRole("dialog", { name: "Paste a list of people" });
+  expect(within(drawer).queryByLabelText("Add the ticked people to")).toBeNull();
+  const box = within(drawer).getByLabelText(/^One name per line\./);
+  await user.type(box, "Wren Harrow");
+  await user.click(within(drawer).getByRole("button", { name: "Show who will be added" }));
+  expect(await within(drawer).findByRole("alert")).toHaveTextContent("The list couldn't be read.");
+  expect(box).toHaveValue("Wren Harrow");
 });

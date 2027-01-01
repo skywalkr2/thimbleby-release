@@ -70,3 +70,9 @@ def test_an_answer_whose_quotes_all_stand_says_nothing_of_the_kind(app):  # noqa
     make(store, "action", text="Collect the bevelled panes", owners=[{"person": me}], status="open")
     row, calls = ask(app, answer("Collect the bevelled panes"))
     assert (calls, row["answer"]["part_unbacked"]) == (1, None)
+
+
+def test_the_question_itself_backs_nothing_beside_words_that_stand_nowhere(app):  # noqa: F811
+    """S-3221: an answer is not shown as partly backed when all that stands of it is what the person asked."""
+    row, _ = ask(app, answer("happening with my parcel", "words nobody wrote anywhere"))
+    assert row["answer"] is None and row["unanswered"] == "not_backed"

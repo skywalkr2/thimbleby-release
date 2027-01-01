@@ -6,9 +6,11 @@ import { useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { whenText as when } from "../lib/dates";
+import { cut, usePages } from "../lib/pages";
 import { useWords } from "../lib/wording";
 import { Skeleton } from "../ui/Skeleton";
 import { Button } from "../ui/Button";
+import { Paged } from "../ui/Pager";
 import { RowList } from "../ui/RowList";
 import { Row } from "../ui/Row";
 import { Pill } from "../ui/Pill";
@@ -24,6 +26,7 @@ export function AssistantCloses() {
   const failure = useLoadFailure(found);
   const side = useSideFilter();
   const mine = found.data?.closes.filter((c) => c.kind === "assistant" && side.shows(c.side)) ?? [];
+  const pages = usePages({ total: mine.length, name: "closes", waiting: !found.data });
   // The count is of the assistant's own closes, the ones listed here: a rule's closes and set-aside mail are on the other
   // tabs. Under a side, only that side's are counted, so the line always agrees with the rows below it.
   const own = found.data?.measure.kinds.find((k) => k.kind === "assistant");
@@ -54,11 +57,13 @@ export function AssistantCloses() {
                   : tn("sources.silent.measure_side", mine.length, { silent: mine.length, side: side.named })}
             </p>
           ) : null}
-          <RowList>
-            {mine.map((item) => (
-              <AssistantCloseRow key={item.ref} item={item} />
-            ))}
-          </RowList>
+          <Paged by={pages} label={t("sources.silent.title")}>
+            <RowList>
+              {cut(mine, pages).map((item) => (
+                <AssistantCloseRow key={item.ref} item={item} />
+              ))}
+            </RowList>
+          </Paged>
         </>
       )}
     </section>

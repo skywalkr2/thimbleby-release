@@ -27,8 +27,9 @@ from engine.texts import text_presence
 PREVIEW_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "text/plain"}
 #: Core ops an action may propose. Ops that must cite evidence need an input to quote, which an action doesn't have
 #: (except those the person is exempt from, like a drop);
-#: file.add is the host's own, made from the proposal's files; file.forget, person.forget and person.same are the
-#: person's own, from the Files screen and a person's page.
+#: file.add is the host's own, made from the proposal's files; file.forget, person.forget, person.same and
+#: organization.same are the person's own, from the Files screen, a person's page and the list of organizations;
+#: fact.join belongs to the one look at what is on file.
 #: The ops that keep what the assistant learned belong to the person's own screens and the learning work, never to a
 #: plugin's action, and `question.keep_open` belongs to the run judging a person's answer. Of the outward act's ops an
 #: action may propose only `act.draft`: the person's yes, their answers and the publisher's states are never an
@@ -42,6 +43,8 @@ ACTION_CORE_OPS = (
         "file.forget",
         "person.forget",
         "person.same",
+        "organization.same",
+        "fact.join",
         "area.reader",
         "text.accept",
         "text.discard",
@@ -65,6 +68,36 @@ ACTION_CORE_OPS = (
     }
     - (ACT_OPS - {"act.draft"})
 )
+#: The core records an action may edit, besides its own add-on's, and the fields of each that it may: what the person
+#: writes there themselves. Every other kind is what the app goes by (a request and its go, a change and whose words it
+#: rests on, a run), a rule or something learned, and every other field says whose word or whose permission something
+#: is, which side it belongs to, or what may be spent on it: an edit there would be the add-on speaking for the person
+#: or the app. What isn't named here is closed, so a kind or a field added later is closed until it is.
+EDITED_FIELDS: dict[str, frozenset[str]] = {
+    "action": frozenset(
+        {"text", "notes", "project", "due", "due_words", "due_check", "effort_minutes", "lead_days", "remind_at"}
+        | {"event", "series"}
+    ),
+    "act": frozenset({"parts"}),
+    "event": frozenset(
+        {"title", "start", "end", "project", "series", "where", "repeat", "exceptions", "role", "window", "free"}
+        | {"notes", "people", "prep", "reminder", "alarm_minutes"}
+    ),
+    "fact": frozenset({"text", "project", "key", "as_of", "event", "series", "on", "on_kind", "on_line", "remind_at"}),
+    "file": frozenset({"name", "project", "meta"}),
+    "note": frozenset({"text", "project"}),
+    "organization": frozenset({"name", "aliases", "notes"}),
+    "person": frozenset(
+        {"full_name", "first_name", "aliases", "role", "team", "org", "how_to_reach", "why_they_matter", "away"}
+    ),
+    "project": frozenset(
+        {"name", "group", "status", "phase", "target", "priority", "aliases", "summary", "holidays", "owner"}
+        | {"organization", "links", "tags", "language", "log", "roles"}
+    ),
+    "question": frozenset({"title", "text", "links", "needed_by", "options", "event", "series"}),
+    "series": frozenset({"title", "project", "repeats"}),
+    "team": frozenset({"name", "aliases", "members", "holiday_calendar", "working_days", "days_off"}),
+}
 _PLACEHOLDER = "$file:"
 
 
@@ -78,6 +111,20 @@ def _estimator(store: Store, cfg: Config) -> Any:
         return Router(cfg, store, env=os.environ).estimate_for(task, input_tokens, output_tokens)
 
     return estimate
+
+
+def _only_what_is_open(view: Any, op: dict[str, Any], kind: str) -> None:
+    """Refuses an edit of a core record's field that isn't an action's to change, and the removal of a message that is
+    more than a draft: the person said yes to it, or it went out."""
+    if op["op"] == "record.edit":
+        fields = op.get("fields")
+        closed = sorted(str(f) for f in fields if f not in EDITED_FIELDS[kind]) if isinstance(fields, dict) else []
+        if closed:
+            raise StoreError(f"record.edit: {', '.join(closed)} of a {kind} isn't an action's to change")
+    elif kind == "act":
+        current = view.get("act", str(op["record"].get("id")))
+        if current is not None and current.data["status"] != "draft":
+            raise StoreError("record.delete: only a message that is still a draft can be removed by an action")
 
 
 class ActionFailed(StoreError):
@@ -475,6 +522,13 @@ def _checked(
         if not isinstance(op, dict) or op.get("op") not in ACTION_CORE_OPS | own_ops:
             shown = op.get("op") if isinstance(op, dict) else op
             raise StoreError(f"{shown} isn't an op an action may propose")
+        if op["op"] in ("record.edit", "record.delete"):
+            ref = op.get("record")
+            kind = str(ref.get("kind")) if isinstance(ref, dict) else ""
+            if kind not in EDITED_FIELDS and not kind.startswith(plugin + "/"):
+                raise StoreError(f"{op['op']}: a {kind or 'record'} isn't one an action may change")
+            if kind in EDITED_FIELDS:
+                _only_what_is_open(view, op, kind)
         return _placeholders_checked(op, len(files))
 
     ops = [proposed(op) for op in result.ops]

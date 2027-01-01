@@ -30,7 +30,7 @@ export interface RowExpand {
   inert?: boolean;
 }
 
-export interface RowProps extends Omit<HTMLAttributes<HTMLElement>, "title"> {
+interface RowBase extends Omit<HTMLAttributes<HTMLElement>, "title" | "role"> {
   /** What fills the 24px leading slot: a round check box, an icon, a side or calendar dot. The slot is there without it. */
   lead?: ReactNode;
   /** A mark that says something the group heading does not; it stands after the title's words. */
@@ -67,11 +67,13 @@ export interface RowProps extends Omit<HTMLAttributes<HTMLElement>, "title"> {
   selected?: boolean;
   /** Content under the row, across its full width (an expanded row's items). */
   children?: ReactNode;
-  /** Use a list item inside a list (the default), a plain block, or a labelled section. */
-  as?: "li" | "div" | "section";
   /** The row's element, whichever tag it is drawn as. */
   ref?: Ref<HTMLElement>;
 }
+
+/** A list item inside a list (the default), a plain block, or a labelled section. A list item has no role of its own: with one, a
+ * screen reader no longer counts it as an item of its list. A row that is a group too is a block inside a list item. */
+export type RowProps = RowBase & ({ as?: "li"; role?: never } | { as: "div" | "section"; role?: HTMLAttributes<HTMLElement>["role"] });
 
 /** The meta lines of a row: none, one, or one for each line that has something in it. */
 function linesOf(meta: ReactNode, more: ReactNode[] | undefined): ReactNode[] {

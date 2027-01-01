@@ -3,6 +3,7 @@
 // the change itself, the same read as the question's own details, so nothing more is asked of the server.
 import { useQueries } from "@tanstack/react-query";
 import { api, type S } from "../lib/api";
+import { opLabel } from "../lib/change-words";
 import { titleWords } from "../lib/queue-words";
 import { useFactLine } from "../lib/fact-line";
 import { useReadable } from "../lib/readable";
@@ -11,7 +12,6 @@ import { fullTitle } from "../lib/title-dates";
 import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
 import { Skeleton } from "../ui/Skeleton";
-import { opLabel } from "./WhatChanged";
 import styles from "./RecordedFrom.module.css";
 
 type Op = S["OpView"];
@@ -30,7 +30,8 @@ export function useRecorded(requests: string[]) {
   });
 }
 
-/** `skip` is what the list under it already shows as rows of its own (`<changeset>:<op>`). With `named`, a single mail is named first. */
+/** `skip` is what the list under it already shows as rows of its own: each step (`<changeset>:<op>`) and each record (`<kind>:<id>`), so a
+ * to-do made and then told more about in one mail stands once. With `named`, a single mail is named first. */
 export function RecordedFrom(props: { requests: string[]; title?: S["ItemTitle"] | null; named?: boolean; skip?: ReadonlySet<string> }) {
   const { t, has } = useWords();
   const { justMe } = useSides();
@@ -44,14 +45,19 @@ export function RecordedFrom(props: { requests: string[]; title?: S["ItemTitle"]
     return op.record?.kind === "action" ? fullTitle(op.title, op.meta.due) : readable(op.title);
   };
   const found = new Map<string, { op: Op; from: string }>();
+  const made = new Set<string>();
   let listed = false;
   for (const change of changes) {
     for (const op of change.changeset!.ops) {
       if (op.status !== "applied" || QUIET_OPS.has(op.op) || !has(`op.${op.op}`)) continue;
-      if (props.skip?.has(`${change.changeset!.id}:${op.index}`)) {
+      const record = op.record && `${op.record.kind}:${op.record.id}`;
+      if (props.skip?.has(`${change.changeset!.id}:${op.index}`) || (record && props.skip?.has(record))) {
         listed = true;
         continue;
       }
+      // What was made here is said once: what else the same mail says of it is on the record itself.
+      if (record && made.has(record)) continue;
+      if (record && op.op.endsWith(".add")) made.add(record);
       found.set(`${op.op}:${op.record ? `${op.record.kind}:${op.record.id}` : op.title}`, { op, from: one ? "" : titleWords(change.title, t, has) });
     }
   }

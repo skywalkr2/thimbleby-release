@@ -4,7 +4,7 @@
 // refuses to list folders otherwise.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
-import { Heading } from "react-aria-components";
+import { Button as AriaButton, Heading } from "react-aria-components";
 import { api, ApiError } from "../lib/api";
 import { problemText } from "../lib/problem";
 import { useWords } from "../lib/wording";
@@ -14,6 +14,24 @@ import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { Actions } from "../ui/Actions";
 import { FormField } from "../ui/FormField";
+import { useIsCut } from "../ui/ClampedText";
+import { Icon } from "../ui/Icon";
+import { Tooltip } from "../ui/Tooltip";
+
+/** One folder (or drive) in the list: a row with a folder's mark that opens it. Its name keeps to one line, and one that is cut
+ * shows whole on hover and while the row has the cursor. */
+function FolderRow(props: { name: string; onOpen: () => void }) {
+  const words = useRef<HTMLSpanElement>(null);
+  const cut = useIsCut(words, props.name);
+  return (
+    <Tooltip text={props.name} off={!cut}>
+      <AriaButton className="folder-row" onPress={props.onOpen}>
+        <Icon name="folder" size={18} />
+        <span ref={words}>{props.name}</span>
+      </AriaButton>
+    </Tooltip>
+  );
+}
 
 /** A folder's address inside another, using the separator the address already uses. */
 export function joinPath(base: string, name: string): string {
@@ -178,9 +196,7 @@ export function FolderPicker(props: { start?: string; files?: string[]; onPick: 
             <ul className="folder-list" aria-label={t("folders.places")} data-folder-places="">
               {(folders.data.places ?? []).map((place) => (
                 <li key={`place:${place.path}`}>
-                  <button type="button" className="link-button" onClick={() => setPath(place.path)}>
-                    {place.home ? t("folders.home") : place.name}
-                  </button>
+                  <FolderRow name={place.home ? t("folders.home") : place.name} onOpen={() => setPath(place.path)} />
                 </li>
               ))}
             </ul>
@@ -190,9 +206,7 @@ export function FolderPicker(props: { start?: string; files?: string[]; onPick: 
             <ul className="folder-list">
               {folders.data.folders.map((name) => (
                 <li key={`folder:${name}`}>
-                  <button type="button" className="link-button" onClick={() => setPath(joinPath(folders.data!.path, name))}>
-                    {name}
-                  </button>
+                  <FolderRow name={name} onOpen={() => setPath(joinPath(folders.data!.path, name))} />
                 </li>
               ))}
               {picksFile &&

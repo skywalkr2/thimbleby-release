@@ -128,7 +128,7 @@ class Publisher:
         return found.data["status"] if found is not None else "gone"
 
     def _stale(self, act_id: str, why: list[str]) -> None:
-        self._op({"op": "act.stale", "id": act_id, "why": why}, "A yes no longer covers an act")
+        self._op({"op": "act.stale", "id": act_id, "why": why}, "A yes no longer covers what goes out")
 
     @contextlib.contextmanager
     def _context(self, channel: Any, account: str | None) -> Iterator[Any]:

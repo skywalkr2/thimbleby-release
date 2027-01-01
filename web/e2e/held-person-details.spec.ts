@@ -4,6 +4,7 @@
 // path from a message, yes with Undo and no leaving the person untouched are proven in `tests/test_context_integrity_5a.py`.
 import { expect, type Page } from "@playwright/test";
 import { openScreen } from "./open-screen";
+import { shownDay } from "./clock";
 import { test } from "./test";
 
 const line = (index: number, held: Record<string, unknown>, text: string) => ({
@@ -85,11 +86,11 @@ for (const width of [1280, 390])
     const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
     const move = page.locator('[data-queue-line="held"]').filter({ hasText: "caretaker" });
-    await expect(move).toContainText(`Move '${LONG}' to Fri, Oct 23?`); // the question has the whole title, the line under it a shorter one
+    await expect(move).toContainText(`Move '${LONG}' to ${shownDay("2026-10-23")}?`); // the question has the whole title, the line under it a shorter one
     await expect(move).toContainText(`'${CUT}' moves from`);
     await expect(move).toContainText("could we do Friday instead");
-    await expect(move.getByRole("button", { name: "Leave it on Thu, Oct 22" })).toBeVisible();
-    await expect(move.getByRole("button", { name: "Move it to Fri, Oct 23" })).toBeVisible();
+    await expect(move.getByRole("button", { name: `Leave it on ${shownDay("2026-10-22")}` })).toBeVisible();
+    await expect(move.getByRole("button", { name: `Move it to ${shownDay("2026-10-23")}` })).toBeVisible();
     // Every button is whole: inside its row, and no words cut off.
     const cut = await move.getByRole("button").evaluateAll((all) => all.filter((b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().right > window.innerWidth).map((b) => b.textContent));
     expect(cut).toEqual([]);
@@ -105,5 +106,54 @@ for (const width of [1280, 390])
     await rule.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => posted.map(([path]) => path)).toEqual(["/api/changesets/CS-7/ops/3/release"]);
     expect(await fits()).toBe(true);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+// The endings one message asks for are one question (S-3173): a ticked box for each to-do, one answer for what is ticked, and one Undo.
+// What an answer does to the to-dos, and the signal of each that stays open, are proven in `tests/test_message_endings.py`.
+const SETTLED = ["Chase the refund", "Send the lamp back", `Ask Maud Orrin about the receipt for ${LONG.toLowerCase()}`, "Call the Lantern Store"];
+const PARTS = SETTLED.map((item, n) => line(n, { ask: "close", item, record: `ACT-${n}`, record_kind: "action", quote: "the refund came through, so the whole order is settled" }, `Close '${item}'`));
+const ENDINGS = { ...line(0, {}, ""), key: "endings:CS-7", kind: "endings", count: 4, op: null, held: null, text: null, actions: ["ACT-0", "ACT-1", "ACT-2", "ACT-3"], title: { kind: "email", person: null, sender: "Lantern Store", topic: "Your refund" }, parts: PARTS };
+
+for (const width of [1440, 390])
+  test(`at ${width} wide, the endings one message asks for are one line, one press answers them all, and Undo brings the line back`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    let waits = true;
+    const posted: Array<[string, unknown]> = [];
+    await page.route("**/api/today/queue", (route) => route.fulfill({ json: waits ? [ENDINGS] : [] }));
+    await page.route("**/api/changesets/CS-7/**", (route) => {
+      const path = new URL(route.request().url()).pathname.split("/CS-7/")[1];
+      posted.push([path, route.request().postDataJSON()]);
+      waits = path !== "endings";
+      return route.fulfill({ json: path === "endings" ? { closed: [0, 2, 3], kept: [1], left: [] } : path.endsWith("unrelease") ? { restored: [Number(path.split("/")[1])], skipped: [], kept: [] } : { ok: "CS-7" } });
+    });
+    await openScreen(page, "today");
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+    const row = page.locator('[data-queue-line="endings"]');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("Close 4 to-dos this message settles");
+    await expect(row).toContainText("Your refund");
+    await row.getByRole("button", { name: "Look over" }).press("Enter");
+    const boxes = page.getByRole("checkbox", { name: /^Close '/ });
+    await expect(boxes).toHaveCount(4);
+    for (const box of await boxes.all()) await expect(box).toBeChecked();
+    await expect(page.getByText(/the whole order is settled/), "the words of the message are said once").toHaveCount(1);
+    expect(await fits()).toBe(true);
+
+    // With the keyboard: one is unticked, and the button says how many are left.
+    await page.getByRole("checkbox", { name: `Close '${SETTLED[1]}'?` }).press("Space");
+    const close = page.getByRole("button", { name: "Close 3", exact: true });
+    await expect(close).toBeVisible();
+    expect(await close.evaluate((b) => b.scrollWidth <= b.clientWidth + 1 && b.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
+    await close.press("Enter");
+    await expect(row).toHaveCount(0);
+    expect(posted).toEqual([["endings", { close: [0, 2, 3], keep: [1] }]]);
+    await expect(page.getByText("Closed 3 to-dos. 1 stays open.")).toBeVisible();
+    expect(await fits()).toBe(true);
+
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect(row).toHaveCount(1);
+    expect(posted.slice(1).map(([path]) => path)).toEqual(["ops/0/unrelease", "ops/2/unrelease", "ops/3/unrelease", "ops/1/undecline"]);
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });

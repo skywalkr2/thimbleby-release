@@ -24,6 +24,7 @@ from engine.selfcheck.scans import (
     scan_specificity,
 )
 from engine.selfcheck.skills import check_skills_named
+from engine.selfcheck.whats_new import check_whats_new
 from engine.storage import Store, StoreError
 from engine.storage.export import export_data, import_data
 from engine.workspace import HISTORY
@@ -173,6 +174,7 @@ def run(private_workspace: Path | None = None, *, out: Callable[[str], None] = p
         ("invariant lines", check_invariant_lines),
         ("ops say if they overwrite", check_ops_say_if_they_overwrite),
         ("case skills", check_skills_named),
+        ("what's new", check_whats_new),
     ]
     private = _private_checks()
     checks += private

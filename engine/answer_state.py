@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from engine.answer_effect import judged_question
+from engine.answer_effect import judged_question, reads_again
 
 #: Causes that keep a queued request from starting until something changes, with or without a time.
 _STOPS = ("identity", "no_account", "data_level", "no_person", "no_fit")
@@ -51,7 +51,7 @@ def answer_states(reader: Any, now: datetime | None = None) -> dict[str, AnswerS
         if question is None or question.data.get("status") != "answered":
             continue
         source = reader.get("source", data["source"])
-        if source is None or source.data.get("kind") not in ("note:answered", "note:answered_for"):
+        if source.data.get("kind") not in ("note:answered", "note:answered_for") and not reads_again(reader, data):
             continue
         state = data["state"]
         if state in ("review", "done"):

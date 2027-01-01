@@ -10,13 +10,15 @@ import type { useSelection } from "../lib/act-batch";
 import { whenText as when, day } from "../lib/dates";
 import { useHandedToast, useWaitsForStart, type Waits } from "../lib/handed-toast";
 import { readableMessage } from "../lib/message-text";
+import { cut, usePages } from "../lib/pages";
 import { useSetAside } from "../lib/set-aside";
 import { useSides } from "../lib/sides";
 import { useFailedSaves, useToasts } from "../lib/toasts";
 import { senderShown } from "../lib/queue-words";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
-import { Row, RowItem } from "../ui/Row";
+import { Paged } from "../ui/Pager";
+import { Row } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 import { Skeleton } from "../ui/Skeleton";
 import { SafeLink } from "./SafeText";
@@ -26,8 +28,6 @@ import { undoInOrder, undone } from "../lib/undo-outcome";
 
 type HandledRow = S["HandledRow"];
 type Place = { id: string; name: string };
-/** The senders a kind shows before "Show N more senders". */
-const SENDERS_SHOWN = 5;
 
 /** The places mail can be brought in as belonging to: Personal and each business side by name, none when there is only Personal. */
 export function usePlaces(): Place[] {
@@ -113,41 +113,40 @@ export function BringChooser(props: {
   );
 }
 
-/** What a kind's set-aside mail shows: a row for each sender, the five biggest first and "Show N more senders" for the rest. Under
- * a heading that is already one sender (Group by sender) the messages are listed one line each. */
-export function SenderGroup(props: {
+/** A sender's messages set aside, in one row of the list. */
+export interface Sender {
+  key: string;
   rows: HandledRow[];
+}
+
+/** The messages by who sent them, the sender with the most first; senders of one size keep the order of their newest message. */
+export function sendersOf(rows: readonly HandledRow[]): Sender[] {
+  const found = new Map<string, HandledRow[]>();
+  for (const row of rows) {
+    const key = row.sender_group || `message:${row.id}`;
+    const held = found.get(key);
+    if (held) held.push(row);
+    else found.set(key, [row]);
+  }
+  return [...found.entries()].map(([key, rows], index) => ({ key, rows, index })).sort((a, b) => b.rows.length - a.rows.length || a.index - b.index);
+}
+
+/** What a kind's set-aside mail shows on a page: a row for each sender of `senders`. Under a heading that is already one sender (Group by
+ * sender) each sender given is one message, and the messages are listed one line each. */
+export function SenderGroup(props: {
+  senders: Sender[];
   bySender: boolean;
   hint: string;
   picked: ReturnType<typeof useSelection>;
   renderMessage: (row: HandledRow, compact: "single" | "line") => ReactNode;
 }) {
-  const { t } = useWords();
-  const [all, setAll] = useState(false);
-  const senders = useMemo(() => {
-    const found = new Map<string, HandledRow[]>();
-    for (const row of props.rows) {
-      const key = row.sender_group || `message:${row.id}`;
-      found.set(key, [...(found.get(key) ?? []), row]);
-    }
-    // Biggest first; senders of one size keep the order of their newest message.
-    return [...found.entries()].map(([key, rows], index) => ({ key, rows, index })).sort((a, b) => b.rows.length - a.rows.length || a.index - b.index);
-  }, [props.rows]);
-  if (props.bySender) return <RowList>{props.rows.map((row) => props.renderMessage(row, "line"))}</RowList>;
-  const shown = all ? senders : senders.slice(0, SENDERS_SHOWN);
+  if (props.bySender) return <RowList>{props.senders.flatMap((sender) => sender.rows).map((row) => props.renderMessage(row, "line"))}</RowList>;
   return (
     <>
       {props.hint && <p className={`hint ${styles.kindWhy}`}>{props.hint}</p>}
       <RowList data-senders="">
-        {shown.map((sender) =>
+        {props.senders.map((sender) =>
           sender.rows.length === 1 ? props.renderMessage(sender.rows[0], "single") : <SenderRow key={sender.key} rows={sender.rows} picked={props.picked} renderMessage={props.renderMessage} />,
-        )}
-        {senders.length > shown.length && (
-          <RowItem>
-            <Button variant="quiet" onClick={() => setAll(true)}>
-              {t("handled.sender.show_more", { n: String(senders.length - shown.length) })}
-            </Button>
-          </RowItem>
         )}
       </RowList>
     </>
@@ -168,6 +167,7 @@ function SenderRow(props: { rows: HandledRow[]; picked: ReturnType<typeof useSel
   const [open, setOpen] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const pages = usePages({ total: props.rows.length, name: null });
   const body = useId();
   const box = useRef<HTMLInputElement>(null);
   const firstPlace = useRef<HTMLButtonElement>(null);
@@ -299,7 +299,9 @@ function SenderRow(props: { rows: HandledRow[]; picked: ReturnType<typeof useSel
       {open && (
         <div id={body} data-sender-messages="">
           {addresses.length > 0 && <p className={`hint ${styles.kindWhy}`}>{t("handled.panel.from")}: {addresses.join(", ")}</p>}
-          <RowList detail>{rows.map((row) => props.renderMessage(row, "line"))}</RowList>
+          <Paged by={pages} label={name}>
+            <RowList detail>{cut(rows, pages).map((row) => props.renderMessage(row, "line"))}</RowList>
+          </Paged>
         </div>
       )}
     </Row>

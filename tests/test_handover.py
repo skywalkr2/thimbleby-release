@@ -364,6 +364,153 @@ def test_whatever_part_of_a_newer_copy_comes_first_nothing_of_it_is_written_over
     assert open_workspace(b, cfg_b).action == "loaded" and "Later work" in projects(b, cfg_b)
 
 
+def history(ws, cfg):
+    from engine.storage import Store
+
+    store = Store(ws.db_path, cfg=cfg)
+    try:
+        return store.read().sql("SELECT count(*) FROM ledger").fetchone()[0]
+    finally:
+        store.close()
+
+
+def worker_on(ws, cfg):
+    from engine.storage import Store
+    from engine.worker import Events, Worker
+
+    store = Store(ws.db_path, cfg=cfg)
+    return store, Worker(ws, store, cfg, Events())
+
+
+def cut_off_write(ws, cfg, monkeypatch, before):
+    """A write that stops as it comes to the file `before` names (by its number among those written, or its name)."""
+    from engine import sync
+
+    real, seen = sync._write_atomic, []
+
+    def stops(path, data, **kwargs):
+        seen.append(path.name)
+        if before in (path.name, len(seen)):
+            raise OSError("the computer was switched off")
+        return real(path, data, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_write_atomic", stops)
+        with pytest.raises(OSError, match="switched off"):
+            write(ws, cfg)
+
+
+@pytest.mark.parametrize("before", [2, 4, "ledger.jsonl", "index.json", "manifest.json"])
+def test_a_later_write_that_was_cut_off_is_finished_at_the_next_start(two, monkeypatch, before):
+    """S-2984: nobody else made a change, so the computer that was writing never waits for one."""
+    from engine.handover import open_workspace, release
+
+    a, cfg_a, b, cfg_b, _folder = two
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+    change(a, cfg_a, "Later work")
+    cut_off_write(a, cfg_a, monkeypatch, before)
+    assert open_workspace(a, cfg_a).action in ("newer_here", "same")
+    write(a, cfg_a)
+    release(a, cfg_a)
+    assert open_workspace(b, cfg_b).action == "loaded" and "Later work" in projects(b, cfg_b)
+
+
+def test_newer_record_files_that_come_onto_a_cut_off_write_are_waited_for(two, monkeypatch):
+    """S-2984: the note of a write that was cut off answers only for the files it was writing."""
+    from engine.handover import Unreadable, open_workspace
+    from engine.sync import NewerThere
+
+    a, cfg_a, _, _, folder = two
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+    change(a, cfg_a, "Later work")
+    cut_off_write(a, cfg_a, monkeypatch, "manifest.json")
+    newer = folder / ".cockpit" / "export" / "person.json"
+    newer.write_text('{"made": "on the other computer"}', encoding="utf-8")
+    with pytest.raises(Unreadable, match="still bringing in changes"):
+        open_workspace(a, cfg_a)
+    with pytest.raises(NewerThere):
+        write(a, cfg_a)
+    assert "other computer" in newer.read_text(encoding="utf-8")
+
+
+def test_a_computer_left_running_waits_when_only_the_others_lease_has_come(two):
+    """S-2984: however many entries it has made itself meanwhile, and whatever the other one changed."""
+    from engine.handover import NEWER_THERE, install_id, open_workspace, read_lease, write_lease
+
+    a, cfg_a, b, cfg_b, folder = two
+    open_workspace(a, cfg_a)
+    store, worker = worker_on(a, cfg_a)
+    try:
+        assert worker.sync_if_changed()
+        own = read_lease(folder)
+        later = (datetime.fromisoformat(own.heartbeat) + timedelta(minutes=1)).isoformat()
+        write_lease(folder, replace(own, holder=install_id(b), computer="other", heartbeat=later, released=True))
+        before = files_in(folder)
+        change(a, cfg_a, "Mine meanwhile")
+        assert not worker.sync_if_changed() and worker.sync_problem == NEWER_THERE
+        worker.release_folder()
+        assert files_in(folder) == before
+    finally:
+        store.close()
+
+
+def test_the_lease_left_on_closing_counts_only_what_was_written(two):
+    """S-2984: an entry made between the last write and the lease isn't in the folder, and nobody waits for it."""
+    from engine.handover import open_workspace, read_lease
+
+    a, cfg_a, b, cfg_b, folder = two
+    open_workspace(a, cfg_a)
+    store, worker = worker_on(a, cfg_a)
+    try:
+        real = worker.sync_if_changed
+
+        def then_one_more():
+            wrote = real()
+            change(a, cfg_a, "As it closes")
+            return wrote
+
+        worker.sync_if_changed = then_one_more
+        worker.release_folder()
+    finally:
+        store.close()
+    assert read_lease(folder).ledger < history(a, cfg_a)
+    assert open_workspace(b, cfg_b).action == "loaded"
+
+
+def test_an_answer_applied_while_closing_is_no_other_history(two):
+    """S-2984: a run's held answer is blanked in the history once it is used; the folder's copy from before says more
+    of the same history, never another one."""
+    from engine.handover import open_workspace
+    from engine.storage import Store, WriteContext
+
+    a, cfg_a, _, _, _folder = two
+    by = WriteContext(actor="engine", trust="trusted", op="test.hold")
+
+    def held(act):
+        store = Store(a.db_path, cfg=cfg_a)
+        try:
+            with store.transaction() as tx:
+                return act(tx)
+        finally:
+            store.close()
+
+    made = {"task": "notes", "state": "queued", "origin": "pm", "created_at": "2026-10-05T12:00:00+00:00"}
+    request = held(lambda tx: tx.create("request", made, by)).id
+    held(lambda tx: tx.update("request", request, {"held_answer": {"ops": []}}, by, read_version=1))
+    open_workspace(a, cfg_a)
+    write(a, cfg_a)
+
+    def used(tx):
+        found = tx.get("request", request)
+        tx.update("request", request, {"held_answer": None}, by, read_version=found.version)
+        tx.redact_ledger("request", request, ["held_answer"])
+
+    held(used)
+    assert open_workspace(a, cfg_a).action == "newer_here"
+
+
 def test_a_folder_made_again_whose_first_copy_was_cut_off_is_finished(two, monkeypatch):
     """The folder was emptied and made again at the same place, and the first copy into it stopped half way: this
     computer goes on with its own copy, though it had written that folder whole before."""
@@ -392,6 +539,30 @@ def test_a_folder_made_again_whose_first_copy_was_cut_off_is_finished(two, monke
     assert open_workspace(a, cfg_a).action == "first"
     write(a, cfg_a)
     assert (folder / ".cockpit" / "manifest.json").is_file()
+
+
+def test_a_history_file_it_may_not_read_opens_this_computers_own_copy_and_says_how_to_try_again(
+    returning, tmp_path, monkeypatch
+):
+    """S-2974: the folder is there, and its history can't be opened (no right to read it, a drive that gives up)."""
+    from pathlib import Path
+
+    from engine.handover import open_or_hold
+
+    b, _cfg, folder, before, _now = returning
+    cfg_b = set_folder(b, folder)
+    bring(folder, before, {"lease", "list", "history", "records"})
+    read = Path.read_bytes
+
+    def refused(self):
+        if self.name == "ledger.jsonl" and folder in self.parents:
+            raise PermissionError(13, "Permission denied")
+        return read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", refused)
+    opened = open_or_hold(b, cfg_b)
+    assert (opened.action, opened.held) == ("held", "unreadable")
+    assert "Permission denied" in opened.problem and "the next start reads the folder again" in opened.message
 
 
 def test_a_moved_folder_with_newer_files_and_no_list_is_waited_for(returning, tmp_path):

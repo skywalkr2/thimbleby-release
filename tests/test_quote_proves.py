@@ -43,6 +43,15 @@ def test_the_plainest_words_or_words_not_there_do_not(quote):
     assert not proves(quote, MAIL.replace("in all", "in full"), PLAIN)
 
 
+@pytest.mark.parametrize("answer", ["ok", "no", "No", "k", "5"])
+def test_an_answer_of_a_letter_or_two_counts_only_where_it_is_all_that_was_said(answer):
+    """S-3272"""
+    for whole in (answer, f"{answer}.", f"Hi,\n{answer}\nMaud", f"{answer}, thanks"):
+        assert proves(answer, whole, PLAIN), whole
+    for longer in (f"It is {answer} with us to wait", f"We said {answer} to them", "Nothing of the kind, okay"):
+        assert not proves(answer, longer, PLAIN), longer
+
+
 def test_a_word_cut_in_one_place_counts_where_it_stands_whole():
     assert proves("art", "We started late. The art arrives Monday.", PLAIN)
 

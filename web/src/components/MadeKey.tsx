@@ -1,5 +1,5 @@
-// The backup key the app has just made, shown once for the person to copy: the key in a box that selects itself, Copy,
-// and one button to say it is saved. Used where the key is made on Settings and on the backup step of setup, so the two
+// The backup key the app has just made, shown once for the person to copy: the key in a box that selects itself with Copy
+// beside it, and one button to say it is saved. Used where the key is made on Settings and on the backup step of setup, so the two
 // say the same words and nothing but the person's own yes lets the screen go on.
 import { useId } from "react";
 import { copyPlain } from "../lib/copy";
@@ -34,18 +34,18 @@ export function MadeKey(props: {
       <p className="what" id={`${base}-title`}>
         {t("backup_key.made_title")}
       </p>
-      <input type="text" readOnly value={props.value} aria-labelledby={`${base}-title`} onFocus={(e) => e.currentTarget.select()} />
+      <div className="made-key-line">
+        <input type="text" readOnly value={props.value} aria-labelledby={`${base}-title`} onFocus={(e) => e.currentTarget.select()} />
+        <Button onClick={() => void copy()}>{t("backup_key.copy")}</Button>
+      </div>
       <p className="hint">{props.hint ?? t("backup_key.made_hint")}</p>
-      <Actions align="end">
-        <Button size="sm" onClick={() => void copy()}>
-          {t("backup_key.copy")}
-        </Button>
-        {!props.noDone && (
+      {!props.noDone && (
+        <Actions align="end">
           <Button variant="primary" size="sm" loading={props.busy} onClick={props.onDone}>
             {props.doneLabel ?? t("backup_key.done")}
           </Button>
-        )}
-      </Actions>
+        </Actions>
+      )}
     </div>
   );
 }

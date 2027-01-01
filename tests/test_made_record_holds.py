@@ -5,6 +5,7 @@ their own records at once. Names and ids come from the fixtures."""
 from __future__ import annotations
 
 import pytest
+import time_machine
 
 from engine.applier import MADE_WAITS, apply_as_person
 from engine.held_ask import reason_of
@@ -142,6 +143,7 @@ def test_the_persons_own_note_changes_their_own_to_do_at_once(env):
     assert statuses == ["applied", "applied"]
 
 
+@time_machine.travel("2026-10-05T15:00:00+00:00", tick=True)  # a move is asked about while the day is still to come
 def test_a_mail_that_moves_the_persons_calendar_entry_or_answers_their_question_waits(env):
     _, cfg, store = env
     cs_id = apply_as_person(
@@ -671,6 +673,7 @@ def test_a_to_do_the_person_made_follows_the_mail_made_meeting_it_is_tied_to(env
     assert store.read().get("action", mine).data["due"] == "2026-10-20"
 
 
+@time_machine.travel("2026-10-05T15:00:00+00:00", tick=True)  # a move is asked about while the day is still to come
 def test_a_date_that_follows_its_tied_entry_moves_with_it_and_one_written_on_the_to_do_still_waits(env):
     # A to-do whose date the person tied to a calendar entry takes the entry's date when a mail moves the entry. A date
     # written on the to-do itself is not a follow: on that tied to-do, and on one whose date the person typed by hand
@@ -699,7 +702,8 @@ def test_a_date_that_follows_its_tied_entry_moves_with_it_and_one_written_on_the
     for action in (tied, typed):
         written = {**changes(action)[0], "value": "2026-10-21"}
         cs_id, statuses = from_mail(store, cfg, [written])
-        assert statuses == ["held"], action
+        # The message writes another day than the step does: that day is asked about beside it.
+        assert statuses == ["held", "held"], action
         assert reason_of(store.read().get("changeset", cs_id).data["ops"][0]) == SET_BY_YOU_WAITS
     assert store.read().get("action", tied).data["due"] == "2026-10-19"
     assert store.read().get("action", typed).data["due"] == "2026-10-19"
@@ -720,7 +724,7 @@ def test_a_date_that_follows_its_tied_entry_moves_with_it_and_one_written_on_the
         found = tx.get("action", tied)
         tx.update("action", tied, {"due": "2026-10-24"}, by_hand, read_version=found.version)
     cs_id, statuses = from_mail(store, cfg, [again])
-    assert statuses == ["held"]
+    assert statuses == ["held", "held"]
     assert reason_of(store.read().get("changeset", cs_id).data["ops"][0]) == SET_BY_YOU_WAITS
     assert store.read().get("action", tied).data["due"] == "2026-10-24"
     # Setting the date now ends the tie, so the entry moves with nothing to ask and the person's date stays (S-2129).
@@ -733,7 +737,7 @@ def test_a_date_that_follows_its_tied_entry_moves_with_it_and_one_written_on_the
     )
     assert store.read().get("action", tied).data["due_event"] is None
     _, statuses = from_mail(store, cfg, [again])
-    assert statuses == ["applied"]
+    assert statuses == ["applied", "held"]
     assert store.read().get("action", tied).data["due"] == "2026-10-25"
 
 
@@ -994,6 +998,7 @@ def test_a_mail_never_fills_the_persons_own_role_nor_a_role_kept_on_one_of_a_con
     assert not store.read().get("person", who).data["memberships"][0].get("roles")
 
 
+@time_machine.travel("2026-10-05T15:00:00+00:00", tick=True)  # a move is asked about while the day is still to come
 def test_a_mail_that_moves_an_entry_of_the_persons_connected_calendar_asks_and_one_the_assistant_made_moves(env):
     _, cfg, store = env
     entry = {"title": "Tasting", "start": "2026-10-14T09:00:00-05:00"}

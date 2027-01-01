@@ -2,6 +2,7 @@
 // lane in pixels, and how items that would touch take separate rows. Plain functions of days and numbers, so the screen only
 // draws. Days are yyyy-mm-dd text on the person's own calendar.
 import { addDays, clockDay } from "./dates";
+import { BOTH_MIN } from "./widths";
 
 export type TimelineRange = "two_weeks" | "ten_weeks" | "quarter";
 export const RANGES: readonly TimelineRange[] = ["two_weeks", "ten_weeks", "quarter"];
@@ -31,10 +32,10 @@ export function rememberRange(range: TimelineRange): void {
   }
 }
 
-/** A lane of at most this many rows always has its place. A taller one has it while the lanes together fit `ALONE_ROWS`; then it stands
- * as its items by week instead of a staircase. */
+/** A lane of at most this many rows draws every item. A taller one does while the lanes together fit `ALONE_ROWS`; then it keeps its place
+ * and its weeks hold counts that open, instead of a staircase. */
 export const GROUP_ROWS = 8;
-/** The rows all lanes together may take before the busiest leave the weeks. */
+/** The rows all lanes together may take before the busiest hold counts. */
 export const ALONE_ROWS = 24;
 /** The width, in pixels, of the column that names each lane. */
 export const LABEL_W = 176;
@@ -57,6 +58,45 @@ export function daysBetween(from: string, to: string): number {
  * counts as enough. */
 export function fitsTimeline(width: number | null, days: number): boolean {
   return width === null || width - LABEL_W >= days * PITCH_MIN;
+}
+
+/** The panel beside the lanes that holds an item's details, and the gap before it, in pixels. */
+export const PANEL_W = 272;
+export const PANEL_GAP = 16;
+/** The least room one day may have on a lane that gives up width to the panel. */
+export const PITCH_BESIDE = 6.5;
+
+/** Whether the lanes of `days` days and the panel both have their room in a frame `width` pixels wide: the width any list needs to hold a
+ * pane beside it, and days that still hold a week's count. A width not yet known counts as enough. */
+export function panelBeside(width: number | null, days: number): boolean {
+  return width === null || (width >= BOTH_MIN && width - PANEL_W - PANEL_GAP - LABEL_W >= days * PITCH_BESIDE);
+}
+
+/** What a busy week is ordered by: the days an item is on, whether it is a payment or a deadline, and whether nothing is left to do with it
+ * (a parcel that has arrived, done work, an entry called off). */
+export interface Weighed {
+  start: string;
+  end: string;
+  /** The day it was due, for what is past due and held at today. */
+  due?: string;
+  must: boolean;
+  over: boolean;
+  title: string;
+}
+
+/** The items of a busy week, what matters most first: the payments and deadlines still ahead (or past due), then whatever else is open by
+ * its day, then what has arrived or is done. */
+export function weekOrder<T>(items: readonly T[], today: string, of: (item: T) => Weighed): T[] {
+  const rank = (w: Weighed) => (w.over ? 2 : w.must && (w.due !== undefined || w.end >= today) ? 0 : 1);
+  return items
+    .map((item) => ({ item, w: of(item) }))
+    .sort((a, b) => rank(a.w) - rank(b.w) || (a.w.due ?? a.w.start).localeCompare(b.w.due ?? b.w.start) || a.w.title.localeCompare(b.w.title))
+    .map((x) => x.item);
+}
+
+/** The items on each week of a range, a thing over several weeks on each of them. */
+export function byWeek<T extends { start: string; end: string }>(items: readonly T[], first: string, days: number): { first: string; items: T[] }[] {
+  return weekStarts(first, days).map((week) => ({ first: week, items: items.filter((i) => i.start < addDays(week, 7) && i.end >= week) }));
 }
 
 export interface Placed<T> {
@@ -215,4 +255,10 @@ export function runsOf(days: readonly { day: string; kind: string; reason: strin
 /** The week each day belongs to, as the first day of the weeks the range is cut into, `first` and every seventh day after. */
 export function weekStarts(first: string, days: number): string[] {
   return Array.from({ length: Math.ceil(days / 7) }, (_, n) => addDays(first, n * 7));
+}
+
+/** A title with places to break in its longer words, for a column narrower than they are: before a consonant that starts a syllable, never within
+ * two letters of an end. A browser writes the hyphen only where it does break. */
+export function breakable(title: string): string {
+  return title.replace(/[a-z]{6,}/gi, (word) => word.replace(/(?<=^[a-z]*[aeiouy][b-df-hj-np-tv-xz]?)(?=(?:[b-df-gj-np-tv-xz]|ch|sh|th|s[cklmnptw]|str|[bcfgp][lr]|[dt]r)[aeiouy][a-z])/gi, (_, at: number) => (at >= 2 ? "\u00ad" : "")));
 }

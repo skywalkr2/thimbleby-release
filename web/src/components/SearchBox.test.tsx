@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fakeApi, renderApp } from "../test-utils";
+import { fakeApi, Refuse, renderApp } from "../test-utils";
 import { SearchBox } from "./SearchBox";
 
 const results = [
@@ -370,4 +370,43 @@ test("a section of the user guide is found by its title, offline and free, and o
   await user.type(screen.getByRole("searchbox"), "helper learned");
   expect(await screen.findByRole("button", { name: /What Helper has learned/ })).toBeInTheDocument();
   expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
+});
+
+test("for words that are a question the way to ask stands above what wasn't found; for other words it stays last (S-3236)", async () => {
+  const user = userEvent.setup();
+  fakeApi({ "GET search": () => ({ results: [] }) });
+  renderApp(<SearchBox onOpenRecord={() => undefined} onAsk={vi.fn()} />);
+  const box = screen.getByRole("searchbox");
+  await user.type(box, "where is the parcel of bulbs?");
+  const none = await screen.findByText("Nothing found for “where is the parcel of bulbs?”.");
+  const asks = () => screen.getAllByRole("button", { name: /^Ask / });
+  expect(asks()).toHaveLength(1);
+  expect(asks()[0]!.compareDocumentPosition(none) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(asks()[0]).toHaveAccessibleDescription(/Enter/);
+  // The arrow from the field lands on it first.
+  await user.keyboard("{ArrowDown}");
+  expect(asks()[0]).toHaveFocus();
+  await user.clear(box);
+  await user.type(box, "bulbs");
+  const other = await screen.findByText("Nothing found for “bulbs”.");
+  expect(asks()).toHaveLength(1);
+  expect(asks()[0]!.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+});
+
+test("a question that found something, and one whose search failed, can still be asked first, once", async () => {
+  const user = userEvent.setup();
+  let down = false;
+  fakeApi({ "GET search": () => (down ? new Refuse(503, "down") : { results: [{ kind: "person", id: "ana", title: "Ana", detail: null }] }) });
+  const onAsk = vi.fn();
+  renderApp(<SearchBox onOpenRecord={() => undefined} onAsk={onAsk} />);
+  await user.type(screen.getByRole("searchbox"), "is Ana in?");
+  const found = await screen.findByRole("button", { name: "Ana" });
+  const ask = screen.getByRole("button", { name: /^Ask / });
+  expect(ask.compareDocumentPosition(found) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  down = true;
+  await user.clear(screen.getByRole("searchbox"));
+  await user.type(screen.getByRole("searchbox"), "is Gideon in?");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Ana" })).toBeNull());
+  await user.click(screen.getByRole("button", { name: /^Ask / }));
+  expect(onAsk).toHaveBeenLastCalledWith("is Gideon in?");
 });

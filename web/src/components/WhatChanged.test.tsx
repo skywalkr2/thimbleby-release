@@ -270,6 +270,42 @@ test("correct asks what to do differently, with Undo what it did first ticked, a
   await waitFor(() => expect(calls.find((c) => c.route.endsWith("send-back"))?.body).toEqual({ note: "Keep the dates, change the names", undo_first: false }));
 });
 
+test("a correction with pasted words in it says so, and a typed one doesn't (S-2980)", async () => {
+  rowMenusOnly();
+  const user = userEvent.setup();
+  const calls = fakeApi({ "GET changes": () => [change("REQ-1")], "POST changesets/CS-REQ-1/send-back": () => ({ request: "REQ-2" }) });
+  renderApp(<WhatChanged />);
+  await user.click(await screen.findByRole("button", { name: /More actions for Email from the printer/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "Correct" }));
+  await user.type(screen.getByRole("textbox"), "They wrote: ");
+  await user.paste("the hall is booked");
+  await user.click(screen.getByRole("button", { name: "Send correction" }));
+  await waitFor(() => expect(calls.find((c) => c.route.endsWith("send-back"))?.body).toEqual({ note: "They wrote: the hall is booked", brought: true }));
+});
+
+test("a change that did nothing offers no undoing first, and its step says in plain words why it wasn't added (S-3230)", async () => {
+  rowMenusOnly();
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "GET changes": () => {
+      const base = change("REQ-1");
+      const ops = base.changeset!.ops.slice(0, 1).map((o) => ({ ...o, status: "refused" as const, record: null, reason: "ACT-7 is already the reply owed for this message", not_added: { why: "reply", said: null } }));
+      return [{ ...base, changeset: { ...base.changeset!, status: "rejected" as const, ops } }];
+    },
+    "POST changesets/CS-REQ-1/send-back": () => ({ request: "REQ-2" }),
+  });
+  renderApp(<WhatChanged />);
+  const row = await screen.findByRole("listitem", { name: "Email from the printer" });
+  await user.click(within(row).getByRole("button", { name: /More actions for/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "Correct" }));
+  expect(screen.queryByRole("checkbox", { name: "Undo what it did first" })).toBeNull();
+  expect(await screen.findByText("That reply is already on your list, or it's someone else's to write.")).toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent("ACT-7");
+  await user.type(screen.getByRole("textbox"), "Add it as a to-do");
+  await user.click(screen.getByRole("button", { name: "Send correction" }));
+  await waitFor(() => expect(calls.find((c) => c.route.endsWith("send-back"))?.body).toEqual({ note: "Add it as a to-do" }));
+});
+
 test("beside the list the chosen change has one menu, in its detail; its row draws none beside it, and a row not chosen keeps its own (S-1653)", async () => {
   fakeApi({
     "GET changes": () => [change("REQ-1"), change("REQ-2", { source_title: "Note about the spine width", created_at: "2026-10-09T12:00:00Z" })],

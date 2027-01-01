@@ -26,6 +26,8 @@ import { Button } from "../ui/Button";
 import { LoadFailed } from "../ui/LoadFailed";
 import { FormField } from "../ui/FormField";
 import { FormBlock } from "../ui/FormBlock";
+import { CheckboxGroup } from "../ui/CheckboxGroup";
+import { LinesBox } from "../ui/LinesBox";
 import { Actions } from "../ui/Actions";
 import { RowList } from "../ui/RowList";
 import { Row } from "../ui/Row";
@@ -198,7 +200,7 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
         </p>
       </FormField>
       <label htmlFor={`work-more-${side.project}`}>{t("walkthrough.work.more_works_on", { name: side.name })}</label>
-      <textarea
+      <LinesBox
         id={`work-more-${side.project}`}
         rows={3}
         value={more[side.project] ?? ""}
@@ -311,7 +313,7 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
           const id = `work-business-${draft.key}`;
           const label = draft.name.trim();
           return (
-            <FormBlock as="section" key={draft.key}  data-business-draft="" aria-labelledby={`${id}-title`}>
+            <FormBlock as="section" key={draft.key} className={styles.draft} data-business-draft="" aria-labelledby={`${id}-title`}>
               <h3 id={`${id}-title`}>{label || t("walkthrough.work.new_business")}</h3>
               <FormField id={`${id}-name`} label={t("walkthrough.work.business_name")}>
                 <input
@@ -340,7 +342,7 @@ export function WorkStep(props: { onContinue?: () => void; done?: boolean } = {}
                 </p>
               </FormField>
               <FormField id={`${id}-works-on`} label={label ? t("walkthrough.work.works_on", { name: label }) : t("walkthrough.work.works_on_unnamed")}>
-                <textarea
+                <LinesBox
                   id={`${id}-works-on`}
                   rows={4}
                   value={draft.lines}
@@ -424,8 +426,8 @@ function groupNeedsTick(group: Group, lines: string[]): boolean {
 }
 
 /** The optional line under what a business works on: "Do some of these belong together? Give the group a name". It is
- * closed until opened and skipped otherwise; once the group is named, each job gets a tick box "in <group>", and a name
- * with at least one tick makes the group. */
+ * closed until opened and skipped otherwise; once the group is named, each job gets a tick box under the
+ * question that names the group, and a name with at least one tick makes the group. */
 function GroupThem(props: { id: string; business: string; lines: string[]; group: Group; onChange: (group: Group) => void }) {
   const { t } = useWords();
   const { group } = props;
@@ -453,25 +455,19 @@ function GroupThem(props: { id: string; business: string; lines: string[]; group
         (props.lines.length === 0 ? (
           <p className="hint">{t("walkthrough.work.group.none_listed")}</p>
         ) : (
-          <>
-            <ul className="plain-list group-picks" aria-label={t("walkthrough.work.group.pick", { group: name })}>
+          <CheckboxGroup legend={t("walkthrough.work.group.pick", { group: name })}>
+            <ul className="plain-list tick-list" data-group-picks="">
               {props.lines.map((job) => (
-                <li key={job} className="group-pick">
-                  <span>{job}</span>
+                <li key={job}>
                   <label className="check-line">
-                    <input
-                      type="checkbox"
-                      aria-label={t("walkthrough.work.group.in_named", { name: job, group: name })}
-                      checked={picked.has(job.toLowerCase())}
-                      onChange={(e) => toggle(job, e.target.checked)}
-                    />
-                    <span>{t("walkthrough.work.group.in", { group: name })}</span>
+                    <input type="checkbox" checked={picked.has(job.toLowerCase())} onChange={(e) => toggle(job, e.target.checked)} />
+                    <span>{job}</span>
                   </label>
                 </li>
               ))}
             </ul>
-            <p className="hint">{t("walkthrough.work.group.pick_hint", { group: name })}</p>
-          </>
+            <p className="hint">{t("walkthrough.work.group.pick_hint")}</p>
+          </CheckboxGroup>
         ))}
     </details>
   );

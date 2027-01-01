@@ -283,6 +283,13 @@ def build() -> str:
             ),
             "Previews may be: " + ", ".join(f"`{t}`" for t in sorted(actions.PREVIEW_TYPES)) + ".",
             "Core ops an action may propose: " + ", ".join(f"`{o}`" for o in sorted(actions.ACTION_CORE_OPS)) + ".",
+            "`record.edit` and `record.delete` reach this plugin's own records and the kinds of the core below, and an "
+            "edit only the fields named beside each. Any other kind or field is refused, and so is another plugin's "
+            "record; of the messages only one that is still a draft can be removed.",
+            _table(
+                ["Kind", "Fields an action may edit"],
+                [[f"`{k}`", ", ".join(f"`{f}`" for f in sorted(v))] for k, v in sorted(actions.EDITED_FIELDS.items())],
+            ),
         ),
         _section(
             "AI task kinds",

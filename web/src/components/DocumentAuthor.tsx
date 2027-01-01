@@ -3,10 +3,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
+import { cut, usePages } from "../lib/pages";
 import { useWords } from "../lib/wording";
 import { Actions } from "../ui/Actions";
 import { Button } from "../ui/Button";
 import { LoadFailed } from "../ui/LoadFailed";
+import { Paged } from "../ui/Pager";
 import { Row } from "../ui/Row";
 import { useLoadFailure } from "../lib/load-failure";
 import styles from "./Knowledge.module.css";
@@ -46,6 +48,7 @@ export function KeptDocuments(props: { onActed: () => void }) {
   const act = useAct();
   const kept = useKeptDocuments();
   const { failed } = useLoadFailure(kept);
+  const pages = usePages({ total: kept.data?.length ?? 0, name: "documents", waiting: !kept.data });
   if (!failed && !kept.data?.length) return null;
   const remove = async (id: string) => {
     await act(
@@ -70,8 +73,9 @@ export function KeptDocuments(props: { onActed: () => void }) {
       ) : (
         <>
           <p className={styles.quiet}>{t("documents.kept.why")}</p>
+          <Paged by={pages} label={t("documents.kept.title")}>
           <ul className={styles.list} aria-label={t("documents.kept.title")}>
-            {(kept.data ?? []).map((row) => (
+            {cut(kept.data ?? [], pages).map((row) => (
               <Row
                 key={row.id}
                 title={said(row)}
@@ -84,6 +88,7 @@ export function KeptDocuments(props: { onActed: () => void }) {
               />
             ))}
           </ul>
+          </Paged>
         </>
       )}
     </section>

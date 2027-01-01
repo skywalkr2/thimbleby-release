@@ -27,9 +27,9 @@ test("a to-do with no date ticked by mouse, finger or key keeps its row with one
     await add.press("Enter");
     await expect(page.getByText(`Added: ${text}`)).toBeVisible(PAGE_LOAD);
   }
-  // The list shows its first few to-dos with no date; the rest of it is opened so all three are in it.
-  const more = page.locator('[data-show-more="needs-date"]');
-  if (await more.count()) await more.click();
+  // The to-dos with no date are the list's last group: its last page holds them when it has more than one.
+  const next = page.getByRole("button", { name: "Next page" });
+  while ((await next.count()) && (await next.isEnabled())) await next.click();
   const list = page.locator("[data-needs-rows]");
   /** The rows above one in the list, by id. */
   const above = async (id: string) => {

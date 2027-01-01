@@ -203,6 +203,13 @@ test("after Not now the last week of mail stands in Connections with its count a
     await expect(page.getByRole("option", { name: /^2 weeks: 74 messages\./ })).toBeVisible();
     await page.getByRole("option", { name: "Not now", exact: true }).click();
     await expect(line.locator("[data-full-read-chosen]")).toContainText("Nothing from before you signed in is read");
+    // Once it is put off, the top line and its panel stop saying that older mail waits for them (S-3120).
+    const status = page.getByRole("button", { name: /^App status: / });
+    await expect(status).not.toHaveAccessibleName(/Older mail waits/);
+    await status.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(page.getByRole("dialog")).not.toContainText("waits for your choice");
+    await page.keyboard.press("Escape");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   }
   await page.locator("[data-full-read]").getByRole("combobox").click();
@@ -210,6 +217,29 @@ test("after Not now the last week of mail stands in Connections with its count a
   await page.locator("[data-full-read]").getByRole("button", { name: "Read it", exact: true }).click();
   await expect.poll(() => sent).toEqual([{ days: 7 }]);
   await expect(page.locator("[data-full-read]")).toHaveCount(0);
+});
+
+test("an account's card says what is true: a new message is no older mail, how often has a label, and its menu is not a folder's (S-3122)", async ({ page }) => {
+  const source = {
+    id: "e2e-mail", label: "Inbox", connector: "kind-a", connector_label: "Mail", enabled: true, every_minutes: 10, items: 9, last: null, failures: 0, problem: null,
+    account: "alex@example.com", reads: ["mail"], looked_back_to: "2026-10-05", reading: { phase: "reading", taken: 0, about: null, check: "ok", window: "complete" },
+  };
+  await page.route(/\/api\/watch(\?.*)?$/, (route) => (route.request().method() === "GET" ? route.fulfill({ json: [source] }) : route.fallback()));
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 844 });
+    await openScreen(page, "settings/connections");
+    const every = page.locator("[data-card-read-every]");
+    if (!(await every.isVisible())) await page.locator('button[aria-expanded="false"]', { hasText: /alex@example\.com/ }).first().click();
+    await expect(every).toContainText("Read every 10 minutes");
+    await expect(page.getByText(/older mail in the background/)).toHaveCount(0);
+    await every.getByRole("button", { name: /^Change how often/ }).click();
+    await expect(every.getByText("How often", { exact: true })).toBeVisible();
+    await every.getByRole("button", { name: "Done", exact: true }).click();
+    await page.getByRole("button", { name: "More actions for Inbox" }).click();
+    await expect(page.getByRole("menu").getByText("Inbox", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  }
 });
 
 test("the status panel's way to older sent mail that waits opens that account's details on the choice, with the cursor on the list (S-3200)", async ({ page }) => {
@@ -395,6 +425,7 @@ test("one of two people a promise was made to is changed in their place: who goe
     const three = people.filter((p) => p.status !== "left").slice(0, 3);
     names = three.map((p) => p.name);
     ids = three.map((p) => p.id);
+    view.promised = true;
     view.promised_to = three.slice(0, 2).map((p) => ({ id: p.id, name: p.name }));
     await route.fulfill({ response, json: view });
   });

@@ -1,0 +1,9 @@
+/* Who someone is: the side they are on beside the button that adds them, then the other answers from the left edge, so they stand the
+   same way in a narrow pane and a wide one. */
+.add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); min-width: 0; margin-bottom: var(--space-2); }
+.add > .side { flex: 1 1 10rem; margin: 0; }
+/* The button stands on the middle line of the list beside it. */
+.add [data-key="primary"] { margin-block: calc(var(--input-h) / 2 - var(--btn-h) / 2); }
+/* The menu keeps its place at the end of the first line however the answers wrap. */
+.answers { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-2); }
+.answers > .row { justify-content: flex-start; }

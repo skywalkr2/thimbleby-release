@@ -69,15 +69,24 @@ def _normal(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
+def works_for(person: Any) -> set[str]:
+    """The organizations someone's own details name, on any side they are on."""
+    from engine import person_facts
+
+    return {o for o in (person.get("org"), *(m.get("org") for m in person_facts.memberships(person))) if o}
+
+
 def known_domains(tx: Any, cfg: Any, org_id: str) -> set[str]:
-    """The mail domains of the people who work for an organization, public mail services left out: what the records
-    already say about where its people are reached."""
+    """The mail domains of an organization and of the people who work for it, public mail services left out: what the
+    records already say about where it is reached."""
     from engine.contacts import all_values
     from engine.set_aside import is_public_domain
     from engine.sides import _domain_of
 
     found: set[str] = set()
-    for person in tx.find("person", {"org": org_id}):
+    for person in tx.list("person"):
+        if org_id not in works_for(person.data) and person.data.get("stands_for") != org_id:
+            continue
         for value in all_values(person.data.get("how_to_reach")):
             domain = _domain_of(value)
             if domain and not is_public_domain(domain, cfg):
@@ -228,7 +237,8 @@ def keep_names_together(
     tx: Any, cfg: Any, kind: str, record_id: str, was: str | None, name: str, w: WriteContext
 ) -> None:
     """The one name of a side and its organization: after a project or an organization is renamed, the project or
-    projects it is linked to (`Project.organization`) take the same name in the same write, so no name is held twice
+    projects it is linked to (`Project.organization`), and the entry its mail is kept on (`Person.stands_for`), take the
+    same name in the same write, so no name is held twice
     and Undo takes both back. The rules that send mail to a renamed project say its new name too (`was` is the one it
     had). Does nothing for another kind of record or when the names already agree."""
     from engine import sender_rules
@@ -249,6 +259,11 @@ def keep_names_together(
             if project.data["name"] != name:
                 tx.update("project", project.id, {"name": name}, w, read_version=project.version)
                 sender_rules.restate(tx, cfg, project.id, project.data["name"], name, w)
+        for entry in tx.find("person", {"stands_for": record_id}):
+            if entry.data["full_name"] != name:
+                aliases = list(dict.fromkeys([*(entry.data.get("aliases") or []), entry.data["full_name"]]))
+                aliases = [a for a in aliases if a != name and "@" not in a]
+                tx.update("person", entry.id, {"full_name": name, "aliases": aliases}, w, read_version=entry.version)
 
 
 def own_organization(tx: Any, cfg: Any, person_id: str | None) -> bool:

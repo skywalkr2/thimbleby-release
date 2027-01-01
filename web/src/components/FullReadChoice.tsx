@@ -231,6 +231,11 @@ export function FullReadChoice(props: { sources: Source[]; account: string; late
               {foundWords(chosen)}
             </p>
           )}
+          {picked === null && !props.later && (
+            <p className={styles.chosen} data-full-read-new="">
+              {t("walkthrough.mail.full_read.new_mail")}
+            </p>
+          )}
           {picked === NOT_NOW && (
             <p id={saidId} className={styles.chosen} data-full-read-chosen="">
               {t("walkthrough.mail.full_read.not_now_note")}

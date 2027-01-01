@@ -31,6 +31,7 @@ const KINDS: Array<S["HeldAsk"]> = [
   { ask: "contradiction", item: "A to-do never needs a project.", against: ["Every to-do names a project."], record: "RULE-3" },
   { ask: "fact_date", item: "Print date", value: "2026-11-02", quote: "printing moved to the second" },
   { ask: "organization", item: "Ana Example", quote: "Ana is at the printer" },
+  { ask: "project_side", item: "Harvest Fair", choices: [{ id: "PRJ-1", name: "Personal", detail: "" }, { id: "PRJ-2", name: "Quarry Books", detail: "" }] },
   { ask: "typed_rule", item: "Send the proof without me", typed: "Never send the proof without me", left_out: ["Never"] },
   { ask: "step", step: "set", item: "Send the proofs", field: "notes", value: "Call first.", quote: "call them first" },
   { ask: "step", step: "delete", item: "Send the proofs" },

@@ -91,7 +91,9 @@ def build_brief_router(ws: Workspace, cfg: Config, store: Store, events: Events,
             coverage=coverage_view(found.coverage),
             prepared_at=found.prepared_at,  # type: ignore[arg-type]
             revision=found.revision,
-            goals=BriefGoalsView(**vars(goals)) if goals is not None else None,
+            goals=BriefGoalsView(**{**vars(goals), "changed": {w: vars(c) for w, c in goals.changed.items()}})
+            if goals is not None
+            else None,
             message=BriefMessageView(
                 state=message.state,  # type: ignore[arg-type]
                 to=[OwnerNameView(person=p, name=people.name(p)) for p in message.to],

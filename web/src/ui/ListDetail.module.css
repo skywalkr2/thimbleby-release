@@ -2,6 +2,13 @@
    gives way from its full width down to 320px. With less room the pane lies over the list's right edge, or is a drawer in a narrow window. */
 .split { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gutter); min-width: 0; align-items: start; position: relative; }
 .open { grid-template-columns: minmax(0, 1fr) clamp(320px, 100% - 520px - 24px, var(--detail-w)); }
+/* A list held to one readable column keeps its pane right beside it: once the list is at its widest the pane takes the rest, up to a
+   readable width of its own, and what is left on a very wide window stays after the pane, never between the two (S-3148). */
+.open[data-column] {
+  grid-template-columns:
+    minmax(0, var(--todo-column))
+    max(clamp(320px, 100% - 520px - 24px, var(--detail-w)), min(100% - var(--todo-column) - var(--gutter), 45rem));
+}
 .main { min-width: 0; display: grid; gap: var(--space-3); }
 /* The pane stays in view as the list scrolls: never taller than the window under the header, with its title in place and a scroll of its own
    for what is under it. */

@@ -1,6 +1,8 @@
 /* The wizard (VC12): a header, a rail of steps and one centred column; the footer is fixed to the window's bottom. */
 .root { min-height: 100dvh; background: var(--canvas); color: var(--text); display: grid; grid-template-rows: auto auto minmax(0, 1fr); align-content: start; }
-.head { padding: var(--space-3) var(--page-pad); background: var(--surface); border-bottom: 1px solid var(--border); }
+/* Like the app's own top bar, it runs to the window's edge through the room kept for a scroll bar (`--bar-room`), and its words keep
+   clear of it, so nothing moves when a step starts to scroll. */
+.head { padding: var(--space-3) calc(var(--page-pad) + var(--bar-room, 0px)) var(--space-3) var(--page-pad); margin-inline-end: calc(-1 * var(--bar-room, 0px)); background: var(--surface); border-bottom: 1px solid var(--border); }
 /* The header's own row is as wide as the rail, the gap and the column, so its title and its way out stand on their edges. */
 .headInner {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-6);
@@ -87,6 +89,7 @@
 .headActions { display: flex; flex: none; align-items: center; gap: var(--space-2); }
 :global([data-narrow]) .rail { position: static; }
 :global([data-narrow]) .place { display: none; }
+:global([data-narrow]) .step .eyebrow { display: flex; }
 :global([data-narrow]) .steps { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 /* On a phone the list is behind the Steps button, so the first field of a step is near the top of the window. */
 :global([data-narrow]) .steps[data-open="false"] { display: none; }
@@ -102,8 +105,15 @@
 :global([data-narrow]) .footerButtons > :global([data-reason-wrap]) > p { order: -1; flex: 1 0 100%; max-width: none; }
 @media (max-width: 1023.98px) {
   .layout { grid-template-columns: minmax(0, 680px); }
-  /* One column: the steps scroll away with the page, so they never lie over the form under them. */
+  .layout { gap: var(--space-4); padding-top: var(--space-4); }
+  /* One column: the steps scroll away with the page, so they never lie over the form under them. They are one line, the step the
+     person is on and the button that opens the list, so a step's heading and first field stay in a small window's first sight. */
   .rail { position: static; }
+  .place { display: flex; }
+  /* That line already says which step of how many this is. */
+  .step { gap: var(--space-3); }
+  .step .eyebrow { display: none; }
+  .steps[data-open="false"] { display: none; }
   .footerInner { grid-template-columns: minmax(0, 680px); }
   .footerButtons { grid-column: 1; }
 }
@@ -116,3 +126,8 @@
 
 /* The way out in the header is a quiet link: underlined when it is pointed at, and with the shared focus ring when it has the cursor. */
 .headActions :global([data-variant="quiet"]):hover { text-decoration: underline; text-underline-offset: 0.2em; }
+/* In a narrow or small window the same screen stands closer, so its first field is in sight with the heading. */
+@media (max-width: 1023.98px) {
+  .step[data-brand] { gap: var(--space-3); padding-top: 0; }
+  .step[data-brand] .explanation { max-width: var(--measure); }
+}

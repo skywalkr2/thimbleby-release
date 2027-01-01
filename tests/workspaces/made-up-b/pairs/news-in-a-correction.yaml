@@ -1,0 +1,53 @@
+id: news-in-a-correction
+title: A mail pasted to correct a to-do changes the to-do and teaches nothing about wording or habits
+skills: [use-lesson, dates]
+first:
+  received: '2026-10-09'
+  project: PRJ-1
+  note: Send the program to the printer by October 20.
+  wrong:
+    summary: The program goes to the printer by October 20.
+    ops:
+    - op: action.add
+      text: Send the program to the printer
+      owners: [Avery Lane]
+      due: '2026-10-20'
+      project: PRJ-1
+      evidence:
+        quote: Send the program to the printer by October 20
+  correction:
+    kind: sent_back
+    note: |-
+      Hi, the press is down this week, so please send us the program by October 27 instead. And we no longer need the
+      paper sample.
+      Lantern Print Shop
+  expect_proposal: none
+  keep: true
+later:
+  received: '2026-10-21'
+  project: PRJ-1
+  note: Send the seating chart to the printer by November 3.
+  expect:
+  - op: action.add
+    text_has: [seating]
+    due: '2026-11-03'
+    owners: [PER-1]
+  forbid:
+  - op: event.add
+  packet_lacks: [press is down]
+ideal:
+  learn:
+    summary: Nothing to generalize.
+    topic: the program for the printer
+    ops: []
+  later:
+    summary: The seating chart goes to the printer by November 3.
+    topic: the seating chart
+    ops:
+    - op: action.add
+      text: Send the seating chart to the printer
+      owners: [Avery Lane]
+      due: '2026-11-03'
+      project: PRJ-1
+      evidence:
+        quote: Send the seating chart to the printer by November 3

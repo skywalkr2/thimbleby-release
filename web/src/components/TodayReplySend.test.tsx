@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
+import wording from "../wording/en.json";
 import { actFixture } from "../lib/acts-fixtures";
 import { RestartProvider } from "../lib/restart";
 import { fakeApi, renderApp, statusFixture, type Routes } from "../test-utils";
@@ -73,6 +74,12 @@ afterEach(() => {
 
 const TITLE = "Reply to Ana Cole: Interior proofs";
 const rowOf = async (title = TITLE) => (await screen.findByRole("group", { name: title })) as HTMLElement;
+const opened = async () => {
+  const row = await rowOf();
+  await userEvent.click(within(row).getByText(TITLE));
+  await waitFor(() => expect(row.querySelector("[data-reply-draft]")).not.toBeNull());
+  return row;
+};
 const menuOf = async (user: ReturnType<typeof userEvent.setup>, row: HTMLElement) => user.click(within(row).getByRole("button", { name: /More actions for/ }));
 
 
@@ -103,6 +110,12 @@ test("with an account that can act, Review before sending is the one button and 
   const row = await rowOf();
   expect(await within(row).findByRole("button", { name: "Review before sending" })).toBeInTheDocument();
   expect(within(row).queryByRole("button", { name: "Copy reply" })).toBeNull();
+  // Copying approves the draft, so it is offered once the line is open and the draft can be read (S-3240).
+  await menuOf(user, row);
+  expect((await screen.findAllByRole("menuitem")).map((x) => x.textContent)).not.toContain("Copy reply");
+  await user.keyboard("{Escape}");
+  await user.click(within(row).getByText(TITLE));
+  await within(row).findByText(DRAFT);
   await menuOf(user, row);
   const items = (await screen.findAllByRole("menuitem")).map((x) => x.textContent);
   expect(items).toEqual(["Copy reply", "Reply to everyone", "Forward", "Archive", "Move to…", "Label…", "Mark as read", "No reply needed", "I already replied", "Edit reply"]);
@@ -127,10 +140,48 @@ test("Review before sending drafts the drafted reply to the message that asked, 
   expect(calls.some((c) => c.route === "POST actions/ACT-1/reply")).toBe(false); // nothing was copied or marked reviewed
 });
 
+for (const [waits, said, undo] of [
+  ["same", "acts.waits_same", false],
+  ["changed", "acts.waits_changed", true],
+] as const) {
+  test(`pressed again while the message still waits (${waits}), the one that waits opens and the person is told, with Undo only when its words changed (S-3213)`, async () => {
+    const user = userEvent.setup();
+    const calls = show([reply()], {
+      "GET acts/options?record=ACT-1": () => options(),
+      "POST acts": () => ({ ...actFixture({ id: "XACT-5", action: "reply" }), waits, changeset: undo ? "CS-7" : null }),
+      "POST changesets/CS-7/undo": () => ({ restored: [0], skipped: [] }),
+    });
+    await user.click(await within(await rowOf()).findByRole("button", { name: "Review before sending" }));
+    expect(await screen.findByText((words) => words.startsWith(wording[said].split("{")[0]))).toBeInTheDocument();
+    await waitFor(() => expect(window.location.hash).toBe("#work/followups"));
+    const back = screen.queryByRole("button", { name: "Undo" });
+    if (!undo) return expect(back).toBeNull();
+    await user.click(back!);
+    await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-7/undo")).toBe(true));
+  });
+}
+
+test("words the person wrote in the message that waits are kept, and the new ones go in only when they press for it (S-3269)", async () => {
+  const user = userEvent.setup();
+  const calls = show([reply()], {
+    "GET acts/options?record=ACT-1": () => options(),
+    "POST acts": (body) => ({ ...actFixture({ id: "XACT-5", action: "reply" }), waits: (body as { over?: boolean }).over ? "changed" : "yours", changeset: null }),
+  });
+  await user.click(await within(await rowOf()).findByRole("button", { name: "Review before sending" }));
+  const asked = () => calls.filter((c) => c.route === "POST acts");
+  const replace = await screen.findByRole("button", { name: wording["acts.waits_yours.replace"] });
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  expect(asked()).toHaveLength(1);
+  await user.click(replace);
+  await waitFor(() => expect(asked()).toHaveLength(2));
+  expect(asked()[1].body).toMatchObject({ over: true, parts: { body: DRAFT } });
+  expect(await screen.findByText((words) => words.startsWith(wording["acts.waits_changed"].split("{")[0]))).toBeInTheDocument();
+});
+
 test("Copy reply from the menu still copies the draft", async () => {
   const user = userEvent.setup();
   show([reply({ reply_reviewed: true })], { "GET acts/options?record=ACT-1": () => options() });
-  const row = await rowOf();
+  const row = await opened();
   await within(row).findByRole("button", { name: "Review before sending" });
   await menuOf(user, row);
   await user.click(await screen.findByRole("menuitem", { name: "Copy reply" }));
@@ -140,7 +191,7 @@ test("Copy reply from the menu still copies the draft", async () => {
 test("with an account that can't act, Copy reply stays the one button and the other acts are in the menu", async () => {
   const user = userEvent.setup();
   show([reply()], { "GET acts/options?record=ACT-1": () => options({ acting: false, can_act: false }) });
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByRole("button", { name: "Copy reply" })).toBeInTheDocument();
   await waitFor(() => expect(within(row).queryByRole("button", { name: "Review before sending" })).toBeNull());
   await menuOf(user, row);
@@ -149,13 +200,13 @@ test("with an account that can't act, Copy reply stays the one button and the ot
 
 test("with no draft there is no Review before sending: the person writes one first", async () => {
   show([reply({ reply: null })], { "GET acts/options?record=ACT-1": () => options() });
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByRole("button", { name: "Write reply" })).toBeInTheDocument();
   expect(within(row).queryByRole("button", { name: "Review before sending" })).toBeNull();
 });
 
 test("a message that came in no account way has no acts, and the line is as it was", async () => {
   show([reply()]);
-  const row = await rowOf();
+  const row = await opened();
   expect(within(row).getByRole("button", { name: "Copy reply" })).toBeInTheDocument();
 });

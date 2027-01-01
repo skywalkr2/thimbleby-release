@@ -173,3 +173,60 @@ test("the note about learning from older mail changes when the batch ends, witho
   await expect(note).not.toContainText("still learning");
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+// The reported path (S-2992): a correction typed on an opened to-do said nothing of being worked on, then that nothing could be
+// learned from it while the change was still being made. Followed from sending it to what came of it, and back again with Undo.
+test("a correction typed on a to-do is followed on it from sending to what it changed, with Undo", async ({ page }, info) => {
+  const noSideways = async (at: string) => {
+    for (const width of [1440, 900, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await laidOut(page);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), `${at} at ${width}px`).toBeLessThanOrEqual(0);
+      await page.screenshot({ path: info.outputPath(`correction-${at}-${width}.png`) });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  };
+  const me = ((await (await page.request.get("api/people")).json()) as Array<{ id: string; is_pm: boolean }>).find((p) => p.is_pm)!.id;
+  const stamp = Date.now();
+  const form = `the envelopes ${stamp}`;
+  const text = `Send the harvest supper letters ${stamp}`;
+  expect((await page.request.post("api/todos", { data: { text, owners: [me] } })).ok()).toBe(true);
+  const open = (await (await page.request.get("api/open-items")).json()) as { actions: Array<{ id: string; text: string }> };
+  const todo = open.actions.find((a) => a.text === text)!;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openScreen(page, `records/action/${todo.id}`);
+
+  await page.locator("[data-correct]").click();
+  await page.locator("form").getByRole("textbox").first().fill(`Please send back the form for ${form}. Hold the assistant while it reads this.`);
+  await page.locator("form").getByRole("button", { name: /^(Send correction|Ask for the change)$/ }).click();
+  const line = page.locator("[data-correction]");
+  await expect(line).toHaveAttribute("data-correction-state", "working", LOADED);
+  await expect(line).toContainText(`You said: Please send back the form for ${form}`);
+  await expect(line.getByRole("status")).toContainText("is working on it.");
+  await expect(page.locator("[data-learned-nothing]")).toHaveCount(0);
+  await noSideways("working");
+
+  // The change and the learning each hold until they are let go.
+  await expect
+    .poll(async () => {
+      await page.request.post("__e2e/release?reset=1");
+      return line.getAttribute("data-correction-state");
+    }, LOADED)
+    .toBe("changed");
+  await expect(line).toContainText(`Added a to-do \u00b7 Send back the form for ${form}`);
+  await expect
+    .poll(async () => {
+      await page.request.post("__e2e/release?reset=1");
+      return line.locator("[data-learned-nothing]").count();
+    }, LOADED)
+    .toBe(1);
+  // It added another to-do and left this one as it was, so the line doesn't say that this one was changed.
+  await expect(line.locator("[data-learned-nothing]")).toHaveText("Nothing in it to learn for future to-dos.");
+  await noSideways("changed");
+
+  await line.getByRole("button", { name: /^Undo/ }).click();
+  await expect(line).toHaveAttribute("data-correction-state", "undone", LOADED);
+  await expect(line).toContainText("You undid what this changed.");
+  const left = (await (await page.request.get("api/open-items")).json()) as { actions: Array<{ text: string }> };
+  expect(left.actions.some((a) => a.text.includes(`form for ${form}`))).toBe(false);
+});

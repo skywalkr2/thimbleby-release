@@ -151,13 +151,27 @@ test("opened, it is still open when the page is loaded again in the same tab, an
   const user = userEvent.setup();
   show(many(4));
   await user.click(await screen.findByRole("button", { name: "Show all" }));
+  // A reload takes the page away without the screen closing first, so what the tab keeps is still there.
+  const kept = { ...window.sessionStorage };
   cleanup();
+  for (const [key, value] of Object.entries(kept)) window.sessionStorage.setItem(key, value);
   show(many(4));
   expect(await screen.findByText("Which side is Sender 4 on?")).toBeInTheDocument();
   cleanup();
   show([decision(1)]);
   await screen.findByText("Decision 1?");
   cleanup();
+  show(many(4));
+  await screen.findByText(words(4));
+  expect(drawn()).toEqual([]);
+});
+
+test("Today opens with the group closed, also when it was left open on the way to another screen (S-3240)", async () => {
+  const user = userEvent.setup();
+  show(many(4));
+  await user.click(await screen.findByRole("button", { name: "Show all" }));
+  expect(drawn()).toHaveLength(4);
+  cleanup(); // another screen
   show(many(4));
   await screen.findByText(words(4));
   expect(drawn()).toEqual([]);

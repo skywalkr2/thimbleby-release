@@ -79,7 +79,7 @@ const RULED = entry({
 const REPLIED = entry({ ref: "changeset:CS-4:0", act: "closed", title: "Tell the shop when the proofs ship", because: "replied", day: "2026-10-18", by_you: true, quote: "The proofs ship November 3.", changeset: "CS-4" });
 
 function view(entries: Entry[]): S["SinceYesterdayView"] {
-  return { as_of: "2026-10-19T16:00:00Z", since: "2026-10-18T07:00:00Z", unseen: entries.filter((e) => !e.seen).length, entries, rows_shown: 25 };
+  return { as_of: "2026-10-19T16:00:00Z", since: "2026-10-18T07:00:00Z", unseen: entries.filter((e) => !e.seen).length, entries };
 }
 
 function open(entries: Entry[], extra: Routes = {}) {
@@ -446,7 +446,7 @@ test("Wrong side? with nothing else from the message offers only the sides, and 
   await waitFor(() => expect(body(calls, "POST filing/wrong-side")).toMatchObject({ with_message: false }));
 });
 
-const listBody = (entries: Entry[], rows_shown = 25) => ({ as_of: "2026-10-19T07:00:00Z", since: "2026-10-17T00:00:00Z", unseen: 0, rows_shown, entries });
+const listBody = (entries: Entry[]) => ({ as_of: "2026-10-19T07:00:00Z", since: "2026-10-17T00:00:00Z", unseen: 0, entries });
 
 test("the list says how many changes and how many closes are unseen, and is grouped by the day each was done", async () => {
   const one = entry({ ref: "a", act: "added", seen: true });
@@ -475,14 +475,31 @@ test("what is new stands first, together and above everything else, and what was
   expect(screen.getByText(/Seen this morning/)).toBeInTheDocument();
 });
 
-test("a day shows its first rows and Show more adds the next page", async () => {
+test("Since yesterday comes in pages that run through its days, and a day's count is the whole day's", async () => {
   const many = Array.from({ length: 7 }, (_, n) => entry({ ref: `r${n}`, seen: true }));
-  fakeApi({ "GET since-yesterday": () => listBody(many, 5) });
-  renderApp(<SinceYesterday onOpenRecord={vi.fn()} />);
+  fakeApi({ "GET since-yesterday": () => listBody(many) });
+  renderApp(<SinceYesterday onOpenRecord={vi.fn()} />, {}, { listRows: 5 });
   await screen.findByRole("group", { name: "What changed since yesterday" });
-  expect(document.querySelectorAll("[data-since-entry]")).toHaveLength(5);
-  await userEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
-  expect(document.querySelectorAll("[data-since-entry]")).toHaveLength(7);
+  const drawn = () => document.querySelectorAll("[data-since-entry]");
+  const count = () => document.querySelector("[data-since-day] [data-group-count]")?.textContent;
+  expect(drawn()).toHaveLength(5);
+  expect(count()).toBe("7");
+  await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+  expect(drawn()).toHaveLength(2);
+  expect(count()).toBe("7");
+});
+
+test("what is new and what was seen each have pages of their own", async () => {
+  const fresh = Array.from({ length: 7 }, (_, n) => entry({ ref: `n${n}`, seen: false }));
+  const seen = Array.from({ length: 8 }, (_, n) => entry({ ref: `s${n}`, seen: true }));
+  fakeApi({ "GET since-yesterday": () => listBody([...fresh, ...seen]) });
+  renderApp(<SinceYesterday onOpenRecord={vi.fn()} />, {}, { listRows: 5 });
+  const news = await screen.findByRole("region", { name: "Since you last looked" });
+  await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+  expect(news.querySelectorAll("[data-since-entry]")).toHaveLength(2);
+  await userEvent.click(screen.getByRole("button", { name: "Show 8 you have already seen" }));
+  expect(document.querySelectorAll("[data-since-day] [data-since-entry]")).toHaveLength(5);
+  expect(screen.getAllByText(/^Page \d of 2$/).map((p) => p.textContent)).toEqual(["Page 2 of 2", "Page 1 of 2"]);
 });
 
 test("each kind of act has its own glyph", async () => {

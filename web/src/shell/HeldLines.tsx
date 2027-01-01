@@ -42,11 +42,22 @@ import { lineVerb } from "../lib/line-verb";
 import { AccountMoveLine, ModelMovedLine, ModelWatchLine } from "./ModelLines";
 import styles from "./HeldLines.module.css";
 import { undone } from "../lib/undo-outcome";
+import { requestWhatsNew } from "../lib/whats-new";
 
 type Line = S["QueueLineView"];
 
 /** The kinds of queue line that are a stop or a check on the assistant's own work, each drawn here with its one button. */
 export const HELD_KINDS: Line["kind"][] = ["restart", "stuck", "paused", "limit", "borrow", "credential", "no_account", "pack_tier", "offline", "handover", "account_check", "switch_failed", "account_move", "sent_folder", "folder_rename", "update", "updated", "model_watch", "model_moved", "cost_gap", "cost_read_failed", "identity", "work_access", "extractor", "slow_work", "failing_step", "ended", "addon_off", "addon_update", "forget_unfinished", "source_unread", "rule_review", "catch_up_go", "intake_go", "older_read", "source_older_copy", "source_gone", "side_needed", "person_side"];
+
+/** The held kinds that are news or a plain question, not a warning: nothing has stopped and nothing is lost while they wait. */
+const NO_WARNING: ReadonlySet<Line["kind"]> = new Set<Line["kind"]>(["update", "updated", "addon_update", "model_watch", "model_moved", "account_move", "work_access", "sent_folder", "folder_rename", "pack_tier", "rule_review"]);
+
+/** Whether a line of Today warns the person: the assistant's work has stopped or waits for them, or work of theirs is at risk (a backup
+ * that fails, a restore that didn't happen). The page of what's new never opens by itself over one. */
+export function isWarning(line: Line): boolean {
+  if (line.kind === "backup" || line.kind === "restore") return line.group === "risk";
+  return isHeld(line) && !NO_WARNING.has(line.kind);
+}
 
 export function isHeld(line: Line): boolean {
   return HELD_KINDS.includes(line.kind);
@@ -402,6 +413,10 @@ function HandoverLine(props: { line: Line; onOpen: () => void }) {
   const text =
     state === "chosen"
       ? t("queue.handover.chosen")
+      : state === "newer"
+        ? computer
+          ? t("queue.handover.newer", { computer })
+          : t("queue.handover.newer_unknown")
       : state === "unreadable"
         ? t("queue.handover.unreadable")
       : state === "taken"
@@ -411,8 +426,8 @@ function HandoverLine(props: { line: Line; onOpen: () => void }) {
           ? t("queue.handover.elsewhere", { computer })
           : t("queue.handover.elsewhere_unknown")
         : t("queue.handover.diverged");
-  // Once a copy is chosen the one thing left is the restart, and only the person's click restarts.
-  const canRestart = state === "chosen" && !!status.data?.can_restart;
+  // Once a copy is chosen, or a newer one has come, the one thing left is the restart, and only the person's click restarts.
+  const canRestart = (state === "chosen" || state === "newer") && !!status.data?.can_restart;
   return (
     <HeldRow
       as="section"
@@ -851,8 +866,8 @@ function UpdateLine(props: { line: Line }) {
   );
 }
 
-/** The app was updated: the version it is now, up to five lines of what changed and a link to everything that changed,
- * shown until the person has seen it (Got it). */
+/** The app was updated: the version it is now and up to five lines of what changed, until the person has seen it (Got it). What's new
+ * opens the page of its highlights; a version with none has the web page of everything that changed instead. */
 function UpdatedLine(props: { line: Line }) {
   const { t } = useWords();
   const act = useAct();
@@ -863,7 +878,7 @@ function UpdatedLine(props: { line: Line }) {
   const domain = page ? domainOf(page) : null;
   const seen = async () => {
     setBusy(true);
-    await act(() => api.updateSeen());
+    await act(() => api.updateSeen(), undefined, undefined, NO_RECORD_ACTS.sawWhatsNew);
     setBusy(false);
   };
   return (
@@ -879,7 +894,11 @@ function UpdatedLine(props: { line: Line }) {
           <Button size="sm" variant="primary" data-key="primary" loading={busy} disabled={busy} aria-label={t("queue.updated.seen_named", { version })} onClick={() => void seen()}>
             {t("queue.updated.seen")}
           </Button>
-          {domain ? (
+          {line.state === "highlights" ? (
+            <Button size="sm" variant="quiet" aria-label={t("queue.updated.changes_named", { version })} onClick={requestWhatsNew}>
+              {t("queue.updated.changes")}
+            </Button>
+          ) : domain ? (
             <ButtonLink size="sm" variant="quiet" href={page} target="_blank" rel="noopener noreferrer" aria-label={`${t("queue.updated.changes_named", { version })}, ${t("queue.update.opens", { domain })}`}>
               {t("queue.updated.changes")} <Icon name="external" size={14} />
             </ButtonLink>
@@ -1248,7 +1267,7 @@ function IntakeGoLine(props: { line: Line }) {
     line.days != null
       ? tn("queue.intake_go.mail", line.count, { source, since: tn("queue.intake_go.days", line.days) })
       : tn("queue.intake_go.items", line.count, { source });
-  const sub = t("go_cost.then", { cost: goCost(line) });
+  const sub = t("go_cost.then", { cost: line.more_coming ? t("go_cost.more", { cost: goCost(line) }) : goCost(line) });
   const go = async () => {
     setBusy(true);
     await act(

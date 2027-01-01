@@ -81,8 +81,9 @@ export function groupActions(rows: OpenAction[], today: string): Array<{ group: 
   return TODO_GROUPS.map((group) => ({ group, rows: rows.filter((a) => groupOf(a, today) === group) })).filter((g) => g.rows.length > 0);
 }
 
-/** How many of the rows are due today, for the line under the title. */
-export const dueToday = (rows: OpenAction[], today: string): number => rows.filter((a) => a.state !== "overdue" && !!a.due && clockDay(a.due) === today).length;
+/** How many of the rows are due today, for the line under the title: the same to-dos Today, the brief and the evening say. A day
+ * still to be checked is not a deadline, and one with no owner is nobody's yet. */
+export const dueToday = (rows: OpenAction[], today: string): number => rows.filter((a) => a.state !== "overdue" && a.state !== "no_owner" && !a.due_check && !!a.due && clockDay(a.due) === today).length;
 
 /** Whether a question is put to the person (its tab is "Questions for you"), not one they asked of someone else ("Asked by
  * you"). The server marks it `yours`; a row that says it waits on the person is theirs as well. */

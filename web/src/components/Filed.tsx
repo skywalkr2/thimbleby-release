@@ -4,12 +4,14 @@
 import { useId } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
-import { useSides } from "../lib/sides";
+import type { useOpenedVersion } from "../lib/opened-version";
+import { useSideOf, useSides } from "../lib/sides";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 type T = (key: string, vars?: Record<string, string | number>) => string;
 type Filed = S["FiledView"];
+type Opened = ReturnType<typeof useOpenedVersion>;
 
 /** "Filed under <project>: it names <word>", or "it's from <domain>" when the sender's domain, or the source it was read
  * from, placed it. A side is a group, not a project, so an item filed on one reads "Filed in <side>, not in a project". */
@@ -103,16 +105,43 @@ export function useTakeSuggested() {
   };
 }
 
-/** The line on an item's page: why it is where it is, and the button that moves it to the other side. */
-export function FiledLine(props: { kind: string; id: string; filed: Filed }) {
+/** Puts an item on another side or project as the person picked it from the list of all places (a to-do's "Side or project"). One the
+ * assistant filed by its own judgment that goes to another side is the same correction "Wrong side?" makes, with what it teaches;
+ * anything else is the person's own edit of the item's place. The toast says where it went and has Undo. */
+export function usePlaceItem() {
+  const act = useAct();
+  const { t, tn } = useWords();
+  const { personal } = useSides();
+  const sideOf = useSideOf();
+  const wrongSide = useWrongSide();
+  return (item: { kind: string; id: string; project: string | null }, opened: Opened, filed: Filed | null, to: { id: string; name: string }) => {
+    const side = sideOf(to.id);
+    const wrong = filed && side && side !== sideOf(item.project) ? wrongSideChoices(filed, tn, t).find((c) => c.side.project === side && !c.all) : undefined;
+    if (wrong && side === to.id) return wrongSide(item.kind, item.id, { version: opened.version }, wrong);
+    const onto = sideOf(to.id) === to.id && to.id !== personal;
+    return act(
+      () =>
+        wrong
+          ? api.filingWrongSide({ kind: item.kind as S["FilingWrongSide"]["kind"], id: item.id, side: wrong.side.project, project: to.id, read_version: opened.version, with_message: false })
+          : api.editRecord({ kind: item.kind, id: item.id, fields: { project: to.id }, read_version: opened.version }),
+      (done) => ({ message: onto ? tn("filing.moved", 1, { side: to.name }) : t("filed.moved", { project: to.name }), undo: () => api.undo(done.changeset) }),
+      undefined,
+      { once: `place:${item.id}:${to.id}`, changed: opened.changed },
+    );
+  };
+}
+
+/** The line on an item's page: why it is where it is, and the button that moves it to the other side. `placed` is for an item whose
+ * own "Side or project" row changes its place: the lists of the other sides are there, and only the one-step moves stay here. */
+export function FiledLine(props: { kind: string; id: string; filed: Filed; placed?: boolean }) {
   const { t, tn } = useWords();
   const { personal } = useSides();
   const move = useMoveFiled();
   const { filed } = props;
-  const options = movesToPick(filed);
+  const options = props.placed ? [] : movesToPick(filed);
   const wrongSide = useWrongSide();
   const takeSuggested = useTakeSuggested();
-  const wrong = wrongSideChoices(filed, tn, t);
+  const wrong = props.placed ? [] : wrongSideChoices(filed, tn, t);
   const pick = useId();
   const wrongPick = useId();
   return (

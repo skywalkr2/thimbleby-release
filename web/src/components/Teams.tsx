@@ -77,6 +77,7 @@ export function Teams() {
               columns={columns}
               groups={[{ id: "teams", title: t("teams.title"), rows }]}
               rowKey={(x) => x.id}
+              page="teams"
               selected={chosen}
               onSelect={(x) => setChosen(x.id)}
               actionsHeader={t("people.col.actions")}

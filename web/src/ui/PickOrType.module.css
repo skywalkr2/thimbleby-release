@@ -1,0 +1,8 @@
+/* A box with an arrow at its end: the same box as any other field and the same arrow as a list to pick from (Select.module.css). */
+.box { position: relative; display: block; width: 100%; min-width: 0; }
+.input { padding-inline-end: var(--space-8); text-overflow: ellipsis; }
+.arrow { position: absolute; inset-block: 1px; inset-inline-end: 1px; width: var(--space-8); padding: 0; border: 0; border-radius: var(--radius-md); background: none; color: var(--text-muted); cursor: pointer; }
+.arrow::after { content: ""; position: absolute; right: calc(var(--space-3) - 1px); top: 50%; width: var(--chevron-size); height: var(--chevron-size); background: currentColor; clip-path: var(--chevron-clip); transform: translateY(-50%) rotate(90deg); }
+.arrow:hover:not(:disabled) { color: var(--text); }
+.arrow:disabled { color: var(--text-subtle); cursor: not-allowed; }
+.box[data-open] .input { border-color: var(--accent); }

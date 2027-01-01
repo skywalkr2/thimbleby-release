@@ -183,7 +183,7 @@ export function AssistantLine(props: { onOpenGuide: (step?: string) => void }) {
                   {kind === "run_failed" && <RunFailed assistant={a} className={styles.text} onGo={close} />}
                   {(kind === "failing" || kind === "not_set_up" || kind === "stand_in" || kind === "untested") && (
                     <Button size="sm" onClick={() => toGuide(close)}>
-                      {t("alive.open")}
+                      {t(kind === "not_set_up" || kind === "stand_in" ? "status.assistant_add" : "status.assistant_open")}
                     </Button>
                   )}
                 </li>

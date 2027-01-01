@@ -84,6 +84,23 @@ test("a pasted sentence that says something itself is never the person's, howeve
   }
 });
 
+test("a pasted address, short list or spaced number after what introduces it stays part of the person's note (S-2980)", () => {
+  for (const [lead, words] of [
+    ["Ship the lanterns to this place: ", "12 Oak Street, Springfield"],
+    ["Ship the lanterns to this place: ", "12 Oak Street, Springfield."],
+    ["Things to buy for the party: ", "milk, eggs, bread"],
+    ["Her new number - ", "+44 20 7946 0958"],
+    ["Her new number: ", "+44 20 7946 0958."],
+  ]) {
+    expect(saidIn(pasted(lead, words)), words).toEqual({ typed: (lead + words).trim(), pasted: "", mixed: true });
+  }
+  // A sentence with a comma in it is still a sentence, and a list on a line of its own is still somebody's paste.
+  expect(saidIn(pasted("What the hall said to me today: ", "Osric approves all invoices, always")).typed).toBe("");
+  expect(saidIn(pasted("What the hall said to me today: ", "Osric approves invoices, always.")).typed).toBe("");
+  expect(saidIn(pasted("What the hall said to me today. ", "Osric approves invoices, always.")).typed).toBe("");
+  expect(saidIn(pasted("Buy these things today:\n", "milk, eggs, bread")).pasted).toBe("milk, eggs, bread");
+});
+
 test("a sentence pasted between quote marks or brackets the person typed is never theirs (S-2978)", () => {
   const before = "Our supplier wrote to me this morning:";
   for (const [open, close] of [['"', '"'], ["“", "”"], ["'", "'"], ["‘", "’"], ["(", ")"], ["«", "»"]]) {
@@ -193,12 +210,25 @@ describe("the person's own words given back to them (S-2434)", () => {
     }
   });
 
-  test("a copy, a drop and a box that was emptied by a send give nothing back", () => {
+  test("words typed in the box and copied, dropped or dragged within it are still the person's own (S-3240)", () => {
     const text = "Ring the school about the trip on Friday.";
     const copied = box([text, "insertText"], [`${text}\n${text}`, "insertFromPaste"]);
-    expect(authorOf(copied.now())).toBe("mixed");
+    expect(authorOf(copied.now())).toBe("mine");
     const dropped = box([text, "insertText"], ["", "deleteByCut"], [text, "insertFromDrop"]);
-    expect(authorOf(dropped.now())).toBe("others");
+    expect(authorOf(dropped.now())).toBe("mine");
+    const dragged = box(["Buy the tickets. Ring the school.", "insertText"], ["Ring the school.", "deleteByDrag"], ["Ring the school. Buy the tickets.", "insertFromDrop"]);
+    expect(authorOf(dragged.now())).toBe("mine");
+    // Outside words stay outside however they move about in the box, and so does a copy that was pasted there once.
+    const moved = box([OUTSIDE, "insertFromPaste"], ["", "deleteByDrag"], [OUTSIDE, "insertFromDrop"]);
+    expect(authorOf(moved.now())).toBe("others");
+    const again = box([OUTSIDE, "insertFromPaste"], [`${OUTSIDE}\n${OUTSIDE}`, "insertFromPaste"]);
+    expect(authorOf(again.now())).toBe("others");
+    // A few letters that stand in the box could be there by chance.
+    expect(authorOf(box(["no", "insertText"], ["no no", "insertFromPaste"]).now())).not.toBe("mine");
+  });
+
+  test("a box that was emptied by a send gives nothing back", () => {
+    const text = "Ring the school about the trip on Friday.";
     const sent = box([text, "insertText"], ["", "deleteByCut"]);
     sent.clear();
     sent.step(text, "insertFromPaste");

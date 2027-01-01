@@ -186,6 +186,19 @@ test("a proposal opens Today's own line, and the page has no approve control of 
   expect(within(decision).getAllByRole("button")).toHaveLength(1);
 });
 
+test("something only asked for is never called a promise, both ways (S-3235)", async () => {
+  const asked = { ...PREPARE, related: PREPARE.related!.map((l) => ({ ...l, promised: false })) };
+  page(() => ({ ...BUSY, sections: BUSY.sections.map((s) => ({ ...s, lines: s.lines.map((l) => (l.key === PREPARE.key ? asked : l)) })) }));
+  const coming = await waitFor(() => {
+    const found = region("coming");
+    if (!found) throw new Error("not drawn");
+    return found;
+  });
+  expect(coming).toHaveTextContent("For Quinn Rivera: a staffing answer");
+  expect(coming).toHaveTextContent("From Quinn Rivera: an availability note");
+  expect(coming).not.toHaveTextContent(/promised/i);
+});
+
 test("prepare next lists each meeting's open commitments, links its preparation and says a drafted note as it stands", async () => {
   const user = userEvent.setup();
   const { handlers, calls } = page(() => BUSY);

@@ -12,6 +12,8 @@ from fastapi import APIRouter, HTTPException
 from api.schemas import (
     Applied,
     CatchUpStarted,
+    CorrectionAsk,
+    CorrectionTold,
     KnowledgeGuesses,
     KnowledgeNarrow,
     KnowledgeRight,
@@ -26,6 +28,7 @@ from api.schemas import (
     PersonHoldRef,
     PersonOfferView,
     ReadVersion,
+    RecordRef,
     RuleReviewPutOff,
     RuleReviewRule,
     RuleReviewView,
@@ -34,6 +37,8 @@ from api.schemas import (
 from api.scoped import read_scoped
 from engine import (
     catch_up,
+    change_account,
+    correction_told,
     knowledge,
     knowledge_use,
     learn,
@@ -49,8 +54,9 @@ from engine import learned as card_learning
 from engine.applier import apply_as_person
 from engine.config import Config
 from engine.contacts import all_values
-from engine.dispatcher import SAY_WHO_FIRST, signal
+from engine.dispatcher import SAY_WHO_FIRST, shown_waiting, signal
 from engine.id_words import title_of
+from engine.names import People
 from engine.origin import origins, whose_words
 from engine.records import Rule, Scope
 from engine.route_words import refusal_words, said
@@ -96,6 +102,7 @@ def _view(
         discard_reason=data.get("discard_reason"),
         applies_to=data["applies_to"],
         evidence=data.get("evidence"),
+        quotes_you=learn.quotes_the_person(view, data),
         origin=origin,
         activated=data.get("activated"),
         messages=proposals.corroboration(view, data, cfg),
@@ -132,6 +139,37 @@ def _whose(view: Any, mail: dict[str, Any] | None) -> dict[str, Any]:
     )
     person = next(named, None)
     return {"only_mail_from": person.data["full_name"] if person is not None else sender}
+
+
+def _told(store: Store, cfg: Config, corrections: list[correction_told.Told]) -> list[CorrectionTold]:
+    """What came of each correction, its steps as the history of changes names them."""
+    from api.routes import _op_view  # the routes of the changes, which name every step one way
+
+    view = store.read()
+    people, projects = People(store, cfg), sides.project_names(view, cfg)
+    to_them = to_you.speaker(view, cfg)
+    return [
+        CorrectionTold(
+            id=c.id,
+            about=RecordRef(kind=c.about[0], id=c.about[1]),
+            said=c.said,
+            pasted=c.pasted,
+            at=c.at,
+            request=c.request.id,
+            state=c.state,
+            waiting=shown_waiting(c.request.data, cfg) if c.waiting else None,
+            why=change_account.account(cfg, c.changeset.data, to_them) or None
+            if c.state == correction_told.NOTHING and c.changeset is not None
+            else None,
+            changeset=c.changeset.id if c.changeset is not None else None,
+            ops=[
+                _op_view(o, store, people, projects, cfg, request=c.request.id)
+                for o in correction_told.steps(c.changeset)
+            ],
+            asks=[CorrectionAsk(id=q.id, title=str(q.data["title"])) for q in c.asks],
+        )
+        for c in corrections
+    ]
 
 
 def _rule(stored: Any, origin: dict[str, Any] | None, uses: dict[str, knowledge_use.Use]) -> RuleView:
@@ -429,12 +467,13 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
 
     @r.get("/knowledge/learned")
     def learned_lines() -> LearnedView:
-        """What the assistant is learning or has learned from each correction that has something to show, for the line
-        under that correction's card: still being learned (with why it waits), or what it learned, in use."""
+        """What came of each correction that has something to show, for the lines under the item it is about: what it
+        changed, asks or waits for, and what the assistant is learning or has learned from it."""
         view = store.read()
+        told = correction_told.corrections(store, cfg, worker.now())
         out: list[LearnedLine] = []
-        for line in card_learning.lines(view):
-            signal_data = view.get("signal", line.signal).data
+        for one in correction_told.beside(view, card_learning.lines(view), told):
+            line, signal_data = one.line, view.get("signal", one.line.signal).data
             out.append(
                 LearnedLine(
                     signal=line.signal,
@@ -444,9 +483,13 @@ def build_knowledge_router(cfg: Config, store: Store, events: Events, worker: Wo
                     state=line.state,
                     waiting=line.waiting,
                     entry=_view(view, cfg, line.entry, None, {}) if line.entry is not None else None,
+                    at=str(signal_data["at"]),
+                    under=one.under,
+                    earlier=one.earlier,
+                    still_changed=one.changed,
                 )
             )
-        return LearnedView(lines=out)
+        return LearnedView(lines=out, corrections=_told(store, cfg, told))
 
     @r.post("/knowledge/catch-up/go")
     def catch_up_go() -> CatchUpStarted:

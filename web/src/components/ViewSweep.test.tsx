@@ -345,7 +345,7 @@ test("Follow-ups, by person on each tab and by project, with a person's message 
     sweep(view.container);
   }
   await user.click(screen.getByRole("button", { name: /^Robin Sample/ }));
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   await screen.findByRole("textbox", { name: /nudge|Message/i });
   sweep(view.container);
   await user.click(screen.getByRole("button", { name: /^Put off/ }));
@@ -593,7 +593,6 @@ test("Handled for you, with every kind of group, chip and filter, says names, da
       query: "",
       item: null,
       kept_days: 30,
-      page_rows: 25,
       counts: { set_aside: rows.length, read: 1 },
       kinds: items.map((item) => ({ item, count: 1 })),
       groups: rows.map((row) => ({ key: row.reason ?? "", label: row.reason ?? null, count: 1, items: [row] })),
@@ -637,12 +636,11 @@ test("Handled for you, a rule's closes on the set-aside tab and the assistant's 
       query: "",
       item: null,
       kept_days: 30,
-      page_rows: 25,
       counts: { set_aside: 1, read: 0 },
       kinds: [{ item: "file", count: 1 }],
       groups: [{ key: "only spacing changed", label: "only spacing changed", count: 1, items: [closed] }],
     }),
-    "GET handled?tab=read&q=": () => ({ tab: "read", group: "reason", query: "", item: null, kept_days: 30, page_rows: 25, counts: { set_aside: 1, read: 0 }, kinds: [], groups: [] }),
+    "GET handled?tab=read&q=": () => ({ tab: "read", group: "reason", query: "", item: null, kept_days: 30, counts: { set_aside: 1, read: 0 }, kinds: [], groups: [] }),
     "GET silent-closes": () => ({
       count: 1,
       closes: [{ ref: "changeset:CS-1:0", kind: "assistant", how: "dropped", title: "Send the proof", when: at("2026-10-10", 9), why: "the printer said so", run: "RUN-1", item: "action" }],
@@ -665,7 +663,7 @@ test("Handled for you, a rule's closes on the set-aside tab and the assistant's 
 const WORKSPACE: S["Scope"] = { scope: "workspace", task_kinds: [], records: [], filter: {}, projects: [], people: [], except: [] };
 
 function lesson(id: string, text: string, over: Partial<S["KnowledgeView"]> = {}): S["KnowledgeView"] {
-  return { id, kind: "lesson", version: 4, text, status: "active", learned_from: "person", trust: "trusted", learned_at: at("2026-10-01", 9), applies_to: WORKSPACE, id_patterns: [], used: 0, given: 0, messages: 0, handling: false, ...over };
+  return { id, kind: "lesson", version: 4, text, status: "active", learned_from: "person", quotes_you: true, trust: "trusted", learned_at: at("2026-10-01", 9), applies_to: WORKSPACE, id_patterns: [], used: 0, given: 0, messages: 0, handling: false, ...over };
 }
 function rule(id: string, name: string, text: string, over: Partial<S["RuleView"]> = {}): S["RuleView"] {
   return { id, version: 2, name, text, status: "active", learned_from: "seed", trust: "trusted", learned_at: at("2026-09-20", 9), applies_to: WORKSPACE, constrains: [], enforced: false, used: 0, given: 0, ...over };

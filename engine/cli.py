@@ -1316,6 +1316,11 @@ def cmd_erase(args: argparse.Namespace) -> int:
                 )
             elif item.kind == erase.EARLIER:
                 print(f"Not deleted: {item.path} still holds backup copies made earlier. Delete them there yourself.")
+            elif item.kind == erase.UNOWNED:
+                print(
+                    f"Not deleted: {item.path} is a backup copy that doesn't say which workspace it is of. Delete it "
+                    "yourself if it is this one's."
+                )
             elif item.kind == erase.LEFT:
                 print(
                     f"Not deleted: {item.path} was set aside when it couldn't be opened. Delete that folder yourself "

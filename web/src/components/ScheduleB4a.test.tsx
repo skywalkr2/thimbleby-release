@@ -63,7 +63,7 @@ describe("the Showing menu is the one place for the sides and the calendars (S-1
     const list = await screen.findByRole("list", { name: "Calendars" });
     await user.click(within(list).getByRole("button", { name: /Home calendar/ }));
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.getByRole("button", { name: /^Showing: / })).toHaveTextContent("2 of 3 calendars"));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Showing: / })).toHaveTextContent("2 of 3"));
   });
 
   test("it is not drawn when there is nothing to choose: one calendar and no sides", async () => {

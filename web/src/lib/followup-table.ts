@@ -65,7 +65,7 @@ export function tablesOf(section: S["FollowupSection"], w: TableWords, today: st
   const heads = (columns: string[]) => (w.project === null ? columns : [w.project, ...columns]);
   const fill = w.project === null ? 3 : 4;
   const actions = section.actions
-    .flatMap((a) => (a.to_send && a.outgoing ? [{ ...a, ...a.outgoing }] : []))
+    .flatMap((a) => (a.to_send && a.outgoing ? [{ ...a, side_name: null, ...a.outgoing }] : []))
     .sort((a, b) => (a.due ?? "9999-99-99").localeCompare(b.due ?? "9999-99-99") || a.text.localeCompare(b.text));
   if (actions.length) {
     tables.push({
@@ -87,7 +87,7 @@ export function tablesOf(section: S["FollowupSection"], w: TableWords, today: st
     });
   }
   const questions = section.questions
-    .flatMap((q) => (q.status === "open" && q.outgoing ? [{ ...q, ...q.outgoing, title: q.outgoing.text }] : []))
+    .flatMap((q) => (q.status === "open" && q.outgoing ? [{ ...q, side_name: null, ...q.outgoing, title: q.outgoing.text }] : []))
     .sort((a, b) => (a.sent ?? "9999-99-99").localeCompare(b.sent ?? "9999-99-99") || a.title.localeCompare(b.title));
   if (questions.length) {
     tables.push({

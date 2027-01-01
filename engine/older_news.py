@@ -6,7 +6,7 @@ and one that is only related is read as any other."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,7 +24,16 @@ _SPEAKS_OF_IT = frozenset({"action.hold", "action.close", "action.drop"})
 
 
 def said_at(view: Any, source_id: str | None) -> datetime | None:
-    """When an input said what it says: when a message was sent, or when something handed in was handed in."""
+    """When an input said what it says: when a message was sent, or when something handed in was handed in. None for a
+    message that gives no day it was sent: when it was read says nothing of what is newer."""
+    source = view.get("source", source_id) if source_id else None
+    if source is None or (source.data.get("watched") and not source.data.get("sent_at")):
+        return None
+    return said_by(view, source_id)
+
+
+def said_by(view: Any, source_id: str | None) -> datetime | None:
+    """The latest an input can have said it: when it was sent, or when it was read where it gives no such day."""
     source = view.get("source", source_id) if source_id else None
     if source is None:
         return None
@@ -42,19 +51,48 @@ def input_of(view: Any, row: dict[str, Any]) -> str | None:
     quoted = (row.get("evidence") or {}).get("source")
     if quoted and view.get("source", quoted) is not None:
         return str(quoted)
-    request = view.get("request", row["request"]) if row.get("request") else None
+    request = _request_of(view, row)
     return request.data.get("source") if request is not None else None
 
 
-def last_said(view: Any, kind: str, record_id: str, fields: Iterable[str]) -> tuple[str, datetime] | None:
-    """The newest input that wrote any of these fields of a record, and when it was said; None when none did."""
-    said = [(source, at) for source, at in _said(view, kind, record_id, fields) if at is not None]
+def _request_of(view: Any, row: dict[str, Any]) -> Any | None:
+    """The request a ledger entry was written for: its own, or its change's where the entry names none. What the person
+    did to a change themselves, such as taking it back, was not said by what the change was read from."""
+    if not row.get("request") and row.get("actor") == "pm":
+        return None
+    change = view.get("changeset", row["changeset"]) if not row.get("request") and row.get("changeset") else None
+    named = row.get("request") or (change.data.get("request") if change is not None else None)
+    return view.get("request", named) if named else None
+
+
+def _from_nowhere(view: Any, row: dict[str, Any]) -> bool:
+    """Whether the assistant wrote an entry before what it had read was recorded: neither a request nor an input is
+    named. When it was written is then the only day known."""
+    return row.get("actor") == "assistant" and _request_of(view, row) is None and input_of(view, row) is None
+
+
+def last_said(
+    view: Any, kind: str, record_id: str, fields: Iterable[str], among: Callable[[str], bool] = lambda source: True
+) -> tuple[str, datetime] | None:
+    """The newest input that wrote any of these fields of a record, and when it was said; None when none did. Only
+    those `among` says yes to."""
+    said = [(source, at) for source, at in _said(view, kind, record_id, fields) if at is not None and among(source)]
     return max(said, key=lambda found: found[1], default=None)
 
 
-def _said(view: Any, kind: str, record_id: str, fields: Iterable[str]) -> list[tuple[str, datetime | None]]:
-    sources = {input_of(view, row) for row in view.ledger(kind=kind, record_id=record_id, fields=list(fields))}
-    return [(source, said_at(view, source)) for source in sources if source]
+def _said(
+    view: Any, kind: str, record_id: str, fields: Iterable[str], when: Callable[..., datetime | None] = said_at
+) -> list[tuple[str, datetime | None]]:
+    sources = {
+        input_of(view, row) for row in _standing(view.ledger(kind=kind, record_id=record_id, fields=list(fields)))
+    }
+    return [(source, when(view, source)) for source in sources if source]
+
+
+def _standing(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The entries that still count: what the person took back is no news, and neither is the taking back."""
+    undone = {row["changeset"] for row in rows if row.get("op") == "undo" and row.get("changeset")}
+    return [row for row in rows if row.get("op") != "undo" and row.get("changeset") not in undone]
 
 
 def _left_empty(row: dict[str, Any]) -> bool:
@@ -63,9 +101,12 @@ def _left_empty(row: dict[str, Any]) -> bool:
 
 
 def set_by(view: Any, kind: str, record_id: str, field: str) -> tuple[str, datetime] | None:
-    """The message that gave one field the value it has, and when it was sent; None when
-    somebody typed it or set it by hand."""
+    """The message that gave one field the value it has, and when it was sent; None when somebody typed it or set it by
+    hand, or the message gives no day. One written before its message was recorded stands as said when it was written,
+    under the entry's own change."""
     rows = view.ledger(kind=kind, record_id=record_id, fields=[field])
+    if rows and not _left_empty(rows[-1]) and _from_nowhere(view, rows[-1]):
+        return str(rows[-1].get("changeset") or record_id), datetime.fromisoformat(str(rows[-1]["at"]))
     source = input_of(view, rows[-1]) if rows and not _left_empty(rows[-1]) else None
     saved = view.get("source", source) if source else None
     at = said_at(view, source)
@@ -92,7 +133,7 @@ def newer(view: Any, op: Any, source_id: str | None) -> str | None:
     name, record_id = str(op.get("op") or ""), op.get("id")
     source = view.get("source", source_id) if source_id else None
     watched = (source.data.get("watched") or None) if source is not None else None
-    mine = said_at(view, source_id)
+    mine = said_by(view, source_id)
     if watched is None or mine is None or not isinstance(record_id, str):
         return None
     field = _SETS.get(name)
@@ -103,8 +144,11 @@ def newer(view: Any, op: Any, source_id: str | None) -> str | None:
     elif name in _SPEAKS_OF_IT:
         found = last_said(view, "action", record_id, _DONE_TO_IT)
         if name == "action.hold":
-            # Newer news keeps a to-do off hold, where it is seen. It never answers an ending (`heard_since`).
-            told = last_said(view, "action", record_id, ("news",))
+            # Newer news from the one who spoke of the wait keeps a to-do off hold, where it is seen. Anybody else's
+            # says nothing of that wait, and no news answers an ending (`heard_since`).
+            told = last_said(
+                view, "action", record_id, ("news",), lambda other: one_correspondent(view, source_id, other)
+            )
             found = max([f for f in (found, told) if f is not None], key=lambda said: said[1], default=None)
     else:
         return None
@@ -117,16 +161,30 @@ def heard_since(view: Any, record_id: str, source_id: str | None) -> bool:
     never done at once and never dropped."""
     source = view.get("source", source_id) if source_id else None
     watched = (source.data.get("watched") or None) if source is not None else None
-    mine = said_at(view, source_id)
+    mine = said_by(view, source_id)
     if watched is None or mine is None or watched.get("by_you"):
         return False
-    return any(
-        at is not None and mine < at and _one_correspondent(view, source_id, told)
-        for told, at in _said(view, "action", record_id, ("news",))
-    )
+    told = _said(view, "action", record_id, ("news",), said_by)
+    return any(at is not None and mine < at and one_correspondent(view, source_id, other) for other, at in told)
 
 
-def _one_correspondent(view: Any, one: str | None, other: str | None) -> bool:
+def order_unknown(view: Any, record_id: str, source_id: str | None) -> bool:
+    """Whether a to-do a message would end was made or changed by an input whose day isn't known and that was read
+    after this message was sent, or changed then by an entry that names no input: which of the two is newer can't be
+    told, so the ending is asked about."""
+    source = view.get("source", source_id) if source_id else None
+    mine = said_by(view, source_id)
+    if source is None or not source.data.get("watched") or mine is None:
+        return False
+    rows = [r for r in view.ledger(kind="action", record_id=record_id, fields=_DONE_TO_IT) if not _left_empty(r)]
+    changes = [r for r in rows if r.get("version", 1) > 1]
+    undated = [datetime.fromisoformat(str(r["at"])) for r in changes if _from_nowhere(view, r)]
+    others = {input_of(view, row) for row in rows} - {None, source_id}
+    undated += [at for o in others if said_at(view, o) is None and (at := said_by(view, o)) is not None]
+    return any(mine < at for at in undated)
+
+
+def one_correspondent(view: Any, one: str | None, other: str | None) -> bool:
     """Whether two messages come from one address, or are of one conversation by their subject."""
     first, second = (_message(view, source) for source in (one, other))
     if first is None or second is None:
@@ -160,22 +218,26 @@ def ended_before_it_began(view: Any, op: Any) -> Any:
 
 def front_of(view: Any, fact_id: str | None, source_id: str | None) -> Any | None:
     """The fact a step from an older input goes behind, when the one it would replace was said later: the oldest one of
-    that line of facts that is still newer than the input. None when the step is the newest word."""
-    mine = said_at(view, source_id)
+    that line of facts that is still newer than the input. One whose day isn't known says nothing of the order, so the
+    ones it replaced are looked at too. None when the step is the newest word."""
+    mine = said_by(view, source_id)
     found = view.get("fact", fact_id) if fact_id else None
     if mine is None or found is None or not view.get("source", source_id).data.get("watched"):
         return None
     front, seen = None, set()
-    while found is not None and found.id not in seen and (at := _fact_said(view, found)) is not None and mine < at:
-        front = found
+    while found is not None and found.id not in seen:
+        at = _fact_said(view, found)
+        if at is not None and mine >= at:
+            break
+        front = found if at is not None else front
         seen.add(found.id)
         found = view.get("fact", found.data.get("supersedes")) if found.data.get("supersedes") else None
     return front
 
 
 def _fact_said(view: Any, fact: Any) -> datetime | None:
-    """When a fact was said: when its input was, else when it was written down."""
-    if (at := said_at(view, fact.data.get("source"))) is not None:
-        return at
+    """When a fact was said: when its input was, else when it was written down; None when its message gives no day."""
+    if said_by(view, fact.data.get("source")) is not None:
+        return said_at(view, fact.data["source"])
     rows = view.ledger(kind="fact", record_id=fact.id)
     return datetime.fromisoformat(str(rows[0]["at"])) if rows else None

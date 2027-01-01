@@ -11,12 +11,13 @@ stay, a delivery window) never does, and a pair that looks like one appointment 
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from engine import clashes as clash_rules
-from engine import entry_same
+from engine import entry_same, same_payment
 from engine.day_calendar import Timed, takes_time, timed
 from engine.same_entry import Held, code_of, same_entry
 from engine.today import zone
@@ -196,13 +197,42 @@ def _left_reason(first: Timed, second: Timed, same: dict[frozenset[str], str]) -
     return same.get(frozenset({entry_id(first), entry_id(second)}))
 
 
+def _one_payment_each(view: Any, cfg: Any, entries: list[Timed]) -> list[Timed]:
+    """The entries with a payment two calendars hold once, as the schedule draws it (`engine.same_payment`)."""
+    from engine.sides import side_of_agenda_item, sides_of_entries
+
+    def sides(entry: Timed) -> frozenset[str]:
+        side, kept = side_of_agenda_item(view, cfg, entry.item), entry_link(entry)
+        shown = [side] if side else sides_of_entries(view, cfg, [entry.item])
+        return same_payment.on_sides(view, cfg, "event", kept[1] if kept else None, shown)
+
+    by_day = defaultdict(list)
+    for entry in entries:
+        if same_payment.may_be_one(entry.item):
+            by_day[entry.item.days[0]].append(entry)
+    gone = {
+        id(entry)
+        for of_day in by_day.values()
+        for _, *others in same_payment.one_each(
+            cfg,
+            sorted(of_day, key=lambda t: same_payment.first_told(t.item)),
+            lambda t: (same_payment.where(t.item), t.item.title),
+            sides,
+        )
+        for entry in others
+    }
+    return [entry for entry in entries if id(entry) not in gone]
+
+
 def _scan(
     store: Any, cfg: Any, now: datetime, first_day: date, last_day: date, everything: bool
 ) -> tuple[list[Found], list[LeftOut]]:
     here = zone(cfg)
     view = store.read()
     settings = cfg.steward.clashes
-    every = timed(store, cfg, now, through=last_day, start=first_day, everything=everything)
+    every = _one_payment_each(
+        view, cfg, timed(store, cfg, now, through=last_day, start=first_day, everything=everything)
+    )
     # Only what takes the person's time can clash: a reservation, a stay or an event their calendar shows as free is on
     # the schedule and left out here, as is what is called off, declined or not accepted.
     entries = [t for t in every if takes_time(t) and not t.tentative]

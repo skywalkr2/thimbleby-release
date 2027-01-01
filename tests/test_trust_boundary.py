@@ -143,6 +143,15 @@ def test_pasted_words_never_replace_a_fact_without_asking_even_one_from_outside(
     assert set(facts(store)) == {outside}
 
 
+def test_pasted_words_that_say_a_fact_again_take_its_place_only_with_a_yes(app):  # noqa: F811
+    """S-3273: as a repeat or as a replacement, words they pasted as their own ask first."""
+    _, store, cfg, _ = app
+    older = own_fact(store)
+    repeat = {**{k: v for k, v in replacing(older).items() if k != "supersedes"}, "repeats": older}
+    assert pasted_as_mine(store, cfg, [repeat]) != ["applied"]
+    assert set(facts(store)) == {older}
+
+
 def test_scheduled_work_and_an_input_read_as_trusted_wait_too(app):  # noqa: F811
     _, store, cfg, _ = app
     older = own_fact(store)

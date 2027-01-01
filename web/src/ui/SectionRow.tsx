@@ -7,7 +7,7 @@ import { RowBody } from "./RowBody";
 import { DetailItem } from "./RowList";
 
 export function SectionRow(
-  props: Omit<LiHTMLAttributes<HTMLLIElement>, "title"> & {
+  props: Omit<LiHTMLAttributes<HTMLLIElement>, "title" | "role"> & {
     pane?: boolean;
     title: ReactNode;
     /** The id of the title's own text, which names the row. */

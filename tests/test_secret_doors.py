@@ -394,6 +394,7 @@ STAY_HERE = set(
         "event.guests",
         "event.set",
         "fact",
+        "fact.join",
         "file.add",
         "glossary.add",
         "glossary.update",

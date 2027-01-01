@@ -12,7 +12,7 @@ import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 import { Skeleton } from "../ui/Skeleton";
 
-export function ArchiveFolderPick(props: { act: Act; pick: S["ActPickFolderView"] }) {
+export function ArchiveFolderPick(props: { act: Act; pick: S["ActPickFolderView"]; acknowledged: string[]; waits?: string }) {
   const { t } = useWords();
   const out = useOutgoing();
   const id = useId();
@@ -28,7 +28,7 @@ export function ArchiveFolderPick(props: { act: Act; pick: S["ActPickFolderView"
   const go = async () => {
     setBusy(true);
     setProblem("");
-    await out.archiveTo(act, folder, (err) => {
+    await out.archiveTo(act, folder, props.acknowledged, (err) => {
       setProblem(said(err));
       // The list may be what is out of date (a folder gone since it was read), so it is read again.
       setFolder("");
@@ -43,7 +43,7 @@ export function ArchiveFolderPick(props: { act: Act; pick: S["ActPickFolderView"
       data-archive-pick=""
       onSubmit={(e) => {
         e.preventDefault();
-        if (folder && !busy) void go();
+        if (folder && !busy && !props.waits) void go();
       }}
     >
       {found.isPending ? (
@@ -75,7 +75,7 @@ export function ArchiveFolderPick(props: { act: Act; pick: S["ActPickFolderView"
       )}
       <Actions align="end">
         {found.isPending ? null : listed && choices.length > 0 ? (
-          <Button variant="primary" type="submit" disabled={!folder || busy}>
+          <Button variant="primary" type="submit" disabled={!folder || busy || !!props.waits} reason={props.waits}>
             {t("outgoing.archive_pick.go")}
           </Button>
         ) : (

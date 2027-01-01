@@ -69,6 +69,8 @@ export function Ask(props: {
   const base = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   const [question, setQuestion] = useState(props.initial ?? "");
+  // Whether Ask was pressed with nothing written: only then does the box say what is missing, never after a question went.
+  const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
   const gate = useDisclosureGate();
   const waitsForStart = useWaitsForStart();
@@ -104,6 +106,10 @@ export function Ask(props: {
 
   const submit = async () => {
     const text = question.trim();
+    if (!text && !busy && !gate.noAccount) {
+      setMissing(true);
+      field.current?.focus();
+    }
     if (!text || busy || gate.blocked || gate.noAccount) return;
     setBusy(true);
     let waits: Waits = false;
@@ -238,9 +244,13 @@ export function Ask(props: {
             className="short"
             autoFocus
             value={question}
-            aria-describedby={`${base}-hint`}
+            aria-describedby={missing ? `${base}-missing ${base}-hint` : `${base}-hint`}
+            aria-invalid={missing || undefined}
             placeholder={t("ask.placeholder")}
-            onChange={(e) => setQuestion(e.target.value)}
+            onChange={(e) => {
+              setQuestion(e.target.value);
+              setMissing(false);
+            }}
             onKeyDown={(e) => {
               // Enter asks; Shift+Enter starts a new line.
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -249,6 +259,11 @@ export function Ask(props: {
               }
             }}
           />
+          {missing && (
+            <span id={`${base}-missing`} className="hint" role="alert">
+              {t("ask.reason")}
+            </span>
+          )}
           <span id={`${base}-hint`} className="hint">
             {t("ask.hint")}
           </span>
@@ -271,7 +286,7 @@ export function Ask(props: {
           <Button variant="quiet" onClick={props.onClose}>
             {t("action.close")}
           </Button>
-          <Button variant="primary" type="submit" disabled={busy || !question.trim() || gate.blocked || gate.noAccount} reason={gate.noAccount ? t("disclosure.reason_no_account") : question.trim() ? gate.reason : t("ask.reason")}>
+          <Button variant="primary" type="submit" disabled={busy || gate.noAccount || (gate.blocked && !!question.trim())} reason={gate.noAccount ? t("disclosure.reason_no_account") : gate.reason}>
             {t(busy ? "ask.sending" : "ask.go")}
           </Button>
         </DialogFooter>
@@ -403,8 +418,7 @@ function AskRow(props: {
               <span className="hint">{t("ask.continue_hint")}</span>
             </Actions>
           )}
-          {item.answer && <Verdict request={item.id} verdict={item.verdict ?? null} />}
-          {item.answer && <CorrectIt request={item.id} />}
+          {item.answer && <SayOfAnswer request={item.id} verdict={item.verdict ?? null} />}
           {item.thread && (
             <div className="ask-thread" data-ask-thread="">
               {followUps.length > 0 && (
@@ -523,10 +537,14 @@ function ThreadReply(props: { head: AskItem; asks: string | null; busy: boolean;
   );
 }
 
-// Helpful and Not helpful: one click each, the standing one pressed, with an Undo toast. The other replaces it.
-function Verdict(props: { request: string; verdict: "helpful" | "not_helpful" | null }) {
+// What the person says of an answer, in one row of buttons: Helpful and Not helpful, one click each, the standing one pressed, with
+// an Undo toast, and the other replaces it; and Correct it, which opens a box for what was wrong under the row.
+function SayOfAnswer(props: { request: string; verdict: "helpful" | "not_helpful" | null }) {
   const { t } = useWords();
   const act = useAct();
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
   const say = (helpful: boolean) => {
     if (props.verdict === (helpful ? "helpful" : "not_helpful")) return;
     void act(
@@ -537,24 +555,6 @@ function Verdict(props: { request: string; verdict: "helpful" | "not_helpful" | 
       }),
     );
   };
-  return (
-    <Actions role="group" aria-label={t("ask.verdict_group")}>
-      <Button variant="quiet" aria-pressed={props.verdict === "helpful"} onClick={() => say(true)}>
-        {t("ask.helpful")}
-      </Button>
-      <Button variant="quiet" aria-pressed={props.verdict === "not_helpful"} onClick={() => say(false)}>
-        {t("ask.not_helpful")}
-      </Button>
-    </Actions>
-  );
-}
-
-function CorrectIt(props: { request: string }) {
-  const { t } = useWords();
-  const act = useAct();
-  const [open, setOpen] = useState(false);
-  const [note, setNote] = useState("");
-  const field = useRef<HTMLTextAreaElement>(null);
   const send = async () => {
     if (!note.trim()) return;
     const done = await act(
@@ -566,33 +566,43 @@ function CorrectIt(props: { request: string }) {
       setOpen(false);
     }
   };
-  if (!open) {
-    return (
-      <Button variant="quiet"
-        onClick={() => {
-          setOpen(true);
-          setTimeout(() => field.current?.focus(), 0);
-        }}
-      >
-        {t("ask.correct")}
-      </Button>
-    );
-  }
   return (
-    <div className="correct-it">
-      <label>
-        <span className="what">{t("ask.correct_label")}</span>
-        <textarea ref={field} rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
-      </label>
-      <Actions>
-        <Button variant="primary" disabled={!note.trim()} onClick={() => void send()}>
-          {t("ask.correct_send")}
+    <>
+      <Actions role="group" aria-label={t("ask.verdict_group")}>
+        <Button variant="quiet" aria-pressed={props.verdict === "helpful"} onClick={() => say(true)}>
+          {t("ask.helpful")}
         </Button>
-        <Button variant="quiet" onClick={() => setOpen(false)}>
-          {t("ask.correct_cancel")}
+        <Button variant="quiet" aria-pressed={props.verdict === "not_helpful"} onClick={() => say(false)}>
+          {t("ask.not_helpful")}
+        </Button>
+        <Button
+          variant="quiet"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open);
+            if (!open) setTimeout(() => field.current?.focus(), 0);
+          }}
+        >
+          {t("ask.correct")}
         </Button>
       </Actions>
-    </div>
+      {open && (
+        <div className="correct-it">
+          <label>
+            <span className="what">{t("ask.correct_label")}</span>
+            <textarea ref={field} rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
+          </label>
+          <Actions>
+            <Button variant="primary" disabled={!note.trim()} onClick={() => void send()}>
+              {t("ask.correct_send")}
+            </Button>
+            <Button variant="quiet" onClick={() => setOpen(false)}>
+              {t("ask.correct_cancel")}
+            </Button>
+          </Actions>
+        </div>
+      )}
+    </>
   );
 }
 

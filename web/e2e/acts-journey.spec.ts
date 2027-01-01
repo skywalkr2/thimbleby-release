@@ -64,14 +64,17 @@ test.describe("mail and calendar acts", () => {
     await showEveryLine(page);
     const row = page.getByRole("group", { name: new RegExp(`^Reply to .*: ${owed.subject}$`) });
     await expect(row).toBeVisible();
+    // The line is closed until it is opened by its words (S-3240).
+    await expect(row).not.toContainText("No draft yet");
+    await row.getByText(owed.subject).first().click();
     // With no draft the line says why, and shows the message's own words, marked as from the email.
     await expect(row).toContainText("No draft yet");
     await expect(row.getByText("From the email, in its own words:")).toBeVisible();
     await expect(row.getByText(owed.ask)).toBeVisible();
-    // A link to the message in its mail service, showing its real domain.
+    // A link to the message in its mail service: it names the mailbox, and its real domain is the link's tooltip.
     const link = row.getByRole("link", { name: "Open the message" });
     await expect(link).toHaveAttribute("href", owed.url);
-    await expect(row).toContainText(new URL(owed.url).host);
+    await expect(row.getByTitle(new URL(owed.url).host)).toBeVisible();
     // Write reply opens with the message's words beside the box.
     await row.getByRole("button", { name: "Write reply" }).click();
     const box = page.getByRole("textbox", { name: "Your reply" });
@@ -104,6 +107,12 @@ test.describe("mail and calendar acts", () => {
     await expect(words).toBeFocused();
     await checkAccessibility(page);
     const reply = "The proofs ship on Monday.";
+    await words.fill(reply);
+    // One button stands out: the form's own. Cancel gives the cursor back to the button that opened it.
+    await expect(page.locator('main [data-weight="filled"]')).toHaveText(["Draft the reply"]);
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Reply", exact: true })).toBeFocused();
+    await page.getByRole("button", { name: "Reply", exact: true }).click();
     await words.fill(reply);
     await page.getByRole("button", { name: "Draft the reply" }).click();
 
@@ -227,6 +236,11 @@ test.describe("mail and calendar acts", () => {
     await signIn(page);
     await openRecord(page, "event", first.invitation.id, first.invitation.title);
     await expect(page.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
+    // A meeting is no parcel, and when it starts is read before when it ends.
+    await expect(page.getByText(/tracking number/i)).toHaveCount(0);
+    const details = await page.getByRole("region", { name: "Details" }).innerText();
+    expect(details.indexOf("Starts")).toBeGreaterThanOrEqual(0);
+    expect(details.indexOf("Ends")).toBeGreaterThan(details.indexOf("Starts"));
     await checkAccessibility(page);
     await page.getByRole("button", { name: "Accept", exact: true }).click();
 

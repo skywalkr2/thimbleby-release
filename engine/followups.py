@@ -817,11 +817,15 @@ def _left_out_before(item: dict[str, Any], *words: str) -> bool:
 
 
 def _outgoing(item: dict[str, Any], text: str, outward: secrets_kept.Door) -> dict[str, Any]:
-    """The words of an item as they go to its person, for the table that is copied in place of the message."""
+    """The words of an item as they go to its person, for the message and the table that is copied in place of it."""
     return {
         "text": text,
-        "project_name": outward(item.get("project_name") or ""),
-        "links": [{**link, "label": outward(link["label"]), "url": outward(link["url"])} for link in item["links"]],
+        "project_name": outward.name(item.get("project_name") or ""),
+        "side_name": outward.name(item.get("side_name") or "") or None,
+        "links": [
+            {**link, "label": outward.name(link["label"]), "url": outward.address(link["url"])}
+            for link in item["links"]
+        ],
     }
 
 
@@ -847,15 +851,15 @@ def compose(s: Section, cfg: Config, people: People, outward: secrets_kept.Door)
         lines.append(prefix + plain_dates(title, words.date_format))
         if text:
             lines.append(plain_dates(text, words.date_format))
-        lines += [f"{outward(link['label'])}: {outward(link['url'])}" for link in q["links"]]
+        lines += [f"{link['label']}: {link['url']}" for link in q["outgoing"]["links"]]
         lines.append("")
     if actions:
         lines.append(words.actions_heading)
         for a in actions:
-            bits = [outward(a["project_name"])] if a["project_name"] else []
+            a["outgoing"] = _outgoing(a, outward(a["to_them"]), outward)
+            bits = [a["outgoing"]["project_name"]] if a["project_name"] else []
             if a["due"] and not a.get("due_check"):
                 bits.append("due " + day_words(date.fromisoformat(a["due"]), words.date_format))
-            a["outgoing"] = _outgoing(a, outward(a["to_them"]), outward)
             text = plain_dates(a["outgoing"]["text"], words.date_format)
             gap = gap or _left_out_before(a, text)
             lines.append(f"- {text}" + (f" ({', '.join(bits)})" if bits else ""))

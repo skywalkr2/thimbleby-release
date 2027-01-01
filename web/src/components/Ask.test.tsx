@@ -100,9 +100,23 @@ test("Enter asks and Shift+Enter starts a new line", async () => {
   await waitFor(() => expect(sent(calls, "POST ask")).toEqual({ question: "First\nSecond" }));
 });
 
-test("nothing is asked with an empty field", async () => {
-  open([]);
-  expect(screen.getByRole("button", { name: "Ask" })).toBeDisabled();
+test("nothing is asked with an empty field, and it says so only once Ask is pressed (S-3236)", async () => {
+  const user = userEvent.setup();
+  const { calls } = open([], { "POST ask": () => ({ id: "Q-1" }) });
+  const box = screen.getByLabelText("Your question");
+  expect(screen.queryByText("Write a question first.")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Write a question first.");
+  expect(box).toHaveFocus();
+  expect(box).toHaveAccessibleDescription(/Write a question first\./);
+  expect(sent(calls, "POST ask")).toBeUndefined();
+  // Writing takes it away; and once a question went, the emptied box is ready for the next one and says nothing.
+  await user.type(box, "Where is the parcel of bulbs?");
+  expect(screen.queryByText("Write a question first.")).toBeNull();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Ask" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(box).toHaveValue(""));
+  expect(screen.queryByText("Write a question first.")).toBeNull();
 });
 
 test("each state is said in words, with why it is waiting", async () => {
@@ -405,7 +419,11 @@ test("an answer offers Correct it, and the correction is sent with the person's 
   const answered = ask("Q-9", { state: "done", answer: { text: "It is in Settings.", cites: [] } });
   const { calls } = open([answered], { "POST asks/Q-9/correction": () => ({ id: "SIG-1" }) });
   const row = await item("Question Q-9");
-  await user.click(within(row).getByRole("button", { name: "Correct it" }));
+  // It stands with the answer's other buttons, never alone under them (S-3236).
+  const buttons = within(within(row).getByRole("group", { name: "Did this answer help?" }));
+  expect(buttons.getAllByRole("button").map((b) => b.textContent)).toEqual(["Helpful", "Not helpful", "Correct it"]);
+  await user.click(buttons.getByRole("button", { name: "Correct it" }));
+  await waitFor(() => expect(within(row).getByLabelText("What was wrong in this answer?")).toHaveFocus());
   await user.type(within(row).getByLabelText("What was wrong in this answer?"), "It is under Connections");
   await user.click(within(row).getByRole("button", { name: "Send correction" }));
   await waitFor(() => expect(sent(calls, "POST asks/Q-9/correction")).toEqual({ note: "It is under Connections" }));
@@ -947,7 +965,7 @@ test("an answer in Ask names the change that still waits under it, in a first an
 test("a question that ended with nothing to read says so and why, and asks again with one press (S-3185)", async () => {
   const user = userEvent.setup();
   const { calls } = open(
-    [ask("ASK-1", { question: "How is my book?", state: "review", unanswered: "not_backed" }), ask("ASK-2", { question: "And the cover?", state: "review", unanswered: "nothing" })],
+    [ask("ASK-1", { question: "How is my book?", state: "review", unanswered: "not_backed" }), ask("ASK-2", { question: "And the cover?", state: "review", unanswered: "nothing" }), ask("ASK-4", { question: "And the blurb?", state: "done", unanswered: "taken_back" })],
     { "POST ask": () => ({ id: "ASK-3" }) },
   );
   const row = await item("How is my book?");
@@ -955,6 +973,7 @@ test("a question that ended with nothing to read says so and why, and asks again
   expect(within(row).queryByText("Ready to review")).toBeNull();
   expect(within(row).getByText("Helper wrote an answer, but the words it quoted aren't in anything you have saved, so it isn't shown.")).toBeInTheDocument();
   expect(within(await item("And the cover?")).getByText("Helper finished without writing an answer.")).toBeInTheDocument();
+  expect(within(await item("And the blurb?")).getByText("You undid what Helper did for this question, and its answer went with it.")).toBeInTheDocument();
   await user.click(within(row).getByRole("button", { name: "Ask again" }));
   await waitFor(() => expect(sent(calls, "POST ask")).toMatchObject({ question: "How is my book?" }));
 });

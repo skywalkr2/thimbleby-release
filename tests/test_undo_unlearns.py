@@ -226,6 +226,7 @@ PLACES = {
     ("api/knowledge_routes.py", "rule_review_not_now"): COUNTED,
     ("api/setup_routes.py", "sorting_rule"): COUNTED,
     ("api/watch_routes.py", "versions_answer"): WALKED,
+    ("engine/answer_about_mail.py", "answer"): "walked in tests/test_answer_about_mail.py",
     ("engine/answer_feedback.py", "give"): COUNTED,
     ("engine/applier.py", "_correct_question"): CHANGE,
     ("engine/applier.py", "_review_reply"): CHANGE,
@@ -277,6 +278,7 @@ PLACES = {
     ("engine/version_choices.py", "link"): WALKED,
     ("engine/version_choices.py", "split"): WALKED,
     ("engine/week_ahead.py", "set_aside"): COUNTED,
+    ("engine/promises.py", "not_about"): CHANGE,
     ("engine/whose.py", "answer"): COUNTED,
     ("engine/whose.py", "ask_again"): CHANGE,
 }

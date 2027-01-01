@@ -10,7 +10,7 @@ import { undone } from "./undo-outcome";
 export const SUGGESTION_KINDS: ReadonlySet<string> = new Set(["escalate", "stale", "unfiled", "learned", "catch_up", "area", "pattern"]);
 
 /** The kinds of Today line that ask the person something and that Not now takes off Today for some days. */
-const QUESTION_KINDS: ReadonlySet<string> = new Set(["held", "whose", "same_person"]);
+const QUESTION_KINDS: ReadonlySet<string> = new Set(["held", "endings", "whose", "same_person"]);
 
 /** Whether a line asks the person something they can put off. */
 export const isQuestion = (line: { kind: string }): boolean => QUESTION_KINDS.has(line.kind);

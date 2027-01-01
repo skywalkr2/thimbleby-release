@@ -5,6 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { S } from "../lib/api";
 import { clashGroups, foldIdentical, gridHours, hourLabel, mergeClashSpans, minutesOf, placeOverlaps, SHORT, type ClashGroup, type Span } from "../lib/calendar";
+import { entryFoldKey } from "../lib/entry-fold";
 import { clockDay, day, dayOfMonth, onTheClock, wallTime, weekday, weekdayLong } from "../lib/dates";
 import { useIsNarrow, useMediaQuery } from "../lib/media";
 import { useWords } from "../lib/wording";
@@ -19,6 +20,28 @@ const weekdayAndDay = (iso: string): string => `${weekday(iso)} ${dayOfMonth(iso
 
 /** A day off in words: "Day off · Thanksgiving", or "Day off" when no reason is given. */
 export const offWords = (reason: string, t: (key: string, values?: Record<string, string | number>) => string): string => (reason ? t("schedule.day_off", { reason }) : t("schedule.day_off_plain"));
+
+/** How the days drawn side by side are named, the same over the hours and over the columns of a week with no time in it. */
+export function useDayHeads(days: ReadonlyArray<{ date: string }>, today: string): { few: boolean; label: (date: string) => string } {
+  const { t } = useWords();
+  const below1280 = useMediaQuery("(max-width: 1279.98px)");
+  // A single day's date is the page's heading already, so its column says only which day it is.
+  const single = days.length === 1;
+  // Up to six columns (the work week, with today added on a day off, and the Week below the wide layout) the headings take the short
+  // form, the weekday and the day number, so "Today · Wed 30" stays on one line in a column about 135px wide; the page's range names the month.
+  // Seven columns (the whole week, shown on a weekend) in a window under 1280px are about 95px each: they take the short form too, and
+  // today's heading says "Today" and the day number.
+  const tight = days.length > 6 && below1280;
+  const few = days.length <= 6 || tight;
+  const said = few ? weekdayAndDay : day;
+  const label = (date: string) =>
+    single
+      ? date === today ? t("today.agenda.today") : weekdayLong(date)
+      : date === today
+        ? t("schedule.day_today", { date: tight ? String(dayOfMonth(date)) : said(date) })
+        : t("schedule.day_plain", { date: said(date) });
+  return { few, label };
+}
 
 export interface DayEntries {
   date: string;
@@ -176,7 +199,6 @@ export function TimeGrid(props: {
 }) {
   const { t, tn } = useWords();
   const phone = useIsNarrow();
-  const below1280 = useMediaQuery("(max-width: 1279.98px)");
   // How much room, in minutes from its start, each meeting's box has had to take to show its title and its time whole (by entry), and how
   // much a clash card has had to take to name every meeting whole (by day and start). A box taller than its span is laid out as long as
   // it is drawn: whatever its box reaches is laid out with it, so nothing is drawn under it.
@@ -406,7 +428,7 @@ export function TimeGrid(props: {
     return { singles, cards };
   });
   // Identical all-day entries of a day are one with a count; with none on any day the strip takes no room.
-  const strips = props.days.map((d) => foldIdentical(d.all_day, (e) => [e.kind, e.title, e.own, e.cancelled].join("|")));
+  const strips = props.days.map((d) => foldIdentical(d.all_day, entryFoldKey));
   // A day nobody works is named in the band too, so the band shows when one is in view.
   const anyAllDay = strips.some((s) => s.length > 0) || props.days.some((d) => props.off?.has(d.date));
   // The grid's hours and days, as the last drawing had them, for the count of meetings out of the frame.
@@ -466,21 +488,8 @@ export function TimeGrid(props: {
       : c.travel > 0
         ? t("schedule.clash.travel", { n: c.travel })
         : t("schedule.clash.head");
-  // A single day's date is the page's heading already, so its column says only which day it is.
-  const single = props.days.length === 1;
-  // Up to six columns (the work week, with today added on a day off, and the Week below the wide layout) the headings take the short
-  // form, the weekday and the day number, so "Today · Wed 30" stays on one line in a column about 135px wide; the page's range names the month.
-  // Seven columns (the whole week, shown on a weekend) in a window under 1280px are about 95px each: they take the short form too, and
-  // today's heading says "Today" and the day number.
-  const tight = props.days.length > 6 && below1280;
-  const said = props.days.length <= 6 || tight ? weekdayAndDay : day;
-  const label = (date: string) =>
-    single
-      ? date === props.today ? t("today.agenda.today") : weekdayLong(date)
-      : date === props.today
-        ? t("schedule.day_today", { date: tight ? String(dayOfMonth(date)) : said(date) })
-        : t("schedule.day_plain", { date: said(date) });
-    // The grid opens scrolled to what matters: the first clash, else now, else the first entry, else the start of the hours shown
+  const { few, label } = useDayHeads(props.days, props.today);
+  // The grid opens scrolled to what matters: the first clash, else now, else the first entry, else the start of the hours shown
   // (never on empty early hours). Once for each time it is drawn from nothing (a view or a day picked).
   useEffect(() => {
     const box = scrollerRef.current;
@@ -538,7 +547,7 @@ export function TimeGrid(props: {
       </div>
     )}
     <div ref={scrollerRef} className={styles.scroller} tabIndex={0} role="region" aria-label={t("schedule.grid.region")} data-scroller="">
-    <div ref={gridRef} className={styles.grid} style={{ ["--cols" as string]: props.days.length, ["--rows" as string]: to - from, ...(fit !== null ? { ["--hour" as string]: `${fit}px` } : {}) }} data-grid="" data-few={props.days.length <= 6 || tight ? "" : undefined}>
+    <div ref={gridRef} className={styles.grid} style={{ ["--cols" as string]: props.days.length, ["--rows" as string]: to - from, ...(fit !== null ? { ["--hour" as string]: `${fit}px` } : {}) }} data-grid="" data-few={few ? "" : undefined}>
       <div aria-hidden="true" className={styles.corner} />
       {props.days.map((d) => (
         <h3 key={d.date} className={styles.colHead} data-today={d.date === props.today ? "" : undefined}>

@@ -16,16 +16,18 @@ export function domainOf(url: string): string | null {
   }
 }
 
-export function SafeLink(props: { label: string; url: string }) {
+/** `place` names where the link goes when the app itself made it and knows the place by a name (the person's own mailbox): it then
+ * stands where the domain would, and the domain is the link's tooltip. Never given for a link that stood in somebody's words. */
+export function SafeLink(props: { label: string; url: string; place?: string }) {
   const { t } = useWords();
   const host = domainOf(props.url);
   if (!host) return <>{props.label}</>;
   return (
-    <span className="link">
+    <span className="link" title={props.place ? host : undefined}>
       <a href={props.url} target="_blank" rel="noopener noreferrer">
         {props.label}
       </a>{" "}
-      <span className="domain">{t("link.domain", { domain: host })}</span>
+      <span className="domain">{t("link.domain", { domain: props.place || host })}</span>
     </span>
   );
 }

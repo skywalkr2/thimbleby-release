@@ -120,6 +120,7 @@ def goals(view: Any, cfg: Any, person: str | None, found: Any, side: str) -> Any
         goals=confirmed,
         proposed=[g for g, _ in pairs],
         proposed_sides=[s for _, s in pairs],
+        changed={w: change for w, change in found.changed.items() if w in {*confirmed, *(g for g, _ in pairs)}},
         offer=found.offer if pairs else "none",
         offer_estimate_usd=found.offer_estimate_usd if pairs else None,
         can_offer=False,

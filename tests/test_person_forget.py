@@ -237,7 +237,7 @@ def test_undo_of_an_earlier_change_to_a_forgotten_person_is_refused_and_the_forg
     pid = _made(client, api, ws, cfg)
     store = Store(ws.db_path, cfg=cfg)
     try:
-        earlier = [c for c in store.read().list("changeset") if c.data["summary"] == "Changed on screen"]
+        earlier = [c for c in store.read().list("changeset") if c.data["summary"] == "Changed"]
     finally:
         store.close()
     assert earlier

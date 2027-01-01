@@ -1,8 +1,8 @@
 """The schedule's timeline (design 7.7, "Timeline"): where each piece of work stands over the coming weeks. One lane per
 project that has something in the range, grouped under its side; on a lane, the calendar entries, the to-dos and
 promises with a day, the project's target day and the dated facts filed under it, each told apart by kind; and the days
-people don't work. It reads the records the schedule already reads, by plain rules; nothing here calls AI, reaches a
-service or changes a record.
+people don't work. What stands on each day is the schedule's own list (`engine.schedule.standing`), so a day holds the
+same things here as in Day, Week and Month; nothing here calls AI, reaches a service or changes a record.
 
 A lane belongs to the project an item names; an item filed on a side itself is on the side's own lane, and a calendar
 entry that names no project is on the lane of the one side its calendar serves, or on none (the screen's "other" lane).
@@ -12,24 +12,22 @@ lane, and each lane's own (its owner's team's days off and the owner's own away 
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
-from engine import day_clashes, days_off, to_you
-from engine.blocked import overdue_day
-from engine.schedule import Entry, clashes_between, entry_on, work_days
+from engine import dated_facts, day_clashes, day_titles, days_off, same_payment
+from engine.schedule import Entry, Standing, clashes_between, entry_on, standing, work_days
 from engine.sides import (
     personal_project,
     project_names,
     projects_of,
     side_ids,
     side_names,
-    side_of_agenda_item,
     side_of_project,
     top_of,
 )
-from engine.today import agenda, zone
+from engine.today import zone
 from engine.views import views_of_project
 
 #: The ranges a timeline can show, by name, and how many days each is (a whole number of weeks).
@@ -44,8 +42,9 @@ OffKind = Literal["weekend", "holiday", "team", "away"]
 class Item:
     """One thing on a lane: `start` and `end` are days (the same day for a thing on one day, a bar when they differ).
     `id` is the id of the record it is: the calendar entry's (or the connected event's), the to-do's, the project's for
-    its target day, the fact's. `entry` is the schedule's own entry for a calendar entry, so the screen can open its
-    details as the other views do."""
+    its target day, the fact's. `entry` is the schedule's own entry for it, so the screen filters it, names it and opens
+    it as the other views do. `short` is its title for a lane, where a saved day's whole sentence has no room
+    (`engine.day_titles`); `must` is whether it is a payment or a deadline, which a crowded week names first."""
 
     kind: Kind
     id: str
@@ -56,6 +55,8 @@ class Item:
     owners: list[dict[str, Any]] = field(default_factory=list)
     entry: Entry | None = None
     detail: str | None = None
+    short: str = ""
+    must: bool = False
 
 
 @dataclass
@@ -125,81 +126,62 @@ def _first_project(view: Any, record: Any) -> str | None:
     return next((p for p in projects_of(record.data) if view.get("project", p) is not None), None)
 
 
+def _short(cfg: Any, thing: Standing) -> str:
+    if thing.kind != "fact":
+        return thing.title
+    line = dated_facts.plain_line(thing.record.data["text"], thing.record.data.get("on_line"))
+    return day_titles.short(cfg, thing.title, thing.days[0], line)
+
+
+def _must(cfg: Any, thing: Standing) -> bool:
+    """Whether a thing is a payment or a deadline: a bill's or a deadline's day, a payment told in several places, or
+    an entry or a to-do whose own words say so. A parcel is neither, whatever it cost."""
+    if thing.kind == "fact":
+        return thing.day_kind in ("bill", "deadline")
+    if thing.kind == "target" or thing.item.delivery is not None:
+        return False
+    return bool(thing.joined) or same_payment.asks_money_or_a_day(cfg, thing.title)
+
+
 def _items(store: Any, cfg: Any, now: datetime, first: date, last: date) -> list[tuple[str | None, Item]]:
     """Every item that falls in the range, with the project it is filed under (None for none)."""
     view = store.read()
-    here = zone(cfg)
-    today = now.astimezone(here).date()
     found: list[tuple[str | None, Item]] = []
-    for item in agenda(store, cfg, now, through=last, start=first):
-        if item.cancelled or not item.days:
-            continue
-        kept = item.snapshot if item.own else item.entry
-        record = view.get("event", kept) if kept else None
-        project = _first_project(view, record) if record is not None else None
-        if project is None:
-            project = side_of_agenda_item(view, cfg, item)
-        entry = entry_on(cfg, item, item.days[0])
-        found.append((project, Item("entry", item.snapshot, item.title, item.days[0], item.days[-1], entry=entry)))
-    for a in view.list("action"):
-        data = a.data
-        if data.get("status") not in ("open", "done") or not data.get("due"):
-            continue
-        done = data["status"] == "done"
-        if not done and data.get("due_check"):
-            continue  # a date still to be checked is not a deadline
-        due = date.fromisoformat(str(data["due"]))
-        state: State = (
-            "done"
-            if done
-            else "overdue"
-            if overdue_day(view, data, today, here=here, pm=cfg.workspace.user.person)
-            else "open"
-        )
-        kind: Kind = "promise" if data.get("promised_to") else "todo"
-        owners = list(data.get("owners") or [])
-        if state == "overdue":
-            # Whatever is past due is one stack at today, whenever it was due; it says that day in its details.
-            if first <= today <= last:
-                found.append(
-                    (
-                        _first_project(view, a),
-                        Item(kind, a.id, data["text"], today, today, state, owners, detail=due.isoformat()),
-                    )
-                )
-            continue
-        if not first <= due <= last:
-            continue
-        found.append((_first_project(view, a), Item(kind, a.id, data["text"], due, due, state, owners)))
-    replaced = {f.data["supersedes"] for f in view.list("fact") if f.data.get("supersedes")}
-    said = to_you.speaker(view, cfg)
-    for f in view.list("fact"):
-        on = f.data.get("on")
-        if not on or f.id in replaced:
-            continue
-        day = date.fromisoformat(str(on))
-        if first <= day <= last:
-            found.append(
-                (
-                    _first_project(view, f),
-                    Item("fact", f.id, said(f.data["text"]), day, day, detail=f.data.get("on_kind")),
-                )
+    for thing in standing(store, cfg, now, first, last):
+        if thing.kind == "target":
+            project: str | None = thing.id
+        else:
+            records = [t.record for t in [thing, *thing.joined] if t.record is not None]
+            project = next((p for r in records if (p := _first_project(view, r)) is not None), None)
+            if project is None and thing.kind == "entry":
+                project = thing.side
+        # What is past due stands at today and says in its details the day it was due.
+        detail = thing.due.isoformat() if thing.state == "overdue" and thing.due else thing.day_kind
+        found.append(
+            (
+                project,
+                Item(
+                    thing.kind,
+                    thing.id,
+                    thing.title,
+                    thing.days[0],
+                    thing.days[-1],
+                    "open" if thing.state in ("on_hold", "to_check") else thing.state,
+                    thing.owners,
+                    entry_on(cfg, thing, thing.days[0]),
+                    detail,
+                    _short(cfg, thing),
+                    _must(cfg, thing),
+                ),
             )
-    for p in view.list("project"):
-        target = p.data.get("target")
-        if not target or p.data.get("area"):
-            continue
-        day = date.fromisoformat(str(target))
-        if first <= day <= last:
-            owners = [{"person": p.data["owner"]}] if p.data.get("owner") else []
-            found.append((p.id, Item("target", p.id, str(p.data.get("name") or ""), day, day, owners=owners)))
+        )
     return _folded(found)
 
 
 def _folded(found: list[tuple[str | None, Item]]) -> list[tuple[str | None, Item]]:
     """Runs of the same thing on consecutive days become one band over those days: a daily repeat (one calendar entry
-    on each day) or identical to-dos with a day (a due date repeated each day). What differs in title, project, kind or
-    state stays apart, and a thing already over several days is left as it is."""
+    on each day) or identical to-dos with a day (a due date repeated each day). What differs in title, project, kind,
+    owner or state (a date called off among them) stays apart; a thing already over several days is left as it is."""
     foldable = ("entry", "todo", "promise")
 
     def folds(p: tuple[str | None, Item]) -> bool:
@@ -207,7 +189,8 @@ def _folded(found: list[tuple[str | None, Item]]) -> list[tuple[str | None, Item
 
     def key(pair: tuple[str | None, Item]) -> tuple[Any, ...]:
         project, i = pair
-        return (project, i.kind, i.id if i.kind == "entry" else "", i.title, i.state)
+        said = (i.entry.item.cancelled, i.entry.state, str(i.entry.whose)) if i.entry is not None else ()
+        return (project, i.kind, i.id if i.kind == "entry" else "", i.title, i.state, said)
 
     kept: list[tuple[str | None, Item]] = [p for p in found if not folds(p) or p[1].start != p[1].end]
     singles = sorted((p for p in found if folds(p) and p[1].start == p[1].end), key=lambda p: (str(key(p)), p[1].start))
@@ -220,7 +203,7 @@ def _folded(found: list[tuple[str | None, Item]]) -> list[tuple[str | None, Item
             continue
         if band is not None:
             kept.append(band)
-        band = (project, Item(i.kind, i.id, i.title, i.start, i.end, i.state, i.owners, i.entry, i.detail))
+        band = (project, replace(i))
     if band is not None:
         kept.append(band)
     return kept

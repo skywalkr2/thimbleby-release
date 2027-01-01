@@ -152,7 +152,8 @@ def test_the_appearance_page_holds_light_or_dark_and_density_and_the_brand_is_in
     # step is rarely changed.
     shown = {"ui.theme", "ui.density", "ui.time_format", "ui.text_size"}
     assert {s.key for s in found if s.page == "appearance" and not s.advanced} == shown
-    more = {"ui.time_step", "ui.brand.color", "ui.brand.logo", "ui.schedule.day_starts", "ui.schedule.day_ends"}
+    more = {"ui.time_step", "ui.list_rows", "ui.brand.color", "ui.brand.logo"}
+    more |= {"ui.schedule.day_starts", "ui.schedule.day_ends"}
     assert {s.key for s in found if s.page == "appearance" and s.advanced} == more
     assert {s.key for s in found if s.topic == "appearance"} == more
 

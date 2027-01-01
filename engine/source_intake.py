@@ -694,6 +694,13 @@ def account_sources(cfg: Any, source_id: str) -> list[str]:
     return [s.id for s in cfg.watch.sources if s.id == source_id or (s.enabled and _account_of(s) == of)]
 
 
+def reach_held(view: Any, source_id: str) -> bool:
+    """Whether a source's older mail is still being looked up under a reach the person hasn't given the go for: the go
+    for what is held now covers it too (`_adopt_reach`)."""
+    waiting_read = older_read_waiting(view, source_id)
+    return bool(waiting_read) and not waiting_read.get("go") and waiting_read.get("reach") is not None
+
+
 def _adopt_reach(ws: Any, store: Any, cfg: Any, source_id: str, by: str, now: datetime) -> None:
     """The person gave the go for what a reach held (a source added after the reach was answered holds it): the read of
     older mail carries that go from now on, and the reach is kept as authorized, as the choice showed it."""

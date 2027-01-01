@@ -42,7 +42,8 @@ def stands_only_below(quote: str, text: str) -> bool:
 
 def quoted_writer(view: Any, quote: str, text: str) -> str | None:
     """The person on file who wrote words a message quotes: whose address the nearest line that opens a message, above
-    the words, holds. None when no line says, or it is nobody on file."""
+    the words, holds. None when no line says, or it is nobody on file; and when the quoted lines aren't marked as
+    quoted (">"), since somebody may have typed an answer between them, and nothing shows which words are whose."""
     from engine.contacts import all_values
 
     known = {v.casefold(): p.id for p in view.list("person") for v in all_values(p.data.get("how_to_reach"))}
@@ -56,5 +57,5 @@ def quoted_writer(view: Any, quote: str, text: str) -> str | None:
             continue
         above.append(plain)
         if in_whole_words(quote, normalize(" ".join(above))):
-            return found
+            return found if line.lstrip().startswith(">") else None
     return None

@@ -156,6 +156,9 @@ test("reminders that waited for quiet hours to end are one line with a title and
   const user = userEvent.setup();
   const calls = show([digest()], { "POST actions/ACT-2/status": () => ({ ok: "ACT-2", request: null }) });
   const row = await rowOf("Saved during quiet hours");
+  // Closed until the person opens it (S-3240).
+  expect(row.querySelector("[data-reminder]")).toBeNull();
+  await user.click(within(row).getByRole("button", { name: "Show them" }));
   expect(within(row).getByText(`Send Oren the estimate · was due ${dateAndTime("2026-10-18T21:30:00-04:00")}`)).toBeInTheDocument();
   expect(within(row).getByText(`Call the printer · was due ${dateAndTime("2026-10-19T05:00:00-04:00")}`)).toBeInTheDocument();
   await user.click(within(row).getByRole("button", { name: "Mark done: Call the printer" }));
@@ -166,6 +169,9 @@ test("a reminder in the digest can be snoozed from its own menu", async () => {
   const user = userEvent.setup();
   const calls = show([digest()], { "POST reminders/ACT-1": () => ({ changeset: "CS-5" }) });
   const row = await rowOf("Saved during quiet hours");
+  // Closed until the person opens it (S-3240).
+  expect(row.querySelector("[data-reminder]")).toBeNull();
+  await user.click(within(row).getByRole("button", { name: "Show them" }));
   const first = row.querySelector<HTMLElement>('[data-reminder="ACT-1"]')!;
   await user.click(within(first).getByRole("button", { name: /More actions for/ }));
   await user.click(screen.getByRole("menuitem", { name: /^In 1 hour/ }));

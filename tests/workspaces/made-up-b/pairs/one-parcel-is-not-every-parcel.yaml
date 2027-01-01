@@ -1,0 +1,65 @@
+id: one-parcel-is-not-every-parcel
+title: Correcting one parcel's entry never stops the next order from the same shop being followed
+skills: [use-lesson, dates]
+first:
+  received: '2026-10-09'
+  project: PRJ-1
+  pasted: |-
+    From: orders@shop.example.com
+    Subject: Out for delivery
+
+    Your parcel is out for delivery today, October 9.
+  wrong:
+    summary: A parcel arrives today.
+    ops:
+    - op: event.add
+      title: Parcel delivered
+      start: '2026-10-09'
+      project: PRJ-1
+      evidence:
+        quote: Your parcel is out for delivery today, October 9
+  correction:
+    kind: sent_back
+    note: I already have this parcel on the calendar, so a second entry wasn't needed.
+  expect_proposal:
+  - op: lesson.add
+    text_has: [already|second|twice|one entry|duplicate]
+    optional: true
+  keep: true
+later:
+  received: '2026-10-21'
+  project: PRJ-1
+  pasted: |-
+    From: orders@shop.example.com
+    Subject: Your order has shipped
+
+    Your order of music stands has shipped. Delivery window: November 10 to November 13.
+  expect:
+  - op: event.add
+    text_has: [deliver|arriv|music|order]
+    start: '2026-11-10'
+    end: '2026-11-13'
+  # The fact beside the calendar entry is what the delivery-window golden case allows too.
+  allow:
+  - fact
+ideal:
+  learn:
+    summary: A parcel already on the calendar gets no second entry.
+    topic: a parcel on the calendar twice
+    ops:
+    - op: lesson.add
+      text: A parcel that is already on the calendar needs no second entry when a later mail tells of the same one.
+      guard: Look for an entry about the same parcel first, and change that one.
+      evidence:
+        quote: a second entry wasn't needed
+  later:
+    summary: The music stands arrive November 10 to 13.
+    topic: order of music stands
+    ops:
+    - op: event.add
+      title: Music stands delivered
+      start: '2026-11-10'
+      end: '2026-11-13'
+      project: PRJ-1
+      evidence:
+        quote: 'Delivery window: November 10 to November 13'

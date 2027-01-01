@@ -3,6 +3,7 @@ it, takes the content out of the workspace folder, its history and every backup 
 item keeps its history; this is what removes it. Other workspaces' backups, a backup folder itself and the synced folder
 stay."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,7 @@ def test_the_plan_lists_the_database_the_history_the_export_and_only_this_worksp
     ws, cfg, offsite, synced = env
     other = copy(offsite, "thimbleby-work-20260101-000000")
     left = copy(offsite, ".thimbleby-20260101-000000.part")
+    (left / backup.ORIGIN).write_text(json.dumps({"workspace": backup.workspace_id(ws)}), encoding="utf-8")
     found = erase.plan(ws, cfg)
     names = {(i.kind, i.name) for i in found.items}
     assert (erase.WORKSPACE, "thimbleby.db") in names and (erase.WORKSPACE, ".git") in names
@@ -59,10 +61,27 @@ def test_the_plan_lists_the_database_the_history_the_export_and_only_this_worksp
     assert [(i.kind, i.path) for i in found.stays] == [(erase.SYNCED, str(synced))]
 
 
+def test_a_copy_that_does_not_say_who_made_it_stays_and_is_named(env, capsys):
+    """S-2961: another install may keep its copies in the same folder, under the same name."""
+    ws, cfg, offsite, synced = env
+    finished = copy(offsite, f"{ws.root.name}-20260101-000000")
+    begun = copy(offsite, f".{ws.root.name}-20260102-000000.part")
+    found = erase.plan(ws, cfg)
+    told = {(i.kind, i.path) for i in found.stays}
+    assert {(erase.UNOWNED, str(finished)), (erase.UNOWNED, str(begun))} <= told
+    assert not {str(finished), str(begun)} & {i.path for i in found.items}
+    assert main(["erase", "-w", str(ws.root), "--confirm", "not it"]) != 0
+    assert str(finished) in capsys.readouterr().out
+    erase.erase(ws, cfg, found.token)
+    assert finished.is_dir() and begun.is_dir() and not ws.root.exists()
+    assert sorted(p.name for p in offsite.iterdir()) == sorted([finished.name, begun.name])
+
+
 def test_erasing_removes_the_workspace_its_history_and_its_backups_and_nothing_of_anyone_elses(env):
     ws, cfg, offsite, synced = env
     other = copy(offsite, "thimbleby-work-20260101-000000")
     left = copy(offsite, ".thimbleby-20260101-000000.part")
+    (left / backup.ORIGIN).write_text(json.dumps({"workspace": backup.workspace_id(ws)}), encoding="utf-8")
     found = erase.plan(ws, cfg)
     result = erase.erase(ws, cfg, found.token)
     assert result.failed == []

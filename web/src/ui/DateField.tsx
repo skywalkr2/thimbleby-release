@@ -175,12 +175,14 @@ function Day(props: DateFieldProps) {
     if (!parsed) {
       if (final && props.readWords && /\p{L}/u.test(trimmed)) {
         // Words the box does not read are given to the app's reader; what it finds fills the box, and what it does not is said.
+        // Words that name no day stay in the box with the reason under it, so they can be put right; typing that went on meanwhile wins.
         void props.readWords(trimmed).then((day) => {
+          if (input.current && input.current.value.trim() !== trimmed) return;
           if (day) {
             send(day);
             setProblem(null);
+            setDraft(null);
           } else setProblem("invalid");
-          setDraft(null);
         });
         return false;
       }

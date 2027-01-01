@@ -35,7 +35,7 @@ if (holdAt >= 0) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   await page.goto(`http://127.0.0.1:${port}/?token=e2e-token#today`);
-  await page.waitForFunction(() => { const m = document.getElementById("main"); return m && m.getAttribute("data-ready") === location.hash; }, undefined, { timeout: 180000 });
+  await page.waitForFunction(() => { const m = document.getElementById("main"); return m && m.getAttribute("data-ready") === location.hash.split("?", 1)[0]; }, undefined, { timeout: 180000 });
   await new Promise((done) => setTimeout(done, Number(process.argv[holdAt + 1]) * 1000));
   await ctx.close();
   await browser.close();
@@ -56,7 +56,7 @@ for (let i = 0; i < runs; i++) {
   });
   const t0 = Date.now();
   await page.goto(`http://127.0.0.1:${port}/?token=e2e-token#today`);
-  await page.waitForFunction(() => { const m = document.getElementById("main"); return m && m.getAttribute("data-ready") === location.hash; }, undefined, { timeout: 180000 });
+  await page.waitForFunction(() => { const m = document.getElementById("main"); return m && m.getAttribute("data-ready") === location.hash.split("?", 1)[0]; }, undefined, { timeout: 180000 });
   const launchReady = Date.now() - t0;
   const launchEnd = Date.now();
   const launch = await page.evaluate((FIRST) => {

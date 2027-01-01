@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from engine import schedule, today
+from engine import held_steps, schedule, today
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.applier import Context, Inputs, apply_as_person, apply_changeset, check
@@ -491,9 +491,9 @@ def test_a_dated_delivery_is_on_its_days_and_an_undated_one_is_on_none(env):
     listed = today.agenda(store, cfg, NOW, through=date(2026, 11, 2), undated=True)
     assert [i.days for i in listed] == [[date(2026, 10, 30), date(2026, 10, 31), date(2026, 11, 1)], []]
     assert listed[1].delivery["order"] == ORDER_B and listed[1].delivery["dated"] is False
-    # The schedule's days read only what is on a day.
+    # The schedule's days read only what is on a day (the workspace's own to-dos with a day stand on them too).
     days = schedule.schedule(store, cfg, NOW, date(2026, 10, 28), 6)
-    assert [e.item.delivery["carrier"] for d in days for e in d.all_day + d.timed] == [CARRIER] * 3
+    assert [e.item.delivery["carrier"] for d in days for e in d.all_day + d.timed if e.kind != "due"] == [CARRIER] * 3
 
 
 def test_the_agenda_route_carries_the_delivery(env):
@@ -686,6 +686,48 @@ def test_two_sides_with_the_same_order_number_are_two_deliveries(env):
     assert store.read().get("event", first.id).data["start"] == "2026-10-30"
     apply(env, [delivery_op("Order shipped", "--11-04", order=None)], project=work)  # no number at all: its own
     assert len(entries(store)) == 3
+
+
+def test_a_day_a_newer_mail_only_said_again_is_not_moved_by_one_between_them(env):
+    """S-2974"""
+    _, _, store = env
+    apply(env, [delivery_op("Arriving Nov 2", "--11-02")], received="2026-10-28")
+    apply(env, [delivery_op("Still Nov 2", "--11-02")], received="2026-11-01")
+    apply(env, [delivery_op("Now Nov 6", "--11-06")], received="2026-10-30")
+    assert only(store).data["start"] == "2026-11-02"
+
+
+def test_what_the_person_took_off_a_delivery_comes_back_only_with_a_question_that_names_it(env):
+    """S-2974"""
+    _, cfg, store = env
+    given = {"carrier": CARRIER, "tracking": TRACKING_A}
+    words = f"parcel {TRACKING_A} with {CARRIER}"
+    apply(env, [delivery_op(f"Shipped: {words}", "--11-02", **given)], received="2026-10-28")
+    entry = only(store)
+    fields = {"delivery": {**entry.data["delivery"], "carrier": None, "tracking": None}}
+    step = {"op": "record.edit", "record": {"kind": "event", "id": entry.id}, "fields": fields}
+    apply_as_person(store, cfg, [{**step, "read_version": entry.version}], "Neither is right")
+    again = delivery_op(f"Out for delivery: {words}", "--11-02", status="out_for_delivery", **given)
+    cs_id = apply(env, [again], received="2026-11-02")
+    assert statuses(store, cs_id) == ["held"] and only(store).data["delivery"]["tracking"] is None
+    op = store.read().get("changeset", cs_id).data["ops"][0]["op"]
+    asked = held_steps.delivery(store.read(), cfg, op, entry.id)
+    said = [(c["step"], c.get("value")) for c in (asked, *asked["comes_with"])]
+    assert said == [
+        ("delivery_tracking", TRACKING_A[-6:]),
+        ("delivery_carrier", CARRIER),
+        ("delivery_out", None),
+    ]
+
+
+def test_a_yes_to_out_for_delivery_names_the_number_that_comes_with_it(env):
+    """S-2974: an entry that never had a number gets one only with the question saying so."""
+    _, cfg, store = env
+    apply(env, [delivery_op("Shipped", "--11-02")])
+    parcel = {"order": ORDER_A, "tracking": TRACKING_A, "status": "out_for_delivery"}
+    asked = held_steps.delivery(store.read(), cfg, {"delivery": parcel, "start": "2026-11-02"}, only(store).id)
+    assert asked["step"] == "delivery_out"
+    assert [(c["step"], c["value"]) for c in asked["comes_with"]] == [("delivery_tracking", TRACKING_A[-6:])]
 
 
 def test_a_mail_received_earlier_never_overwrites_a_newer_day(env):

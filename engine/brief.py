@@ -7,12 +7,11 @@ repeat their logic. Every line is data: a kind and its values for the screen to 
 record or Today line it opens. No line reports status or progress.
 
 **The morning brief** summarises and never repeats Today. Its sections, in this order: *today* (counts that link to
-the lines Today already has: "2 things need you", "1 thing is late", "1 clash today", and a day off in the next two
-working days), *changed* overnight (what someone else did to the person's own things, and what changed in an
-invitation, a meeting that repeats in one line whatever its dates), *risk* (what Today has no line for: the person's own
-to-dos due today, the day's squeeze), and *yes* (a
-reminder offered, and what the attention rules saved for the brief). An empty section is left out and a quiet day is
-one line.
+the lines Today already has: "2 things need you", "1 thing is late", "3 to-dos are due today", "1 clash today", and a
+day off in the next two working days), *changed* overnight (what someone else did to the person's own things, and what
+changed in an invitation, a meeting that repeats in one line whatever its dates), *risk* (what Today has no line for:
+a to-do due today whose line was put off, the day's squeeze), and *yes* (a reminder offered, and what the attention
+rules saved for the brief). An empty section is left out and a quiet day is one line.
 
 **The evening wrap-up** has *tomorrow* (a day off tomorrow), *done* today (credited to whoever did it), *moved* (a
 date moved ahead today), *carried* (what is due today and still open, and one line counting the person's own to-dos
@@ -60,6 +59,7 @@ from engine import (
     suggestions,
     to_you,
     todo_changes,
+    todo_now,
     week_goals,
     week_plan,
 )
@@ -117,7 +117,7 @@ STATEMENT_OF = {
 
 #: The kinds of Today line that wait for the person's yes: a decision, a question or a held change, and a message
 #: ready to send or a reply drafted.
-YES_KINDS = ("decision", "question", "who_is", "owner", "held", "reply", "send", "nudge", "escalate")
+YES_KINDS = ("decision", "question", "who_is", "owner", "held", "endings", "reply", "send", "nudge", "escalate")
 #: Of those, the kinds whose line carries a message the assistant already wrote.
 READY_KINDS = ("send", "nudge", "escalate")
 #: What a change to an invitation says in the brief; the others (who replied, who was added) are not news.
@@ -187,6 +187,8 @@ class Line:
     related: list[Line] = field(default_factory=list)
     todo: str | None = None
     closed: bool = False
+    #: For a commitment: whether somebody said they would do it (`promises.promised`), or it was only asked for.
+    promised: bool | None = None
 
 
 def statement_of(line: Line) -> str:
@@ -231,6 +233,8 @@ class Goals:
     offer_estimate_usd: float | None = None
     can_offer: bool = False
     editable: bool = True
+    #: What became of the to-do a goal came from, for the goals it changed for, by the goal's words.
+    changed: dict[str, week_plan.Change] = field(default_factory=dict)
 
 
 @dataclass
@@ -1147,6 +1151,7 @@ def _changed(c: _Day) -> list[Line]:
             change=e.because,
             day=e.day,
             detail=e.detail,
+            state="part" if e.part else None,
             link=e.record,
         )
         if e.act == "moved" and e.record and e.record[0] == "action":
@@ -1269,6 +1274,9 @@ def _dated(c: _Day) -> list[Line]:
         and c.today <= date.fromisoformat(str(fact.data["on"])) <= last
     ]
     for told in dated_facts.one_each(c.view, c.cfg, ahead):
+        asks = dated_facts.asks(told)
+        if asks == dated_facts.NOTHING:
+            continue
         fact = max(told, key=lambda f: len(f.data["text"]))
         d = fact.data
         day = date.fromisoformat(str(d["on"]))
@@ -1279,7 +1287,8 @@ def _dated(c: _Day) -> list[Line]:
                 Line(
                     f"dated:{fact.id}",
                     "dated",
-                    change=d["on_kind"],
+                    # An offer that runs out is no deadline to meet.
+                    change="expiry" if asks == dated_facts.USE else d["on_kind"],
                     text=said(d["text"]),
                     day=day.isoformat(),
                     days=(day - c.today).days,
@@ -1358,6 +1367,7 @@ def _prepare(c: _Day) -> list[Line]:
                             person=person,
                             person_name=c.name(person),
                             change=kind,
+                            promised=item.promised,
                             state="due_before" if item.due is not None and item.due <= c.today else None,
                             day=item.due.isoformat() if item.due else None,
                             link=(item.record, item.id),
@@ -1628,11 +1638,15 @@ def _subject(line: Any) -> str | None:
 def _on_today_counts(c: _Day, risk: list[Line], yes: list[Line]) -> tuple[list[Line], list[Line], list[Line]]:
     """What Today already has a line for is counted and never listed again: the lines of `risk` and `yes` whose own
     line is on Today now leave them, and come back as one count for each kind that links to the first of those lines
-    ("2 things need you", "1 thing is late", "1 clash today"). What Today has no line for (a to-do due today, a
+    ("2 things need you", "1 thing is late", "3 to-dos are due today", "1 clash today"). What Today has no line for (a
     reminder offered, what the attention rules saved for the brief) stays listed. Returns the counts and the two
     sections without them."""
     shown = {q.key: q for q in c.queue}
     overdue = {a for q in c.queue if q.kind == "overdue" for a in q.actions}
+    # The line of a to-do due today: its own, the one that holds several, or another that is about it.
+    for_today = {
+        a: q.key for q in reversed(c.queue) if q.kind == todo_now.KIND or q.kind in todo_now.ABOUT for a in q.actions
+    }
     # What needs the person is counted by Today's lines, so a late promise whose line is one of them is that line once.
     needing = {line.queue for line in yes if line.kind == "yes" and line.change in YES_KINDS and line.queue in shown}
 
@@ -1644,6 +1658,8 @@ def _on_today_counts(c: _Day, risk: list[Line], yes: list[Line]) -> tuple[list[L
             return ("need", line.queue, line.queue) if line.queue in needing else ("late", line.queue, line.link[1])
         if line.kind == "own_due" and line.state == "overdue" and line.link and line.link[1] in overdue:
             return "late", "overdue", line.link[1]
+        if line.kind == "own_due" and line.state == "today" and line.link and line.link[1] in for_today:
+            return "due", for_today[line.link[1]], line.link[1]
         if line.kind == "clash" and c.today_clash(line.key) in shown:
             # Linked by the clash's own key, which Today's line for its run holds: never by a key that names a meeting
             # the brief left out.
@@ -1676,7 +1692,7 @@ def _on_today_counts(c: _Day, risk: list[Line], yes: list[Line]) -> tuple[list[L
             queue=counted[kind][1],
             subjects=named if kind == "need" else [],
         )
-        for kind in ("need", "late", "clash")
+        for kind in ("need", "late", "due", "clash")
         if kind in counted
     ]
     return counts, keep[0], keep[1]
@@ -1925,6 +1941,9 @@ def _monday(c: _Day) -> Brief:
         offer.state if offer else "none",
         offer.estimate_usd if offer else None,
         offer.can_ask if offer else False,
+    )
+    goals.changed = week_plan.changes(
+        c.view, c.cfg, week_plan.plan_of(c.view, c.pm, c.first), [*goals.goals, *goals.proposed]
     )
     return Brief(
         "monday",

@@ -415,6 +415,18 @@ def test_nothing_unseen_means_no_line_and_a_day_of_changes_is_one_line_with_coun
     assert line.outcome == {"added": 1, "moved": 1}
 
 
+def test_on_the_day_the_app_is_set_up_the_line_never_speaks_of_yesterday(env, monkeypatch):
+    """S-3120"""
+    import engine.storage.store as storage
+
+    ws, cfg, store = env
+    a_day(env)
+    for began, state in ((NOW, "first_day"), (NOW - timedelta(days=1), None), (None, None)):
+        found = began.isoformat() if began else None
+        monkeypatch.setattr(storage.Tx, "ledger_began", lambda _self, at=found: at)
+        assert line_of(env).state == state
+
+
 def test_two_unseen_entries_make_the_line_with_a_count_of_two(env):
     """The reviewer's two-entry case: two things done on the person's behalf are one line on Today that says two."""
     ws, cfg, store = env
@@ -770,10 +782,6 @@ def test_an_empty_day_serves_an_empty_list(api):
     assert api.post("/api/since-yesterday/seen", json={"until": body["as_of"]}).status_code == 200
 
 
-def test_the_list_names_how_many_rows_a_day_shows_before_show_more(api):
-    assert api.get("/api/since-yesterday").json()["rows_shown"] == api.cfg.ui.since_rows_shown == 25
-
-
 # ---- the reads the list makes (S-0834) -------------------------------------------------------------------------------
 
 
@@ -848,6 +856,21 @@ On Mon, Dec 28, 2026 at 9:14 AM {writer} wrote:
 > We don't offer a full transfer of the rights.
 > Kind regards
 """
+
+
+def test_words_in_a_quoted_message_with_no_marks_are_credited_to_nobody(env):
+    """S-3221: where the quoted lines carry no mark, the person may have typed between them, so no one is named."""
+    ws, cfg, store = env
+    with store.transaction() as tx:
+        tx.create("person", {"full_name": "Maud Orrin", "how_to_reach": {"email": ["maud@example.com"]}}, _TEST)
+    text = REPLY.format(mine="See below.", writer="Maud Orrin <maud@example.com>").replace("\n> ", "\n")
+    source = a_source(store, author="me@example.com", by_you=True)
+    (ws.sources_dir / f"{'0' * 64}.txt").write_text(text, encoding="utf-8", newline="")
+    quote = "We don't offer a full transfer of the rights."
+    news = {"op": "action.news", "id": THEIRS["id"], "text": "They don't offer it", "evidence": {"quote": quote}}
+    apply_at(env, [news], NOW, quote_in=text, source=source)
+    entry = next(e for e in entries(env).entries if e.quote and "transfer" in e.quote)
+    assert (entry.by_you, entry.said_by) == (False, None)
 
 
 @pytest.mark.parametrize(

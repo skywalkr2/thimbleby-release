@@ -22,7 +22,9 @@ _THEIRS_AND_HELD = {"question.mark_sent", "question.update", "question.keep_open
 NEVER_HELD = (PERSON_ONLY_OPS - _THEIRS_AND_HELD) | ACT_PUBLISHER_OPS | ACT_PERSON_OPS
 #: The ops whose own label is the whole of what there is to ask: they keep a list the assistant made, or put its own
 #: reminder on the calendar, and change nothing the person wrote.
-LABELLED = frozenset({"week.read", "week.goals", "area.offer", "person.offer", "reminder.entry", "request.needs_side"})
+LABELLED = frozenset(
+    {"week.read", "week.goals", "area.offer", "person.offer", "reminder.entry", "request.needs_side", "fact.join"}
+)
 
 #: The fields of a record that name another record, with the kind they name.
 _NAMES = {"event": "event", "series": "series", "parent": "project", "project": "project", "org": "organization"}
@@ -76,6 +78,9 @@ def _set(view: Any, people: Any, kind: str, record_id: Any, field: str, value: A
     about = _item(view, kind, record_id)
     if about is None:
         return None
+    if (kind, field) == ("person", "org") and value and not _data(view, kind, record_id).get(field):
+        about["item"] = people.name(record_id)
+        return {"step": "works_for", **about, "value": value_of(view, people, field, value)}
     new = value_of(view, people, field, value)
     now = value_of(view, people, field, _data(view, kind, record_id).get(field))
     unsaid = new is None and value not in (None, "", [])  # a value with no words of its own
@@ -120,6 +125,26 @@ def _update(kind: str) -> Callable[..., dict[str, Any] | None]:
         return {"step": "applies", **about} if named == ["applies_to"] else {"step": "edit", **about, "field": named[0]}
 
     return shape
+
+
+def _relearn(view: Any, people: Any, op: dict[str, Any]) -> dict[str, Any] | None:
+    """A lesson that would say something else from now on: one question for its words, the check it makes and what it
+    applies to, asked by the new words, since those are what the person decides on."""
+    about = _item(view, "lesson", op.get("id"))
+    if about is None:
+        return None
+    had = _data(view, "lesson", op.get("id"))
+    found = [
+        {**about, "step": step, "item": _line(op[name]), "from_value": _line(had.get(name)) or None}
+        for name, step in (("text", "relearn"), ("guard", "relearn_check"))
+        if op.get(name)
+    ]
+    if op.get("applies_to") is not None:
+        found.append({"step": "applies", **about})
+    if not found:
+        return None
+    first, *others = found
+    return {**first, "comes_with": [{"ask": STEP, **o} for o in others]} if others else first
 
 
 def _question(view: Any, people: Any, op: dict[str, Any]) -> dict[str, Any] | None:
@@ -209,6 +234,14 @@ def delivery(view: Any, cfg: Any, op: dict[str, Any], entry_id: str | None) -> d
         changes.append({"step": "event_move", "value": start, "from_value": before})
     if new.get("status") != kept.get("status") and new.get("status") in ("out_for_delivery", "arrived"):
         changes.append({"step": f"delivery_{'arrived' if new['status'] == 'arrived' else 'out'}"})
+    # What the entry has none of is said as well: first when the person had taken another off, which is why it asks.
+    gone = deliveries.taken_out(view, entry)
+    for part in ("carrier", "order", "tracking"):
+        given = new.get(part)
+        if kept.get(part) or not given:
+            continue
+        value = _line(given) if part == "carrier" else _ending_in(given)
+        changes.insert(0 if part in gone else len(changes), {"step": f"delivery_{part}", "value": value})
     if not changes:
         return {**about, "step": "edit", "field": "delivery"}
     first, *others = ({**about, **change} for change in changes)
@@ -384,7 +417,7 @@ SHAPES: dict[str, Callable[[Any, Any, dict[str, Any]], dict[str, Any] | None]] =
     "glossary.add": _new("learn"),
     "routing.add": _new("learn"),
     "style.add": _new("learn"),
-    "lesson.update": _update("lesson"),
+    "lesson.update": _relearn,
     "glossary.update": _update("glossary_entry"),
     "knowledge.retire": _retire,
     "act.draft": _draft,
@@ -397,6 +430,7 @@ STEPS = frozenset(
         "set",
         "clear",
         "edit",
+        "works_for",
         "applies",
         "event_add",
         "event_move",
@@ -447,6 +481,8 @@ STEPS = frozenset(
         "rule_retire",
         "report",
         "learn",
+        "relearn",
+        "relearn_check",
         "forget",
         "draft",
         "draft_to",
@@ -478,7 +514,6 @@ def _named_label(op: dict[str, Any]) -> str:
 #: The ops that carry several things the person may answer apart, each as the fields that go together.
 _PARTS: dict[str, tuple[tuple[str, ...], ...]] = {
     "question.update": (("title",), ("text",)),
-    "lesson.update": (("text",), ("guard",), ("applies_to",)),
     "glossary.update": (("text", "meaning"), ("confidence",), ("project",), ("id_patterns",), ("applies_to",)),
 }
 

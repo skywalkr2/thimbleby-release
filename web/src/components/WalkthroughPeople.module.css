@@ -17,4 +17,10 @@
 :global([data-narrow]) .addButton, :global([data-narrow]) .addButton > button { width: 100%; min-height: var(--tap-min); }
 /* A listed person's row: the list that says how they relate (when it is not said) and Remove, side by side on the row's right. */
 .rowActs { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); min-width: 0; }
-.rowActs [data-ui="select"] { width: 11rem; max-width: 100%; flex: 0 0 auto; }
+/* Wide enough for its longest question, "Who they are to you…", whole. */
+.rowActs [data-ui="select"] { width: 13rem; max-width: 100%; flex: 0 0 auto; }
+/* On a phone the two lists share the row's width, one under the other, with Remove beside the second. */
+:global([data-narrow]) .rowActs { width: 100%; justify-content: flex-start; }
+:global([data-narrow]) .rowActs [data-ui="select"] { width: auto; flex: 1 1 13rem; }
+.listed > h3 { margin: 0 0 var(--space-3); }
+.listed + .listed { margin-top: var(--space-5); }

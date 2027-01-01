@@ -201,6 +201,8 @@ test("reading: held is waiting, older mail waiting for the person's choice is th
   expect(readingState(null, undefined)).toBe("ok");
   expect(readingState(read({}), { phase: "complete", held: [] })).toBe("ok");
   expect(readingState(read({ older_waits: true }), { phase: "complete" })).toBe("choice");
+  // Once they said "Not now" the choice stands in Connections and nothing tells them of it (S-3120).
+  expect(readingState(read({ older_waits: true, full_read_later: true }), { phase: "complete" })).toBe("ok");
   // A source the person left at From now on never waits for a choice.
   expect(readingState(read({ older_waits: true, from_now_on: "2026-10-19" }), { phase: "complete" })).toBe("ok");
   expect(readingState(read({}), { phase: "reading" })).toBe("behind");

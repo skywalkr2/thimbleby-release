@@ -2,7 +2,7 @@
 // 7.7). The title is the item as a question with the item named in quotes; the primary button names what it does, and the
 // other answer is as specific, so nobody has to read the title again to know what they are agreeing to.
 import type { S } from "./api";
-import { clockDay, clockTime, day, dayWithYear, wallWhen, writtenTime } from "./dates";
+import { addDays, clockDay, clockTime, day, dayWithYear, wallWhen, writtenTime } from "./dates";
 import { reachSentences } from "./rule-reach";
 import { draftsNotes, notesWords } from "./drop-notes";
 import { answerTitle, fullTitle, shortTitle } from "./title-dates";
@@ -49,6 +49,28 @@ export function factDay(kind: string | null | undefined, value: string | null | 
   return kind && YEARS_AWAY.has(kind) ? dayWithYear(value) : day(value);
 }
 
+/** What happens on a day, in the assistant's few words, and then the day once: "Your library card ends today", "Renew your library card by
+ * Thu, Jan 7". Words that already lead into the day take no second "on". */
+export function plainDay(what: string, due: string, now: string, t: T): string {
+  const said = what.replace(new RegExp(`\\s(?:${t("queue.dated.plain.on")})$`, "iu"), "");
+  if (due === now || due === addDays(now, 1)) return t(due === now ? "queue.dated.plain.today" : "queue.dated.plain.tomorrow", { what: said });
+  return t(leadsToDay(said, t) ? "queue.dated.plain.led" : "queue.dated.plain.day", { what: said, date: day(due) });
+}
+
+/** Whether words already lead into a day ("Renew your library card by"), as what the person has to do does. */
+const leadsToDay = (what: string, t: T) => new RegExp(`\\s(?:${t("queue.dated.plain.leads")})$`, "iu").test(what);
+
+/** What a day asks of the person, under its plain words: nothing, something, or no word when the line says it already. */
+export function dayTodo(line: { asks?: string | null; state?: string | null; plain?: string | null }, t: T): string | undefined {
+  if (line.asks === "use") return t(line.state === "bill" ? "queue.dated.todo.check" : "queue.dated.todo.use");
+  return line.asks === "act" && line.plain && !leadsToDay(line.plain, t) ? t(line.state === "expiry" ? "queue.dated.todo.act.expiry" : "queue.dated.todo.act") : undefined;
+}
+
+/** A text without a bracketed item, order or booking number, which says nothing to a person reading a list. */
+export function withoutNumbers(text: string): string {
+  return text.replace(/\s*\([^()]*\d{6,}[^()]*\)/gu, "");
+}
+
 /** A day found in a message, as the question or as what yes does: what is due and to whom, or the message it is in. Its own sentence, which can be
  * a line of an invoice, only when nothing says where it came from. */
 function factDate(held: S["HeldAsk"], part: "q" | "will", t: T): string {
@@ -79,10 +101,15 @@ const FULLER: Record<string, Partial<Record<"q" | "k" | "will", "value" | "from_
   set: { will: "from_value" },
   set_long: { will: "from_value" },
   clear: { will: "from_value" },
+  relearn: { will: "from_value" },
+  relearn_check: { will: "from_value" },
   event_add: { q: "value", will: "value" },
   event_move: { k: "from_value", will: "from_value" },
   event_end: { will: "from_value" },
   event_cancel: { q: "value" },
+  delivery_tracking: { q: "from_value", k: "from_value", will: "from_value" },
+  delivery_order: { q: "from_value", k: "from_value", will: "from_value" },
+  delivery_carrier: { q: "from_value", k: "from_value", will: "from_value" },
   series_add: { q: "value" },
   action_add: { will: "to_name" },
   unhold: { will: "value" },
@@ -111,10 +138,13 @@ function stepWords(held: S["HeldAsk"], part: "q" | "a" | "k" | "will", t: T): st
     // A value kept as a short code ("on_hold") reads as words.
     return /^[a-z]+([_-][a-z]+)+$/.test(value ?? "") ? (value ?? "").replace(/[_-]/g, " ") : spoken(value);
   };
-  // What a word means is the whole of what is asked, so it is never cut.
-  const item = step === "learn" ? fullTitle(held.item) : part === "q" ? answerTitle(held.item) : shortTitle(held.item);
-  return t(`queue.held.${part}.step.${step}${fuller && held[fuller] ? ".full" : ""}`, {
+  // What a word means, and what a lesson would say, is the whole of what is asked, so it is never cut.
+  const item = step === "learn" || step === "relearn" || step === "relearn_check" ? fullTitle(held.item) : part === "q" ? answerTitle(held.item) : shortTitle(held.item);
+  // A new project says which side it would go on, or that it would be on none yet; one kept by a person with one side says neither.
+  const onSide = step !== "project_add" || held.side_name == null || (part !== "q" && part !== "will") ? "" : held.side_name ? ".on" : part === "will" ? ".no_side" : "";
+  return t(`queue.held.${part}.step.${step}${onSide || (fuller && held[fuller] ? ".full" : "")}`, {
     item,
+    side: held.side_name ?? "",
     field: named === `queue.held.field.${field}` ? field.replace(/_/g, " ") : named,
     value: words(held.value),
     from: words(held.from_value),
@@ -170,6 +200,8 @@ export function heldTitle(held: S["HeldAsk"], t: T): string {
       return factDate(held, "q", t);
     case "organization":
       return t("queue.held.q.organization", { item });
+    case "project_side":
+      return t("queue.held.q.project_side", { item });
     case "contact":
       return t("queue.held.q.contact", { kind: held.detail_kind ?? "", name: held.item });
     case "relation":
@@ -257,6 +289,8 @@ function whatYesDoes(held: S["HeldAsk"], t: T, tn: Tn): string {
       return factDate(held, "will", t);
     case "organization":
       return t("queue.held.will.organization", { item });
+    case "project_side":
+      return t("queue.held.will.project_side", { item });
     case "contact":
     case "relation":
     case "sender":
@@ -310,6 +344,8 @@ export function heldAnswers(held: S["HeldAsk"], t: T): { primary: string; other:
       return { primary: t("queue.held.a.fact_date"), other: t("queue.held.k.fact_date") };
     case "organization":
       return { primary: t("queue.held.a.organization"), other: "" };
+    case "project_side":
+      return { primary: "", other: t("queue.held.k.step.project_add") };
     case "contact":
     case "relation":
     case "sender":

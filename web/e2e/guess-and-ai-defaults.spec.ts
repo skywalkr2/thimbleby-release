@@ -33,8 +33,8 @@ test.describe("guess and AI defaults", () => {
     });
     await openScreen(page, "work/open");
     const guess = page.locator("[data-guess]").first();
-    await expect(guess).toContainText(/, from your correction on Nov 25$|, from your correction on Nov 25 Take it back$/);
-    await expect(page.locator("[data-learned-nothing]").first()).toHaveText("Couldn't learn from this; it applies to this to-do only.");
+    await expect(guess).toContainText(/, from your correction on Nov 25(, 2026)?( Take it back)?$/);
+    await expect(page.locator("[data-learned-nothing]").first()).toHaveText("Nothing in it to learn for future to-dos.");
     expect(await widerThanWindow(page, "To-dos with a guess and a line that learned nothing")).toEqual([]);
     await guess.getByRole("button", { name: /^Take back who it goes to/ }).click();
     await expect.poll(() => taken).toBe(1);

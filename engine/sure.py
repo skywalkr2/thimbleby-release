@@ -235,6 +235,16 @@ class Reader:
             for clause, sentence in self._clauses(kind, record_id)
         )
 
+    def of_it_alone(self, kind: str, record_id: str, text: str) -> bool:
+        """Whether what was called off is the item with this text and nothing beside it: every telling word of a part
+        that says so is one of the item's own. "The lamp in order 27 was canceled" says more than "Return the rug,
+        order 27", and "Your broadband renewal was canceled" more than "Choose a broadband plan"."""
+        phrases = language_words(self.language, "called_off_words")
+        leads = [w for name in ("code_lead_words", "case_lead_words") for w in language_words(self.language, name)]
+        own = " ".join([text, *leads])
+        parts = [c for c, _ in self._clauses(kind, record_id) if endings.reading(c, self.language) == "called_off"]
+        return all(typed_note.no_more_than(_without(clause, phrases), own, self.language) for clause in parts)
+
     def over(self, kind: str, record_id: str) -> bool:
         """Whether the words say plainly that a project has ended."""
         phrases = language_words(self.language, "project_over_words")

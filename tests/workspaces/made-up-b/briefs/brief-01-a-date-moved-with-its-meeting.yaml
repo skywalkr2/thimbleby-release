@@ -15,9 +15,8 @@ then:
 expect:
   today:
   - {kind: on_today, change: need, count: 1, queue: 'send:PER-3'}
+  - {kind: on_today, change: due, count: 1, queue: 'quiet_promise:ACT-92'}
   changed:
   - {kind: moved, change: meeting, text: Send the draft deadline plan, day: '2026-10-22', link: [action, ACT-91]}
-  risk:
-  - {kind: own_due, state: today, text: Send the estimate, person: PER-3, day: '2026-10-19', days: 0, at: '12:00', link: [action, ACT-92]}
   'yes':
   - {kind: 'yes', change: reminder_offer, text: Send the draft deadline plan, day: '2026-10-21', at: '08:30', link: [action, ACT-91]}

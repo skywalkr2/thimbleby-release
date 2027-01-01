@@ -10,6 +10,7 @@ import { useAct } from "../lib/act";
 import { useOneChange } from "../lib/change-details";
 import { clockTime, day } from "../lib/dates";
 import { useKnowledgeActs } from "../lib/knowledge-acts";
+import { cut, cutGroups, usePages, type Pages } from "../lib/pages";
 import { revealOrKeep } from "../lib/reveal";
 import { useSides } from "../lib/sides";
 import { toHash, viewHref } from "../lib/views";
@@ -18,6 +19,7 @@ import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { FilteredEmpty } from "../ui/FilteredEmpty";
 import { ItemList } from "../ui/ItemList";
+import { Paged } from "../ui/Pager";
 import { Pill, type PillTone } from "../ui/Pill";
 import { Row, RowItem } from "../ui/Row";
 import { RowList } from "../ui/RowList";
@@ -53,10 +55,12 @@ function useSideName(): (side: string | null | undefined) => string {
   };
 }
 
-export function HandledWork(props: { data: S["HandledWorkView"]; query: string; onClear: () => void; showAll: () => void; sideNamed: string | null }) {
+/** How many results the list holds, for its pages. */
+export const resultsIn = (data: S["HandledWorkView"] | undefined): number => (data?.days ?? []).reduce((n, d) => n + d.items.length, 0);
+
+export function HandledWork(props: { data: S["HandledWorkView"]; pages: Pages; query: string; onClear: () => void; showAll: () => void; sideNamed: string | null }) {
   const { t, tn } = useWords();
   const { data, query } = props;
-  const [more, setMore] = useState(0);
   const unread = data.unread;
   const total = data.days.reduce((n, d) => n + d.count, 0);
   if (total === 0 && unread.length === 0) {
@@ -68,33 +72,21 @@ export function HandledWork(props: { data: S["HandledWorkView"]; query: string; 
       <EmptyState card role="status" text={t("handled.empty.work")} />
     );
   }
-  const limit = data.page_rows + more;
-  let shown = 0;
   return (
     <div className={styles.work} data-handled-work="" data-wide-rows="">
       {unread.length > 0 && <Unread rows={unread} />}
-      {data.days.map((d) => {
-        const rows = d.items.slice(0, Math.max(0, limit - shown));
-        shown += rows.length;
-        if (rows.length === 0) return null;
-        return (
+      <Paged by={props.pages} label={t("handled.tab.work")} className={styles.work}>
+        {cutGroups(data.days.map((d) => ({ day: d.day, count: d.count, rows: d.items })), props.pages).map((d) => (
           <section key={d.day} className={styles.workGroup} data-day={d.day}>
             <h2>{t("handled.group_name", { name: day(d.day), n: d.count })}</h2>
             <RowList>
-              {rows.map((row) => (
+              {d.rows.map((row) => (
                 <ResultRow key={row.id} item={row} />
               ))}
             </RowList>
           </section>
-        );
-      })}
-      {total > limit && (
-        <div>
-          <Button variant="quiet" onClick={() => setMore((n) => n + data.page_rows)}>
-            {t("handled.show_more", { n: total - limit })}
-          </Button>
-        </div>
-      )}
+        ))}
+      </Paged>
       <span className="sr">{tn("handled.work.listed", total, { n: total })}</span>
     </div>
   );
@@ -106,6 +98,7 @@ function Unread(props: { rows: S["HandledUnreadRow"][] }) {
   const { t, tn } = useWords();
   const sideName = useSideName();
   const [open, setOpen] = useState(false);
+  const pages = usePages({ total: props.rows.length, name: null });
   return (
     <section className={styles.workGroup} aria-labelledby="handled-unread-title" data-handled-unread="">
       <h2 id="handled-unread-title">{t("handled.unread.title")}</h2>
@@ -120,16 +113,21 @@ function Unread(props: { rows: S["HandledUnreadRow"][] }) {
             </Button>
           }
         />
-        {open &&
-          props.rows.map((row) => (
-            <Row
-              key={row.id}
-              aria-label={row.title}
-              title={row.title}
-              metaLines={[[row.source, sideName(row.side)].filter(Boolean).join(" · ")]}
-            />
-          ))}
       </RowList>
+      {open && (
+        <Paged by={pages} label={t("handled.unread.title")}>
+          <RowList>
+            {cut(props.rows, pages).map((row) => (
+              <Row
+                key={row.id}
+                aria-label={row.title}
+                title={row.title}
+                metaLines={[[row.source, sideName(row.side)].filter(Boolean).join(" · ")]}
+              />
+            ))}
+          </RowList>
+        </Paged>
+      )}
     </section>
   );
 }
@@ -204,7 +202,7 @@ function ResultDetail(props: { id: string; request: string; title: string }) {
   // The rerun this press asked for, until it is taken back: a second press asks nothing more.
   const [asked, setAsked] = useState<string | null>(null);
   // The steps whose learning was said to be wrong here, each with what the person said instead.
-  const [taken, setTaken] = useState<Record<number, { id: string; title: string; said: S["KnowledgeView"] | null }>>({});
+  const [taken, setTaken] = useState<Record<number, { id: string; kind?: string; title: string; said: S["KnowledgeView"] | null }>>({});
   const detail = useQuery({ queryKey: ["handled", "work-detail", props.request], queryFn: () => api.handledWorkDetail(props.request) });
   const change = useOneChange(props.request);
   if (detail.isPending || change.isPending) return <Skeleton rows={1} />;
@@ -232,13 +230,13 @@ function ResultDetail(props: { id: string; request: string; title: string }) {
     if (made) setAsked(made.request);
     setBusy(false);
   };
-  const takeOut = async (step: S["HandledWorkItem"], entry: { id: string; version: number }, title: string) => {
-    if (await acts.wrong(entry)) setTaken((now) => ({ ...now, [step.index]: { id: entry.id, title, said: null } }));
+  const takeOut = async (step: S["HandledWorkItem"], entry: { id: string; version: number; kind?: string }, title: string) => {
+    if (await acts.wrong(entry)) setTaken((now) => ({ ...now, [step.index]: { id: entry.id, kind: entry.kind, title, said: null } }));
   };
   // What was learned is taken out of use, or brought back, by its own words; every other step has Undo.
-  const back = (step: S["HandledWorkItem"], title: string): StepEnd["back"] => {
+  const back = (step: S["HandledWorkItem"], title: string, kind?: string): StepEnd["back"] => {
     if (!step.learned || !step.record || !step.version) return undefined;
-    const entry = { id: step.record, version: step.version };
+    const entry = { id: step.record, version: step.version, kind };
     if (step.ended === "not_used") return { label: t("knowledge.use"), named: t("knowledge.use_named", { text: title }), run: () => void acts.reuse(entry, true) };
     return step.ended === "taken_out"
       ? { label: t("knowledge.reuse"), named: t("knowledge.reuse_named", { text: title }), run: () => void acts.reuse(entry) }
@@ -269,7 +267,7 @@ function ResultDetail(props: { id: string; request: string; title: string }) {
           const wrong = step.ended === "taken_out" ? taken[step.index] : undefined;
           return (
             <Fragment key={op.index}>
-              <OpRow op={op} cs={cs} source={found.source ?? null} history step={{ back: back(step, op.title), ended: ended(step) }} />
+              <OpRow op={op} cs={cs} source={found.source ?? null} history step={{ back: back(step, op.title, op.record?.kind), ended: ended(step) }} />
               {wrong && (
                 <RowItem>
                   <RightInstead entry={wrong} text={wrong.title} said={wrong.said} onSaid={(said) => setTaken((now) => ({ ...now, [step.index]: { ...wrong, said } }))} />

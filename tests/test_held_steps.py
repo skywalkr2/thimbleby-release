@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 import pytest
+import time_machine
 
 from engine import held_ask, held_steps
 from engine.applier import Context, Inputs, Problem, apply_as_person, apply_changeset, release, unrelease_held
@@ -81,6 +82,7 @@ def test_every_step_the_shapes_can_give_is_one_the_screen_words():
     assert given <= set(held_steps.STEPS), given - set(held_steps.STEPS)
 
 
+@time_machine.travel("2026-10-05T15:00:00+00:00", tick=True)  # a move is asked about while the day is still to come
 def test_held_rows_name_their_record_and_show_both_values(env):
     """A mail that rewords a to-do the person made, adds notes, pauses it and moves an entry of theirs (S-1520)."""
     _, cfg, store = env

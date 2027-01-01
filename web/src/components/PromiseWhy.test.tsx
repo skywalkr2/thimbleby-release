@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { day } from "../lib/dates";
@@ -23,6 +23,7 @@ const view = (over: Partial<S["PromiseView"]> = {}): S["PromiseView"] => ({
   owners: [{ id: "PER-2", name: "Robin Sample (Print)" }],
   mine: false,
   promised_to: [{ id: "PER-1", name: "Ana Person" }],
+  promised: true,
   due: "2026-10-13",
   due_words: "by Tuesday",
   due_check: false,
@@ -60,6 +61,18 @@ test("it shows the exact words, who owes it to whom, the day with its words, whe
   expect(screen.queryByText("Check this date")).toBeNull();
 });
 
+test("the person themselves is You, never their own full name, in the rows and in the one line", async () => {
+  const mine = [{ ...people[0], is_pm: true }, ...people.slice(1)];
+  const { unmount } = show(view({ owners: [{ id: "PER-1", name: "Ana Person" }], promised_to: [{ id: "PER-3", name: "Casey Moor" }, { id: "PER-1", name: "Ana Person" }] }), { "GET people": () => mine });
+  await waitFor(() => expect(row("owner")).toHaveTextContent("You"));
+  expect(row("to")).toHaveTextContent("Casey Moor, You");
+  expect(screen.queryByText(/Ana Person/)).toBeNull();
+  unmount();
+  show(view({ owners: [{ id: "PER-2", name: "Robin Sample" }] }), { "GET people": () => mine }, { line: true });
+  expect(await screen.findByRole("button", { name: /^promised to you/ })).toBeInTheDocument();
+  expect(screen.queryByText(/Ana Person/)).toBeNull();
+});
+
 test("a said promise says who said it; a doubtful date says to check it", async () => {
   show(view({ basis: "said", said_by: "Ana Person", due_check: true }));
   await screen.findByText("I will send the floor plan by Tuesday.");
@@ -81,6 +94,16 @@ test("who owes it is a list of people with the cursor in it, and picking one cor
   await waitFor(() => expect(calls.find((c) => c.route === "POST promises/ACT-1/correct")?.body).toEqual({ read_version: 4, owner: "PER-3" }));
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-9/undo")).toBe(true));
+});
+
+test("a to-do somebody only asked for says whom it is for, never that it was promised (S-3235)", async () => {
+  show(view({ basis: null, promised: false }));
+  expect(await screen.findByRole("button", { name: "Change: For" })).toBeInTheDocument();
+  expect(screen.getByText("For", { selector: "dt" }).nextElementSibling).toHaveTextContent("Ana Person");
+  cleanup();
+  show(view({ basis: null, promised: false }), {}, { line: true });
+  expect(await screen.findByRole("button", { name: /^for Ana Person/ })).toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent(/promised/i);
 });
 
 test("promised to is a list that can say no one", async () => {
@@ -120,8 +143,8 @@ test("what was heard since is newest first, and a delivered part reads as done a
   show(
     view({
       news: [
-        { on: "2026-10-15", text: "Sent the draft", delivered: true, credited: ["Robin Sample (Print)"], quote: "the draft is attached" },
-        { on: "2026-10-12", text: "Replied but gave no date", delivered: false, credited: [], quote: null },
+        { place: 1, on: "2026-10-15", text: "Sent the draft", delivered: true, credited: ["Robin Sample (Print)"], quote: "the draft is attached" },
+        { place: 0, on: "2026-10-12", text: "Replied but gave no date", delivered: false, credited: [], quote: null },
       ],
     }),
   );
@@ -129,6 +152,23 @@ test("what was heard since is newest first, and a delivered part reads as done a
   expect(items[0]).toHaveTextContent(`${day("2026-10-15")}: Delivered: Sent the draft. Credit goes to Robin Sample (Print).`);
   expect(items[0]).toHaveTextContent("“the draft is attached”");
   expect(items[1]).toHaveTextContent(`${day("2026-10-12")}: Replied but gave no date`);
+});
+
+test("news that is about something else is taken off from its menu, with Undo; a delivered part has none (S-2996)", async () => {
+  const user = userEvent.setup();
+  const news = [
+    { place: 1, on: "2026-10-15", text: "Sent the draft", delivered: true, credited: ["Robin Sample"], quote: null },
+    { place: 0, on: "2026-10-12", text: "The lamp was sent", delivered: false, credited: [], quote: "Your lamp is on its way" },
+  ];
+  const { calls } = show(view({ news }), { "POST promises/ACT-1/news/off": () => ({ changeset: "CS-9" }), "POST changesets/CS-9/undo": () => ({ restored: [0], skipped: [] }) });
+  await screen.findByText(/The lamp was sent/);
+  expect(screen.queryByRole("button", { name: /Sent the draft/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /The lamp was sent/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "That's not about this" }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST promises/ACT-1/news/off")?.body).toEqual({ place: 0, read_version: 4 }));
+  expect(await screen.findByText("Taken off this to-do. The message is still where it came in.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-9/undo")).toBe(true));
 });
 
 test("a plain to-do has no why to show when quiet, and the words are left out when the place already shows them", async () => {

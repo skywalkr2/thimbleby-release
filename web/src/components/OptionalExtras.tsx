@@ -17,7 +17,8 @@ export function OptionalExtras(props: { onOpenPeople: () => void; onOpenAddons: 
           {t("walkthrough.extras.title")}
         </h4>
         <p className="hint">{t("walkthrough.extras.why")}</p>
-        <StepList include={(s) => s.group === "done" && !(justMe && s.id === "template")} {...props} />
+        {/* A mail add-on's own steps stand on setup's mail screen; here they have a place once setup is finished. */}
+        <StepList include={(s) => (s.group === "done" && !(justMe && s.id === "template")) || (s.group === "mail" && !!s.plugin && !s.sign_in)} {...props} />
       </section>
     </details>
   );

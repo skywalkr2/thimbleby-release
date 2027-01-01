@@ -1,18 +1,21 @@
 /* The record's facts: a 110px muted label, then the value, in 36px rows. */
 /* The rows are blocks and not a grid's tracks: WebKit keeps a track at the height it had before the window's width changed. */
 .list { margin: 0; font-size: var(--text-sm); line-height: var(--lh-sm); min-width: 0; }
-.item { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: var(--space-1) var(--space-4); align-items: baseline; min-height: 36px; padding: var(--entry-py) 0; min-width: 0; }
+.item { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: var(--space-1) var(--space-4); align-items: baseline; min-height: max(36px, var(--btn-h-sm)); padding: var(--entry-py) 0; min-width: 0; }
 .item dt { margin: 0; color: var(--text-muted); font-weight: var(--weight-regular); overflow-wrap: anywhere; }
 /* The value's parts stand under each other in a flex column, not a grid: WebKit, the engine of the Mac app's window, sizes a grid's row
    for a lone button as if its words were wrapped one by one, and leaves the rest of that height empty. */
 .item dd { margin: 0; color: var(--text); overflow-wrap: anywhere; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .item dd:empty { display: none; }
-/* A value with a button after it (Change, Add tracking): the button stands on the value's own line at its own size, and goes under
-   the value only where the two don't fit. */
-.valueLine { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-4); min-width: 0; }
-.valueLine > * { flex: 0 1 auto; min-width: 0; }
-/* A quiet button's words start at the value's own edge when it stands under the value: its side padding is taken back. */
-.valueLine > button, .valueLine > span > button { flex: none; margin-inline: calc(-1 * var(--space-2)); }
+/* A value with its Change after it: the value takes the row's width and wraps inside it, and Change stands at the row's right edge on
+   the value's first line, so every row's Change is in one place. Anything else after a value (the list or form that Change opened)
+   goes under it at the row's whole width. */
+.valueLine { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1); min-width: 0; }
+.valueLine > * { flex: 1 0 100%; min-width: 0; }
+.valueLine > :first-child { flex: 1 1 0; }
+/* Its words end at the row's edge: the quiet button's side padding is taken back, and so is the height it adds to a line of words, as
+   far as the row's own padding goes, so a row is as high with Change as without and two never reach into each other. */
+.valueLine [data-change] { flex: none; margin-inline-end: calc(-1 * var(--space-2)); margin-block: max(calc(-1 * var(--entry-py)), calc(var(--lh-sm) / 2 - var(--btn-h-sm) / 2)); }
 /* A button that is the whole value ("Write a summary", "Add …") keeps its own size at the value's edge. */
 .item dd > button, .item dd > span > button { align-self: flex-start; }
 /* In a narrow place (the side panel, a phone) the label sits above its value. */

@@ -130,6 +130,24 @@ export function SearchBox(props: {
     all[Math.min(all.length - 1, Math.max(0, at + step))]?.focus();
   };
   const field = root.current?.querySelector<HTMLInputElement>("input");
+  // Words that are a question are asked, so the way to ask comes first; for other words the results do.
+  const askFirst = isQuestion(words);
+  const askRow = (
+    <li key="ask" className={styles.askItem} data-first={askFirst || undefined}>
+      <button type="button" className={styles.row} aria-describedby={words ? `${base}-hint` : undefined} onClick={() => ask()}>
+        <span className={styles.lead} aria-hidden="true">
+          <Icon name="chat" size={16} />
+        </span>
+        <span className={styles.main}>{words ? t("search.ask", { query: words }) : t("search.ask_empty")}</span>
+      </button>
+      {words && (
+        <span id={`${base}-hint`} className={styles.note}>
+          {t(enterAsks ? "search.ask.enter" : "search.ask.hint")}
+        </span>
+      )}
+    </li>
+  );
+  const nothing = words !== "" && !found.isError && !found.isFetching && rows.length === 0;
   return (
     <div
       ref={root}
@@ -177,71 +195,66 @@ export function SearchBox(props: {
         // Pressing a row keeps the cursor in the field: where a pressed button takes no focus (WebKit), the field would lose it to nothing, and
         // the list would be gone before the press ended.
         <div className={styles.drop} ref={list} onMouseDown={(e) => e.preventDefault()}>
+          {askFirst && (
+            <RowList aria-label={t("search.ask_group")} detail className={styles.results}>
+              {askRow}
+            </RowList>
+          )}
           {words && found.isError && <p className="hint">{t("search.load_failed")}</p>}
-          {words && !found.isError && !found.isFetching && rows.length === 0 && <p className={styles.none}>{t("search.none", { query: words })}</p>}
+          {nothing && <p className={styles.none}>{t("search.none", { query: words })}</p>}
           {words && rows.length > 0 && (
             <p className={styles.count} data-search-count="">
               {tn("search.count", total)}
             </p>
           )}
-          {words && !found.isError && !found.isFetching && rows.length === 0 && <p className="hint">{t("search.covers")}</p>}
-          {/* One list: the results, and the question to ask last. The question stays at the foot of the panel while the results scroll, so
-              the one paid choice is always in reach. */}
-          <RowList aria-label={t("search.results")} detail className={styles.results}>
-            {groups.flatMap((g) => [
-              <li key={`head-${g.kind}`} className={styles.groupItem}>
-                <GroupLabel as="p" count={g.rows.length}>
-                  {groupLabel(g.kind)}
-                </GroupLabel>
-              </li>,
-              ...g.rows.map((r) => (
-                <li key={`${r.kind}/${r.id}/${r.title}`}>
-                  <button type="button" className={styles.row} onClick={() => pick(r.kind, r.id)}>
-                    <span className={styles.lead} aria-hidden="true">
-                      <Icon name={KIND_ICON[r.kind] ?? "search"} size={16} />
-                    </span>
-                    <span className={styles.main}>{plain(r.title)}</span>
-                    {r.detail && <span className={styles.detail}>{plain(r.detail)}</span>}
+          {nothing && <p className="hint">{t("search.covers")}</p>}
+          {/* One list: the results, and, for words that are no question, the way to ask them last. It stays at the foot of the panel while
+              the results scroll, so the one paid choice is always in reach. */}
+          {(!askFirst || rows.length > 0) && (
+            <RowList aria-label={t("search.results")} detail className={styles.results}>
+              {groups.flatMap((g) => [
+                <li key={`head-${g.kind}`} className={styles.groupItem}>
+                  <GroupLabel as="p" count={g.rows.length}>
+                    {groupLabel(g.kind)}
+                  </GroupLabel>
+                </li>,
+                ...g.rows.map((r) => (
+                  <li key={`${r.kind}/${r.id}/${r.title}`}>
+                    <button type="button" className={styles.row} onClick={() => pick(r.kind, r.id)}>
+                      <span className={styles.lead} aria-hidden="true">
+                        <Icon name={KIND_ICON[r.kind] ?? "search"} size={16} />
+                      </span>
+                      <span className={styles.main}>{plain(r.title)}</span>
+                      {r.detail && <span className={styles.detail}>{plain(r.detail)}</span>}
+                    </button>
+                  </li>
+                )),
+                ...((totals[g.kind] ?? 0) > g.rows.length
+                  ? [
+                      <li key={`more-${g.kind}`}>
+                        <button
+                          type="button"
+                          className={styles.more}
+                          aria-label={t("search.show_all.label", { n: String(totals[g.kind]), group: groupLabel(g.kind).toLowerCase() })}
+                          onClick={() => setExpanded((was) => [...was, g.kind])}
+                        >
+                          {t("search.show_all", { n: String(totals[g.kind]) })}
+                        </button>
+                      </li>,
+                    ]
+                  : []),
+              ])}
+              {words && !found.isError && !found.isFetching && rows.length > 0 && (
+                <li className={styles.covers}>
+                  <button type="button" className={styles.coversLink} aria-expanded={coversOpen} onClick={() => setCoversOpen((o) => !o)}>
+                    {t("search.covers_link")}
                   </button>
+                  {coversOpen && <p className="hint">{t("search.covers")}</p>}
                 </li>
-              )),
-              ...((totals[g.kind] ?? 0) > g.rows.length
-                ? [
-                    <li key={`more-${g.kind}`}>
-                      <button
-                        type="button"
-                        className={styles.more}
-                        aria-label={t("search.show_all.label", { n: String(totals[g.kind]), group: groupLabel(g.kind).toLowerCase() })}
-                        onClick={() => setExpanded((was) => [...was, g.kind])}
-                      >
-                        {t("search.show_all", { n: String(totals[g.kind]) })}
-                      </button>
-                    </li>,
-                  ]
-                : []),
-            ])}
-            {words && !found.isError && !found.isFetching && rows.length > 0 && (
-              <li className={styles.covers}>
-                <button type="button" className={styles.coversLink} aria-expanded={coversOpen} onClick={() => setCoversOpen((o) => !o)}>
-                  {t("search.covers_link")}
-                </button>
-                {coversOpen && <p className="hint">{t("search.covers")}</p>}
-              </li>
-            )}
-            <li className={styles.askItem}>
-              <button type="button" className={styles.row} aria-describedby={words ? `${base}-hint` : undefined} onClick={() => ask()}>
-                <span className={styles.lead} aria-hidden="true">
-                  <Icon name="chat" size={16} />
-                </span>
-                <span className={styles.main}>{words ? t("search.ask", { query: words }) : t("search.ask_empty")}</span>
-              </button>
-              {words && (
-                <span id={`${base}-hint`} className={styles.note}>
-                  {t(enterAsks ? "search.ask.enter" : "search.ask.hint")}
-                </span>
               )}
-            </li>
-          </RowList>
+              {!askFirst && askRow}
+            </RowList>
+          )}
         </div>
       )}
     </div>

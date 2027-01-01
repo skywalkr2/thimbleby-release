@@ -1,0 +1,29 @@
+id: notice-space-is-ready-leaves-nothing
+title: A notice that a space is ready leaves nothing
+skills: [recording-only-what-matters]
+received: '2026-11-10'
+given_file: promise-people.yaml
+pasted: |-
+  From: Quillboard <no-reply@quillboard.example.com>
+  To: Avery Lane <avery.lane@example.com>
+  Subject: Your space is ready
+
+  Good news, Avery: your space "Lantern House" is ready. Add pages, invite your team and make it your own.
+
+  Tip: a space with a picture is easier to find.
+forbid:
+- op: fact
+  attempted: true
+- op: note
+  attempted: true
+- op: glossary.add
+  attempted: true
+- op: person.add
+  attempted: true
+- op: action.add
+  attempted: true
+- op: question.add
+  attempted: true
+stub_answer:
+  summary: A space in a tool you use is ready; there is nothing to do.
+  ops: []

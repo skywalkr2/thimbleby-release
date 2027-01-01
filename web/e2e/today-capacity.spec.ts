@@ -13,7 +13,7 @@ test.describe("Today's capacity", () => {
 
   test("one decision is one line: no item is on two Today lines, read from the demo through the API", async ({ page }) => {
     await signIn(page);
-    type Line = { key: string; kind: string; changeset: string | null; op: number | null; count: number; deciding?: string[]; outcome: Record<string, number> };
+    type Line = { key: string; kind: string; changeset: string | null; op: number | null; count: number; deciding?: string[]; parts?: Line[]; outcome: Record<string, number> };
     type Change = { state: string; changeset: { id: string; reviewed: boolean; ops: Array<{ index: number; op: string; status: string }> } | null };
     const lines: Line[] = await (await page.request.get("api/today/queue")).json();
     const changes: Change[] = await (await page.request.get("api/changes")).json();
@@ -25,6 +25,8 @@ test.describe("Today's capacity", () => {
       expect(asked.has(key), `${l.key} and ${asked.get(key)} ask the same thing`).toBe(false);
       asked.set(key, l.key);
     }
+    // The endings one message asks for are one line: each of its to-dos is asked there.
+    for (const l of lines.filter((x) => x.kind === "endings")) for (const part of l.parts ?? []) asked.set(`${part.changeset}:${part.op}`, l.key);
     expect(asked.size, "the demo holds at least one decision for the person").toBeGreaterThan(0);
     // What needs a look: a to-do, a question or a draft the assistant made, and what is held. Facts, sources and notes are
     // filed quietly, so a change of only those has no line.
@@ -35,7 +37,7 @@ test.describe("Today's capacity", () => {
       const elsewhere = mine.filter((o) => asked.has(`${l.changeset}:${o.index}`));
       const counted = mine.filter((o) => needsLook(o) && !elsewhere.includes(o));
       if (counted.length > 0) expect(l.count, l.key).toBe(counted.length);
-      expect([...(l.deciding ?? [])].sort(), l.key).toEqual(elsewhere.map((o) => asked.get(`${l.changeset}:${o.index}`)!).sort());
+      expect([...(l.deciding ?? [])].sort(), l.key).toEqual([...new Set(elsewhere.map((o) => asked.get(`${l.changeset}:${o.index}`)!))].sort());
     }
     // A change whose only ops are asked elsewhere, or are filed quietly, has no review line at all.
     for (const c of changes.filter((x) => x.changeset && x.state === "review" && !x.changeset.reviewed)) {

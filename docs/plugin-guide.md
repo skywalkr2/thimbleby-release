@@ -782,6 +782,23 @@ Previews may be: `image/gif`, `image/jpeg`, `image/png`, `image/webp`, `text/pla
 
 Core ops an action may propose: `act.draft`, `action.close`, `action.drop`, `action.hold`, `action.move`, `action.owners`, `action.part`, `action.repeat`, `action.reply`, `action.unhold`, `agenda.add`, `answer`, `list.add`, `list.merge`, `list.rename`, `list.retire`, `mail.restore`, `note`, `person.add`, `person.join`, `person.leave`, `person.membership`, `project.add`, `question.add`, `question.ask_again`, `question.drop`, `question.mark_sent`, `question.move`, `question.update`, `record.delete`, `record.edit`, `record.log`, `record.set`, `report.draft`, `rule.add`, `rule.retire`, `setting.propose`, `source.widen`, `stage.move`, `text.copy`, `text.edit`, `text.propose`, `view.add`, `view.remove`, `view.set`, `watch.accept_copy`, `work.draft`.
 
+`record.edit` and `record.delete` reach this plugin's own records and the kinds of the core below, and an edit only the fields named beside each. Any other kind or field is refused, and so is another plugin's record; of the messages only one that is still a draft can be removed.
+
+| Kind | Fields an action may edit |
+|---|---|
+| `act` | `parts` |
+| `action` | `due`, `due_check`, `due_words`, `effort_minutes`, `event`, `lead_days`, `notes`, `project`, `remind_at`, `series`, `text` |
+| `event` | `alarm_minutes`, `end`, `exceptions`, `free`, `notes`, `people`, `prep`, `project`, `reminder`, `repeat`, `role`, `series`, `start`, `title`, `where`, `window` |
+| `fact` | `as_of`, `event`, `key`, `on`, `on_kind`, `on_line`, `project`, `remind_at`, `series`, `text` |
+| `file` | `meta`, `name`, `project` |
+| `note` | `project`, `text` |
+| `organization` | `aliases`, `name`, `notes` |
+| `person` | `aliases`, `away`, `first_name`, `full_name`, `how_to_reach`, `org`, `role`, `team`, `why_they_matter` |
+| `project` | `aliases`, `group`, `holidays`, `language`, `links`, `log`, `name`, `organization`, `owner`, `phase`, `priority`, `roles`, `status`, `summary`, `tags`, `target` |
+| `question` | `event`, `links`, `needed_by`, `options`, `series`, `text`, `title` |
+| `series` | `project`, `repeats`, `title` |
+| `team` | `aliases`, `days_off`, `holiday_calendar`, `members`, `name`, `working_days` |
+
 ## AI task kinds
 
 Registered with `registrar.task_kind` (see Registering). A task kind with a `packet` function returns what each run sees:
@@ -1543,6 +1560,7 @@ Someone the workspace works with or tracks. Added by `person.add`; role, org, wh
 | `alias_sides[].name` | str | required | The name, as it is among their names. |
 | `alias_sides[].side` | str | required | The side, as the id of its top-level project. |
 | `unlisted` | bool | `False` | Kept only so that what they owe has someone to be on: an address the person wrote to with no name known for it, or a business. People leaves them out; naming them there puts them among the people. |
+| `stands_for` | str \| None | `None` | For an entry kept only so that what a company owes has someone to be on: the id of the organization it is. The person sees that organization, never this entry; one they took off their list is still named here, so it is not put back. |
 | `added_after` | int \| None | `None` | How many messages the person had sent them when the assistant added them by itself. Empty for everyone the person added, named or said yes to. |
 | `seen_at` | date \| None | `None` | The day the person first opened or changed an entry the assistant added; until then it is new. |
 | `role` | str \| None | `None` | Their job or part in the work, in plain words. |
@@ -1600,6 +1618,7 @@ A company, client, supplier or other body people work for (design 5.1). Its name
 | `side` | str \| None | `None` | The side (the id of its top project) this organization belongs to, when one of the same name exists on another side: two organizations of one name on different sides stay two records. None for one that is not placed on a side (every organization an older workspace holds). |
 | `aliases` | list[str] | `[]` | Other names that mean this organization. |
 | `notes` | str \| None | `None` | Anything worth knowing about it, in plain words. |
+| `same_as` | str \| None | `None` | Set only on a removed entry: the id of the organization it turned out to be a second entry for (`organization.same`). What still names this entry's id means that organization. |
 
 ### `team` (TEAM-n)
 
@@ -1727,6 +1746,11 @@ Something a person will do. Added by `action.add`, closed by `action.close`, dro
 | `due_words` | str \| None | `None` | The exact words its due date was read from. |
 | `due_check` | bool | `False` | The rules' reading of `due_words` is uncertain, so the person checks the date. |
 | `due_event` | str \| None | `None` | The calendar entry it is due at: its date follows the entry's when the entry moves. |
+| `cant_wait` | CantWait \| None | see below | The words of a message that say this can't wait, when a person asks it of the person with no day. Set only when the to-do is added. It gives the to-do a line on Today until it has a day, and nothing else: nothing is sent, paid, moved or done sooner because of it. |
+| `cant_wait.source` | str | required | The id of the source the words come from, or "note" for the person's own note. |
+| `cant_wait.quote` | str | required | The exact words, as they appear in that source. |
+| `cant_wait.by` | str \| None | `None` | The id of the person who says so; none when nobody known wrote it. |
+| `cant_wait.sender` | str \| None | `None` | The sender's name as the message writes it, when nobody known has it. |
 | `proposed_event` | str \| None | `None` | A calendar entry on its day whose title and its words contain one another, proposed for the person to tie it to; nothing follows the entry until they say yes, which sets `due_event`. |
 | `due_by_person` | bool | `False` | Its date came from the person's own words, so another source's date doesn't replace it. |
 | `also_said` | list[Evidence] | `[]` | Other sources that said the same promise, each with its words; one promise, every quote kept. |
@@ -1779,6 +1803,7 @@ A question for a person; a decision is a question to the person. Added by `quest
 | `held_for.on` | date \| None | `None` | The day to send it, when it waits for a date. |
 | `held_for.since` | date \| None | `None` | The day it was held, set when it is; a series is read from this day on. |
 | `held_for.words` | str \| None | `None` | What the person typed to put it off, word for word, when their own words did. |
+| `held_for.waits` | bool | `False` | The words say what has to happen before it can be answered, so news of that ends the hold before its day. |
 | `status` | Literal['open', 'sent', 'answered', 'dropped'] | `'open'` | open: not yet sent. sent: marked as sent, waiting for an answer. answered: closed with an answer. dropped: closed without one. |
 | `sent_at` | datetime \| None | `None` | When it was marked as sent. |
 | `followed_up` | list[date] | `[]` | The days the person was chased about it after it went out, oldest first. A chase restarts the wait for an answer and never changes when the question was first sent (`sent_at`). |
@@ -1866,6 +1891,7 @@ A unit of work for the assistant. The engine creates it when something is handed
 | `spend_cap_usd` | float \| None | `None` | The most the request may spend in all under the person's go: what it had spent before the go plus the high figure; none until the first dispatch after a go. |
 | `note` | str \| None | `None` | The person's own words that came with the request. |
 | `note_brought` | bool | `False` | The note holds words the person pasted and handed in as their own. It is their note, and a step from it that reaches further than the work (a rule, trust, money, deleting) waits for their yes. |
+| `typed_since` | str \| None | `None` | What the person typed when they sent the work back, with nothing pasted into it: theirs even when the note it was added to held pasted words. |
 | `person_note` | str \| None | `None` | The person's own words added to work an outside input started (bringing a set-aside mail in): theirs, so trusted, while the input stays outside. |
 | `earlier_note` | str \| None | `None` | For work done again that the person didn't start (an add-on, a schedule or an outside input did): the note that work had. It isn't the person's words, so it is always shown as from outside; `note` holds only what the person said. |
 | `about_items` | list[str] | `[]` | For work sent back over single items: the titles of those items, so the new run knows which ones the person's note is about. The person didn't write them, so they are shown as data beside the note, never in it. |
@@ -1998,7 +2024,7 @@ What the assistant proposed for one request, how it was checked and what was app
 
 ### `fact` (FACT-n)
 
-Something recorded as true, with the words that show it. Added by `fact` and by `question.done`; never edited, except that `record.set` names the calendar entry or series it belongs to and proposes the day it is to be reminded of (which waits for the person's yes).
+Something recorded as true, with the words that show it. Added by `fact` and by `question.done`; never edited, except that `record.set` names the calendar entry or series it belongs to and proposes the day it is to be reminded of (which waits for the person's yes), and that `fact.join` gives it the sources of others that say the same.
 
 | Field | Type | Default | What it is |
 |---|---|---|---|
@@ -2019,6 +2045,14 @@ Something recorded as true, with the words that show it. Added by `fact` and by 
 | `key` | bool | `False` | True for the facts that matter most, which are always shown first. |
 | `as_of` | date \| None | `None` | The day the fact was true as of: the day the input it came from was received, unless a later input says otherwise. |
 | `supersedes` | str \| None | `None` | The id of the fact this one replaces. The older fact stays on record and is shown as replaced by this one. |
+| `more_evidence` | list[FactEvidence] | `[]` | Where else it was said: the words and the source of each repeat. |
+| `more_evidence[].quote` | str \| None | `None` | The exact words in the source that the entry rests on, as they appear there. |
+| `more_evidence[].source` | str \| None | `None` | The input the words come from, when it was saved as one. |
+| `more_evidence[].request` | str \| None | `None` | The request whose work produced the entry. |
+| `more_evidence[].signal` | str \| None | `None` | The correction the entry was learned from. |
+| `more_evidence[].changeset` | str \| None | `None` | The change the correction was about. |
+| `more_evidence[].watch` | str \| None | `None` | The watched source (its id in the settings) the message the entry was learned from was read from, when that message was not saved as an input. |
+| `more_evidence[].trust` | Literal['trusted', 'untrusted'] \| None | `None` | How far the source was trusted, for one that came with a fact joined into this one. It never changes how far the fact itself is trusted. |
 | `basis` | Literal['person', 'inferred', 'said'] \| None | `None` | Who the fact rests on. person: the person said it. inferred: the assistant worked it out, so it feeds the record only: it never closes anything, never changes a date, an owner or a routing, and never goes on anything others see. said: someone else said it (`said_by`). Empty for a fact recorded before this was kept. |
 | `said_by` | str \| None | `None` | The id of the person who said it, when `basis` is said and the input names them. |
 | `event` | str \| None | `None` | The id of the calendar entry it belongs to (the instance it sits on, for a series). |
@@ -2027,7 +2061,9 @@ Something recorded as true, with the words that show it. Added by `fact` and by 
 | `other_sender` | str \| None | `None` | An email address the person said belongs to someone else with the same name as the person it is about: mail from it is never taken as theirs, and is not asked about again. Set only by their answer. |
 | `reaches_children` | bool | `False` | True for a fact about a project that holds for the projects inside it too (a series' fact for each of its books): it goes into the packets of those projects as well. |
 | `on` | date \| None | `None` | For a dated fact: the day a deadline, renewal, expiry, warranty end or bill falls on, as the input states it. Nothing is worked out or guessed: an input that gives no full date makes no dated fact. |
-| `on_kind` | Literal['deadline', 'renewal', 'expiry', 'warranty', 'bill'] \| None | `None` | With `on`: what kind of day it is. A bill is a reminder only: no amount is kept. |
+| `on_kind` | Literal['deadline', 'renewal', 'expiry', 'warranty', 'bill', 'started', 'finished'] \| None | `None` | With `on`: what kind of day it is; started and finished are days of the project itself. A bill is a reminder only: no amount is kept. |
+| `on_asks` | Literal['act', 'use', 'nothing'] \| None | `None` | With `on`: what the day asks of the person, as the assistant read it. act: they have to do something by then. use: something of theirs runs out then that they may use and needn't (an offer, a voucher, a credit). nothing: there is nothing for them to do by then (a day the other side set for its own part, the end of what is already cancelled), so no reminder is offered and no line on Today tells of it. Empty when nobody said: the day is then told without saying that something is due. |
+| `on_line` | str \| None | `None` | With `on`: the day in a few everyday words, as the assistant says it to the person, ending so that the day can follow. Shown on Today only while every name and number in it is in the fact's own words. |
 | `numbers` | list[str] | `[]` | The order or booking numbers it is about, from its own words or the mail it came from, worked out when it is added. Facts that share one are filed on one side. Never shown. |
 | `remind_at` | AwareDatetime \| None | `None` | When to remind the person of a dated fact, as a moment with its time zone. The rules propose it from the day and the settings; it waits for the person's yes, and the person may set or move it. The reminder is a line on Today from that moment until the day has passed. |
 
@@ -2450,6 +2486,7 @@ A correction by the person, the measure of how well the assistant does. The engi
 | `corrected` | list[str] | `[]` | The ids of the questions or other records a send back of chosen items sent back, or an Undo took back, when the items made or changed records. |
 | `resolved_by` | str \| None | `None` | Set when the redo that answered this correction added nothing and instead named a question that was already open as covering what was corrected: that question's id. |
 | `learned` | list[str] | `[]` | The knowledge entries the person's own answer made (a glossary entry from "Not a project", for example): what this correction teaches is already recorded, so no learning run is queued for it. |
+| `request` | str \| None | `None` | The id of the request that works on what the person asked for, when the correction started one: what was learned stands under what came of the correction. |
 | `nothing_learned_at` | int \| None | `None` | Set when the learning run for this correction ended with nothing proposed: the version the corrected record was at then, so its row says nothing could be learned until the record changes again. |
 | `from_entry` | int \| None | `None` | For a correction recorded with the act that made it, in one step: where the ledger stood before the act. The act's own entries are the ones between that place and this record's, so its Undo puts back exactly what it changed. |
 | `at` | datetime | required | When the correction was made. |
@@ -2600,6 +2637,8 @@ The person's own plan for one week (design 6.32, the Monday briefing): the goals
 | `goals_offer` | list[GoalOffer] | `[]` | The goals the assistant offered for the week in its latest reading of what is due, promised and on the calendar. They are an offer: nothing is a goal until the person confirms it. |
 | `goals_offer[].words` | str | required | The goal, in a few plain words. |
 | `goals_offer[].source` | str \| None | `None` | The id of the to-do, promise or calendar entry it comes from. |
+| `goals_offer[].source_words` | str \| None | `None` | What that record was called when the goal was offered: one reworded since is offered in its new words. |
+| `goals_offer[].source_day` | date \| None | `None` | The day that record had when the goal was offered, so a goal can say its day changed since. |
 | `goals_offered_at` | datetime \| None | `None` | When the assistant last offered goals for the week; none before. An offer of none is one. |
 
 ### `area_offer` (AREA-n)
@@ -3370,9 +3409,10 @@ A new action: something a person will do. Owners are people (name or id); leave 
 | `reply_from` | list[str] | `[]` | The ids of the facts the answer in `reply` comes from. The person alone sees them, beside the draft. |
 | `reply_needs` | str \| None | `None` | For a reply the person owes whose answer nothing recorded holds: what they will have to add, in a few words that finish "You'll need to add ..." ('the date the proofs ship'). It never goes in `text`. |
 | `asked` | bool | `False` | True only when the user, in a message they sent, asks its reader for this. `owners` is then the one reader who was asked, as the To line gives them, and the action counts as asked on the day the message was sent, so it waits for their answer. Refused for any other input and for words the message only quotes. |
-| `reply_owed` | bool | `False` | True for the one action that is the reply the person owes to a message that asks them something (owned by the person). The rules then read the message: automatic mail, mail the person sent and a message that says no reply is needed are refused. Leave it false for any other action. |
+| `reply_owed` | bool | `False` | True for the one action that is the reply the person owes to a message that asks them something (owned by the person). Nobody waits for a reply to automatic mail, mail the person sent or a message that says no reply is needed: leave it false for those and for any other action. |
 | `event` | str \| None | `None` | The calendar entry it is for, when the input ties it to one. |
 | `series` | str \| None | `None` | The series of a repeating meeting it is for; it sits on the next instance. |
+| `cant_wait` | str \| None | `None` | The exact words of the input in which a person says that what they ask of the user can't wait ('I need this today', 'as soon as you can'), copied. Never for an advertisement, a newsletter, an automatic notice or loud words alone. |
 | `offer_draft` | DraftOfferIn \| None | see below | Only when the input asks the person for a message to someone the workspace knows (or plainly needs one) and this to-do is the writing of it: offer to draft it. Nothing is drafted by this; the person says yes first. Leave it out for a to-do that is not a message, for a newsletter or automatic mail, and for anyone not on file. |
 | `offer_draft.to` | str | required | The person the message would be to, a person the workspace knows, by name or id. Someone named only in the input, or an address found only there, is not a person it can be to: leave the offer out. |
 | `offer_draft.about` | str | required | What the message is about, in a few plain words. |
@@ -3699,15 +3739,31 @@ Record something the input states as true. Creates a fact record; evidence is re
 | `key` | bool | `False` | True only for a fact that matters most to the project; it is shown first. |
 | `as_of` | DayOrMonthDay \| None | `None` | The day the fact was true as of, written YYYY-MM-DD (or --MM-DD with no year: the latest such day on or before the input), when the input or the person's note names one (a note often reports something said earlier); left out, it is the day the input was received or the note was typed. |
 | `supersedes` | str \| None | `None` | The id of an existing fact this one replaces (the same thing, newer). The older fact stays on record. |
+| `repeats` | str \| None | `None` | The id of an existing fact that already says this, when the input only says it again. No second fact is made: these words are kept as one more source of that one. Never with supersedes. |
 | `basis` | Literal['inferred', 'said'] \| None | `None` | Who the fact rests on, when it isn't what the input's origin says (leave it out then: the person's own note is the person's word, and content from outside is said by its sender). inferred: the input doesn't say this outright; you worked it out from the words you quote. said: someone else said it, named in said_by. |
 | `said_by` | str \| None | `None` | With basis said: who said it, by name or id, when the input names someone. |
 | `event` | str \| None | `None` | The calendar entry it is for, when the input ties it to one. |
 | `series` | str \| None | `None` | The series of a repeating meeting it is for; it sits on the next instance. |
 | `about` | str \| None | `None` | The id of the record the fact is about, when it is about one to-do, question, person, organization or other record listed in the material (a fact about a project goes in `project`). The record's page shows the fact and a run working on that record reads it. An id that names no record is refused. |
 | `reaches_children` | bool | `False` | True only for a fact about a project that holds for every project inside it too (a fact about a series that is true of each of its books); needs the project. Left false, it is about that project alone. |
-| `on` | DayOrMonthDay \| None | `None` | For a dated fact: the day a deadline, renewal, expiry, warranty end or bill falls on, written YYYY-MM-DD, or --MM-DD when the input gives the month and day with no year (the app works out the year from the day the input came; never work it out yourself). Never worked out from other words and never guessed: with no date at all, leave it out. A bill is a reminder only; never record an amount owed or a balance. |
+| `on` | DayOrMonthDay \| None | `None` | For a dated fact: the day a deadline, renewal, expiry, warranty end or bill falls on, or the day the project itself started or was finished, written YYYY-MM-DD, or --MM-DD when the input gives the month and day with no year (the app works out the year from the day the input came; never work it out yourself). Never worked out from other words and never guessed: with no date at all, leave it out. A bill is a reminder only; never record an amount owed or a balance. |
 | `past` | bool | `False` | True only when the input says the day in `on` already happened, so a day with no year takes the latest such day before the input came, not the next one. |
-| `on_kind` | Literal['deadline', 'renewal', 'expiry', 'warranty', 'bill'] \| None | `None` | With `on`: deadline, renewal, expiry, warranty (its end) or bill (a payment's due day). |
+| `on_kind` | Literal['deadline', 'renewal', 'expiry', 'warranty', 'bill', 'started', 'finished'] \| None | `None` | With `on`: deadline, renewal, expiry, warranty (its end) or bill (a payment's due day); or a day of the project in `project` itself: started (the day work on it began or begins) or finished (the day it was published, came out, launched, opened or done). The day it is only meant to be finished is its target. |
+| `on_asks` | Literal['act', 'use', 'nothing'] \| None | `None` | With `on`: what the day asks of the user. act: they have to do something by then. use: something of theirs runs out then that they may use and needn't (an offer, a voucher, a credit). nothing: there is nothing for them to do by then (the other side's own day, the end of what is already cancelled). Leave it out when you can't tell. |
+| `on_line` | str \| None | `None` | With `on`: the day told to the user in a few everyday words, as a friend would say it, ending so that the day can follow (the app adds it): "Your $90 offer on The Lantern Keeper ends", "Renew your library card by", "Your $80 payment to Harbor Bank goes out". At most twelve words, with no day, no item or order number, and no name or amount the fact itself doesn't give. |
+
+### `fact.join`
+
+Facts on file that say the same thing, as one: `stays` is kept with its own words and gets every source of the others, and those in `goes` are removed. The first of them in the list is the one that stays. Only facts that mean the same: two that state different days, numbers, amounts or addresses, or that are about different people or things, all stay. Undo brings every one back. Part of the one look at what is on file, never of reading an input.
+
+| Field | Type | Default | What it is |
+|---|---|---|---|
+| `group` | str \| None | `None` | Ops that must be undone together share a group name. |
+| `stays` | str | required | The id of the fact that stays. |
+| `stays_version` | int | required | The version of the fact that stays, as the list gives it. |
+| `goes` | list[FactGoneIn] | required | The facts that say the same and are removed. |
+| `goes[].id` | str | required | The fact's id. |
+| `goes[].read_version` | int | required | Its version, as the list gives it. |
 
 ### `file.add`
 
@@ -3913,6 +3969,18 @@ Keep something the input says that the person will want to read again and that i
 | `filed_by.unsure` | bool | `False` | True only on an item an earlier version filed on a guess, which is still asked about (design 6.32). Nothing is filed on a guess any more: what no signal places is left on no project and asked about. |
 | `filed_by.suggested` | str \| None | `None` | The project on another side that the message seems to be about, when its writer isn't somebody whose mail is filed there without asking. |
 | `question` | str \| None | `None` | The id of the open question it adds to, when the input says more about one. |
+
+### `organization.same`
+
+The person's own word that two organizations are one company (design 6.11): everything that names `goes` names `stays` instead, `stays` gets its names, its notes and its side when it has none of its own, and `goes` is removed. Both are on one side, or one of them is on none. Undo brings both back with who was under each. Only the person makes it.
+
+| Field | Type | Default | What it is |
+|---|---|---|---|
+| `group` | str \| None | `None` | Ops that must be undone together share a group name. |
+| `stays` | str | required | The organization that stays. |
+| `goes` | str | required | The second entry for the same company, which is removed. |
+| `stays_version` | int | required | The version of the one that stays that was read. |
+| `goes_version` | int | required | The version of the one that goes that was read. |
 
 ### `person.add`
 
@@ -4122,7 +4190,7 @@ A question for a person, written for its reader. A decision is a question to who
 | `filed_by.suggested` | str \| None | `None` | The project on another side that the message seems to be about, when its writer isn't somebody whose mail is filed there without asking. |
 | `event` | str \| None | `None` | The calendar entry it is for, when the input ties it to one. |
 | `series` | str \| None | `None` | The series of a repeating meeting it is for; it sits on the next instance. |
-| `asks_about` | Literal['date', 'decision', 'design', 'mistake', 'other'] | `'other'` | What the question asks about: date (chasing when something will be done, or a promise), decision, design (how they do their own work, or its detail), mistake (an apparent contradiction with a recorded decision or fact: link both sides), or other. |
+| `asks_about` | Literal['date', 'decision', 'design', 'mistake', 'sender', 'other'] | `'other'` | What the question asks about: date (chasing when something will be done, or a promise), decision, design (how they do their own work, or its detail), mistake (an apparent contradiction with a recorded decision or fact: link both sides), sender (who the input is from, or whether it is really from who it says; the answer has the input read again), or other. |
 | `kind` | Literal['question', 'decision'] | `'question'` | question: an ordinary question. decision: a choice for whoever decides, the user when nobody is named. |
 | `matters_for` | str \| None | `None` | For a question to anyone but the user: which of the user's decisions, designs or dated items depends on the answer, by id or in words. Without one the question isn't asked: record it as a fact instead and say so in the change's note. |
 | `would_change` | WouldChange \| None | see below | What the answer would change: a field of a record (what: field, record, field), a setting (what: setting, setting), or the owner of an item (what: owner, record). A question whose answer would change nothing concrete isn't asked: record what was learned as a fact or a note instead. |
@@ -4185,13 +4253,14 @@ Drop a question that isn't needed, with the reason. It stays on record as droppe
 
 ### `question.keep_open`
 
-Say why the question whose answer you are judging stays open: the answer depends on material you weren't given and names no link or file ("See my comment on the ticket"). Give each place in the answer that points at the missing material, copied exactly as written in the answer. It only records that; it never closes the question, changes its words, or reads anything. The question is open again with no answer, and the person sees what couldn't be read. Only for the question whose answer you are judging.
+Say why the question whose answer you are judging stays open. Either the answer depends on material you weren't given and names no link or file ("See my comment on the ticket"): give each place that points at it in `unread`. Or it says the question can't be answered until something has happened ("The parcel hasn't come yet, so I can't say"): give those words in `waits_for`, and the question is asked again when there is news of it, or in a few days. Copy the words exactly from the answer. It only records that; it never closes the question, changes its words, or reads anything. Only for the question whose answer you are judging.
 
 | Field | Type | Default | What it is |
 |---|---|---|---|
 | `group` | str \| None | `None` | Ops that must be undone together share a group name. |
 | `id` | str | required | The id of the question whose answer you are judging. |
-| `unread` | list[str] | required | The words of the answer that point at material you weren't given, each copied exactly from it. |
+| `unread` | list[str] | `[]` | The words of the answer that point at material you weren't given, each copied exactly from it. |
+| `waits_for` | str \| None | `None` | The words of the answer that say what has to happen before it can be answered, copied exactly. |
 
 ### `question.mark_sent`
 
@@ -4239,7 +4308,7 @@ Delete a record. Refused while another live record refers to it, or if it change
 
 ### `record.edit`
 
-The person's own change to fields of any record (core or a plugin's), such as an edit made to the record's file in the synced folder: it applies at once as theirs, unless the record changed meanwhile, a field they emptied can't be told from one left out, or others write the folder too, which are asked about. Long text, the stage, the id and plugin extension fields aren't changed this way. Only the person uses it.
+The person's own change to fields of any record (core or a plugin's), such as an edit made to the record's file in the synced folder: it applies at once as theirs, unless the record changed meanwhile, a field they emptied can't be told from one left out, or others write the folder too, which are asked about. Long text, the stage, the id and plugin extension fields aren't changed this way, nor is anything of an outward act but the words of a draft (`parts`): its approval, state, target and account have their own ops. Only the person uses it.
 
 | Field | Type | Default | What it is |
 |---|---|---|---|

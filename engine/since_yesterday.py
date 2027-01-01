@@ -30,8 +30,10 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Any, Literal
 
 from engine import closes, set_aside, sides
+from engine.answer_effect import reads_again
 from engine.language_words import language_words
 from engine.quoted_below import quoted_writer, stands_only_below
+from engine.quoted_words import in_whole_words
 from engine.reply_lines import ANSWERED_RULE as RULE_REPLIED
 from engine.storage import WriteContext
 from engine.titles import head_of, title_for
@@ -77,6 +79,7 @@ class Entry:
     (news). `changeset` and `op` name the op to undo; a rule's close or set-aside mail names its `request` or
     `snapshot` and the `version` read, and `undo` says which kind of undo it is (none when it can no longer be put
     back). `changed_since` says the record no longer holds what was done then, and whether the person changed it.
+    `part` marks news of a part of a to-do that was delivered: `detail` is then that part's own name, not a sentence.
     `filed` says why a new item was filed under its project when words or a mail domain did it
     (`engine.sides.filed_view`)."""
 
@@ -94,6 +97,7 @@ class Entry:
     reason: str | None = None
     day: str | None = None
     detail: str | None = None
+    part: bool = False
     record: tuple[str, str] | None = None
     filed: dict[str, Any] | None = None
     changed_since: ChangedBy | None = None
@@ -248,7 +252,10 @@ def build(
         moment = _moment(cs.data["created_at"])
         assert moment is not None
         request = requests.get(cs.data["request"]) if cs.data.get("request") else None
-        if cs.data.get("action") or (request is not None and request.data.get("origin") == "pm"):
+        # A message read again with the person's answer about it is still somebody else's message, but for what the
+        # answer itself says.
+        again = request is not None and reads_again(view, request.data)
+        if cs.data.get("action") or (request is not None and request.data.get("origin") == "pm" and not again):
             continue  # the person's own change
         who = (
             functools.cache(
@@ -261,6 +268,9 @@ def build(
         )
         for outcome in cs.data["ops"]:
             if outcome.get("status") != "applied":
+                continue
+            quote = ((outcome.get("op") or {}).get("evidence") or {}).get("quote") if again else None
+            if again and quote and in_whole_words(quote, request.data.get("note") or ""):
                 continue
             if any(p.get("severity") == "hold" for p in outcome.get("problems") or []):
                 continue  # the person released it from held: their decision
@@ -515,6 +525,7 @@ def _entries_of(
         reason=_clip(op.get("reason")) if act == "dropped" else None,
         day=str(day) if day else None,
         detail=detail,
+        part=name == "action.part",
         record=(kind, target.id),
         filed=sides.filed_view(view, cfg, kind, target, (placings or {}).get(target.id))
         if act == "added" and shown

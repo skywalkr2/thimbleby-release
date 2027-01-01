@@ -35,7 +35,7 @@ from engine.storage import StoreError, WriteContext
 from engine.titles import _who
 from engine.today import zone
 from engine.views import views_of_item
-from engine.who_is import may_change
+from engine.who_is import asked_for_todos, may_change
 
 #: An action's state, in the order a row takes the first that applies.
 ACTION_STATES = ("no_owner", "on_hold", "overdue", "stale", "open")
@@ -85,6 +85,7 @@ class OpenAction:
     untouched_days: int | None = None
     #: For an action with no owner, the open question asking who owns it.
     owner_question: str | None = None
+    asked_who: dict[str, Any] | None = None
     #: An owner other than the person hasn't been told about it yet (design 6.10).
     to_send: bool = False
     #: The people it reached (told or chased), as shown: who gets a note when it is dropped and who has no address.
@@ -104,7 +105,8 @@ class OpenAction:
     side: str | None = None
     #: The views its project is in, which only change what a screen shows (design 6.32).
     views: list[str] = field(default_factory=list)
-    #: Open, with no date, and the person's own or one they told someone about: the screen's "Needs a date" group.
+    #: Open, with no date or one still to be checked, and the person's own or one they told someone about: the screen's
+    #: "Needs a date" group.
     needs_date: bool = False
     #: The latest day a follow-up to its owners was recorded (a nudge is never completion: the to-do stays open).
     followed_up: str | None = None
@@ -208,6 +210,7 @@ def open_actions(
         for q in view.list("question")
         if q.data["status"] == "open" and (q.data.get("resolves") or {}).get("kind") == "owner"
     }
+    asked_who = asked_for_todos(view, view.list("question"))
     rows: list[OpenAction] = []
     to_send = actions_to_send(store, cfg, today)
     for a in action_reads.still_to_do(view):
@@ -276,6 +279,7 @@ def open_actions(
                 blocker=blocker,
                 untouched_days=untouched if state == "stale" else None,
                 owner_question=asking_owner.get(a.id) if state == "no_owner" else None,
+                asked_who=asked_who.get(a.id),
                 to_send=a.id in to_send,
                 drop_notes=told,
                 due_check=bool(d.get("due_check")) and due is not None,
@@ -284,7 +288,7 @@ def open_actions(
                 remind_at=datetime.fromisoformat(str(d["remind_at"])).astimezone(here) if d.get("remind_at") else None,
                 followed_up=_last_chase(d),
                 guess=_guess_of(d),
-                needs_date=due is None
+                needs_date=(due is None or bool(d.get("due_check")))
                 and state in ("open", "stale")
                 and not d.get("reply_owed")
                 and (own or bool(told)),
@@ -533,14 +537,23 @@ def _offer_duplicates(rows: list[OpenAction], cfg: Any, view: Any) -> None:
 
 
 def undated_new_actions(store: Any, cfg: Any, now: datetime) -> list[OpenAction]:
-    """The to-dos that need a date and were added in the last `steward.dates.undated_line_days` days, oldest first. None
-    when the setting is zero. Older ones are the stale rule's."""
+    """The person's own to-dos that need a date and were added in the last `steward.dates.undated_line_days` days,
+    oldest first; one whose day is still to be checked is among them until that many days after the day. None when the
+    setting is zero. Older ones are the stale rule's. What they asked of somebody else is
+    waited for, not dated: Follow-ups brings it back after `ui.followups.undated_after_days` with no word."""
     days = cfg.steward.dates.undated_line_days
     if not days:
         return []
     today = now.astimezone(zone(cfg)).date()
     first = (today - timedelta(days=days)).isoformat()
-    found = [r for r in open_actions(store, cfg, today, now=now, light=True) if r.needs_date and r.since >= first]
+    me = People(store, cfg).pm
+    found = [
+        r
+        for r in open_actions(store, cfg, today, now=now, light=True)
+        if r.needs_date
+        and (r.since >= first or (r.due_check and str(r.due) >= first))
+        and any(o.person == me for o in r.owners)
+    ]
     return sorted(found, key=lambda r: (r.since, r.id))
 
 

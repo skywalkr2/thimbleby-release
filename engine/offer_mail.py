@@ -4,9 +4,9 @@ While an area of life the assistant offered waits for the person, mail about it 
 take waits with it (a sender may write about several interests: `engine.offer_about` says which one a message is about,
 and one about none stays in the folder): what the assistant's sorting (or a built-in rule) set aside leaves the Set
 aside folder and is shown with the offer, whichever of the two came first. The person's answer settles it. Taking the
-offer hands that mail in, filed under the area. "No" sets it aside, with the messages the offer's items came from, for
-the reason the person gave. An offer that stops standing by itself gives its mail back to the folder as the sorting had
-it. "Not now" changes nothing.
+offer hands that mail in, filed under the area. "No" sets it aside for the reason the person gave; the messages the
+offer's items came from stay where they are, as they were read and something in them was worth an item. An
+offer that stops standing by itself gives its mail back to the folder as the sorting had it. "Not now" changes nothing.
 
 `settle` reads where each offer stands and moves the mail to match, so it can run at any time and after an Undo: an
 offer that stands again takes back the mail its "No" had set aside. What the person set aside by hand, or a rule of
@@ -170,8 +170,8 @@ def _declined(cfg: Any, offer_id: str, was: dict[str, str], now: datetime) -> di
 
 
 def turned_down(store: Any, cfg: Any, offer_id: str, now: datetime | None = None) -> int:
-    """The person said no to an offer: the mail that waited with it, and the messages its items came from, go to the
-    Set aside folder with that reason. Returns how many went."""
+    """The person said no to an offer: the mail that waited with it, which the sorting had set aside before, goes back
+    to the Set aside folder with that reason. Returns how many went."""
     now = now or datetime.now(UTC)
     view = store.read()
     offer = view.get("area_offer", offer_id)
@@ -182,9 +182,8 @@ def turned_down(store: Any, cfg: Any, offer_id: str, now: datetime | None = None
     others = [o for o in view.list("area_offer") if o.data["status"] == "offered" and o.id != offer_id]
     waits = _Waiting(view, cfg, [offer, *others])
     waiting = [s for s in held(view, offer_id) if waits.offer_for(s.data) == offer_id]
-    source = messages_of(view, [(i["kind"], i["id"]) for i in offer.data["items"]])
     moved = 0
-    for snap in {s.id: s for s in [*waiting, *source]}.values():
+    for snap in waiting:
         data = snap.data
         if data.get("deleted") or data.get("gone") or data.get("set_aside") or _own(view, cfg, snap):
             continue
@@ -215,7 +214,7 @@ def settle(store: Any, cfg: Any, now: datetime | None = None, ws: Any = None) ->
         return 0
     now = now or datetime.now(UTC)
     ws = ws or Workspace(store.path.parent)
-    areas.forget_own_senders(store, cfg)
+    areas.narrow_declined_lessons(store, cfg)
     standing = {o.id: o for o in areas.offers(view, cfg)}
     moved = 0
     marked = list(view.marked("snapshot", "with_offer"))
@@ -243,7 +242,7 @@ def settle(store: Any, cfg: Any, now: datetime | None = None, ws: Any = None) ->
                 back = {part: mark[part] for part in _PARTS if mark.get(part)}
                 _set_aside(tx, snap, {**back, "at": now.isoformat()}, _W)
             moved += 1
-    moved += _own_mail_back(store, cfg, made)
+    moved += _given_back(store, cfg, made)
     if not standing:
         return moved
     for snap in view.marked("snapshot", "set_aside"):
@@ -267,15 +266,16 @@ def settle(store: Any, cfg: Any, now: datetime | None = None, ws: Any = None) ->
     return moved
 
 
-def _own_mail_back(store: Any, cfg: Any, made: dict[str, Any]) -> int:
-    """Messages of the person's own that an earlier version set aside with a "No" go back to where the sorting had
+def _given_back(store: Any, cfg: Any, made: dict[str, Any]) -> int:
+    """What an earlier version set aside with a "No" though it was never the offer's to hold: messages of the person's
+    own, and those the offer's items came from, which no sorting had set aside. They go back to where the sorting had
     them, or out of the folder."""
     view = store.read()
     moved = 0
     for snap in view.marked("snapshot", "set_aside"):
         mark = snap.data["set_aside"]
         offer = made.get(mark.get("offer", ""))
-        if offer is None or offer.data["status"] != "dismissed" or not _own(view, cfg, snap):
+        if offer is None or offer.data["status"] != "dismissed" or (_was(mark) and not _own(view, cfg, snap)):
             continue
         with contextlib.suppress(StoreError), store.transaction() as tx:
             if was := _was(mark):

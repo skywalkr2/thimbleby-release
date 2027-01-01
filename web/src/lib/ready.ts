@@ -68,7 +68,8 @@ const onHash = (listener: () => void) => {
   window.addEventListener("hashchange", listener);
   return () => window.removeEventListener("hashchange", listener);
 };
-const hashNow = () => location.hash;
+// The screen the address names: its tab, filters and page change with no new screen to wait for.
+const hashNow = () => location.hash.split("?", 1)[0];
 
 /** The address the screen is ready at: set when nothing is being read or written and has stayed so for one turn of the event loop, so a read that the
  * answer just started (a part that draws only after its parent's data) is seen before the screen is called ready. */

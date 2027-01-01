@@ -20,7 +20,7 @@ const problems: string[] = [];
 interface Todo { id: string; text: string; status?: string; effort_minutes?: number | null; repeat?: unknown }
 interface Step { index: number; status: string; title: string }
 interface Row { title: { topic: string }; changeset: { id: string; ops: Step[] } | null }
-interface QueueLine { key: string; kind: string; count: number; text?: string | null; changeset?: string | null; op?: number | null }
+interface QueueLine { key: string; kind: string; count: number; text?: string | null; changeset?: string | null; op?: number | null; parts?: QueueLine[] }
 
 test.describe.serial("journey: a day with nothing pressed", () => {
   // The journey changes its server's state, so a re-run would start from that used server and prove nothing.
@@ -121,22 +121,22 @@ test.describe.serial("journey: a day with nothing pressed", () => {
     await writeFile(info.outputPath("today-queue.json"), JSON.stringify(queue, null, 1));
     const kinds = queue.map((line) => line.kind);
     for (const approval of ["people_offers", "review", "intake_review", "batch_item", "rule_review"]) expect(kinds, "nothing done waits to be looked over").not.toContain(approval);
-    // The rest are the day itself (a date that passed, a clash, to-dos with no day) and the way to what was done.
-    expect(kinds.filter((k) => !["held", "who_is", "overdue", "clash", "needs_date", "since_yesterday"].includes(k)), "Today holds nothing else").toEqual([]);
+    // The rest are the day itself (a date that passed, a clash, to-dos with no day or due today) and the way to what was done.
+    expect(kinds.filter((k) => !["held", "endings", "who_is", "overdue", "clash", "needs_date", "todo_now", "since_yesterday"].includes(k)), "Today holds nothing else").toEqual([]);
     // A message that only mentions who does what asks nothing: it is on record, not used, and in no list to approve.
     expect(queue.some((line) => (line.text ?? "").includes("print orders")), "a mention of who does what is no line").toBe(false);
-    // Every step that waits has its own line, and a line never stands for two of them.
+    // Every step that waits is asked once: on its own line, or in the one line for the endings its message asks for.
     const rows = await get<Row[]>("changes");
     const waiting = rows.flatMap((row) => (row.changeset?.ops ?? []).filter((op) => op.status === "held").map((op) => ({ change: row.changeset!.id, op: op.index, title: op.title })));
     expect(waiting.map((w) => w.title), "the to-do the message wasn't sure of is asked about").not.toHaveLength(0);
-    const held = queue.filter((line) => line.kind === "held");
+    const held = queue.flatMap((line) => (line.kind === "held" ? [line] : line.kind === "endings" ? (line.parts ?? []) : []));
     for (const w of waiting) expect(held.filter((line) => line.changeset === w.change && line.op === w.op), `one question for "${w.title}"`).toHaveLength(1);
     expect(kinds.filter((k) => k === "who_is"), "the name nobody knows is one question").toHaveLength(1);
     expect(new Set(queue.map((line) => line.key)).size).toBe(queue.length);
     for (const line of held) expect(line.count, `"${line.text}" is about one thing`).toBe(1);
 
     await page.goto(`?token=${made.token}#today`);
-    await expect(page.locator('[data-queue-line="held"]').first()).toBeVisible(LOADED);
+    await expect(page.locator('[data-queue-line="held"], [data-queue-line="endings"]').first()).toBeVisible(LOADED);
     await nothingToApprove(page);
     for (const text of await page.locator('[data-queue-line="held"], [data-queue-line="who_is"]').allTextContents()) expect(text.split("?").length - 1, `"${text}" asks one thing`).toBeLessThanOrEqual(1);
     // No line tells the person that a question goes away, or by when.

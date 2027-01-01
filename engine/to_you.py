@@ -250,7 +250,12 @@ def to_them(cfg: Any, text: str) -> str:
             verb in own
             or verb.endswith("ed")
             or (verb in either and len(text[:start].split()) > 1)
-            or (verb and verb not in no_verb and _last_word(text[:start]) in opens_a_clause)  # "once you confirm"
+            or (  # "once you confirm", not "confirm you Friday"
+                verb
+                and verb not in no_verb
+                and not _DAY.match(text, follows.start(1))
+                and _last_word(text[:start]) in opens_a_clause
+            )
         ):
             put = "I"
             if verb in _BE:
@@ -272,11 +277,23 @@ def item_words(view: Any, cfg: Any, action: str, text: str) -> str:
     """A to-do's words as they go to somebody else in the person's name: turned round to the person's own voice when
     the assistant wrote them, and as they stand when the person did. Words that already say "me" or "my" are the
     person's voice as they are: their "you" is whoever reads them."""
-    if any(m.start() not in _inside(text) for m in _ME.finditer(text)):
+    if any(m.start() not in _inside(text) and not _in_a_name(cfg, text, m) for m in _ME.finditer(text)):
         return text
     turned = to_them(cfg, text)
     # Who wrote it matters only for words that would change, so most requests never look it up.
     return text if turned == text or _typed(view, action, text) else turned
+
+
+def _in_a_name(cfg: Any, text: str, found: re.Match[str]) -> bool:
+    """Whether an "I" or a "My" is part of a name and nobody speaking: "part I of the report", "the My Garden book"."""
+    after = re.match(r"\s+(\S+)", text[found.end() :])
+    if found[0] == "I":  # a numeral stands after the word it counts, with no verb of its own
+        nothing_done = {w.lower() for w in language_words(cfg.language.to_you, "after_person")}
+        own = {w.lower() for w in language_words(cfg.language.to_you, "own_verbs")}
+        follows = after[1].strip(".,;:!?)").lower() if after else ""
+        ends = re.match(r"\s*(?:[.,;:!?)]|$)", text[found.end() :]) is not None
+        return bool(re.search(r"\w\s+$", text[: found.start()])) and (ends or follows in nothing_done - own)
+    return found[0][:1].isupper() and found.start() > 0 and after is not None and after[1][:1].isupper()
 
 
 def _inside(text: str) -> set[int]:
@@ -284,13 +301,30 @@ def _inside(text: str) -> set[int]:
     return {at for q in _SAID.finditer(text) for at in range(*q.span())}
 
 
+def _written_by(view: Any, action: str, text: str) -> dict[str, Any] | None:
+    """The write that gave a to-do its words: its own last one, or for a repeating one the last among the times before
+    it, since a next time only takes the words over."""
+    item = view.get("action", action, include_deleted=True)
+    chain = item.data.get("occurrence_of") if item is not None else None
+    among = {action}
+    if chain:
+        among |= {chain, *(a.id for a in view.find("action", {"occurrence_of": chain}))}
+    steps = [
+        step
+        for one in among
+        for step in view.ledger(kind="action", record_id=one, fields=("text",))
+        if step["op"] != "undo" and step["after"] == text and not (step["version"] == 1 and one != chain and chain)
+    ]
+    return max(steps, key=lambda s: s["seq"], default=None)
+
+
 def _typed(view: Any, action: str, text: str) -> bool:
     """Whether the person typed a to-do's words. A step of the assistant's that they said yes to is written as theirs,
-    and so is an Undo that brings older words back; neither makes the words their own."""
+    and so are an Undo that brings older words back and the next time of a repeating to-do, which the app makes with
+    the words it had when the person ends one; none of them makes the words their own."""
     if view.last_writers("action", ("text",)).get((action, "text")) != "pm":
         return False
-    steps = view.ledger(kind="action", record_id=action, fields=("text",))
-    wrote = next((s for s in reversed(steps) if s["op"] != "undo" and s["after"] == text), None)
+    wrote = _written_by(view, action, text)
     if wrote is None or wrote["actor"] != "pm":
         return False
     # Every change is recorded by the app itself; only the assistant's has a run behind it.

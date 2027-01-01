@@ -19,7 +19,7 @@ screens.
     keep what you send and learn from it), or a free program that runs the AI on your computer (nothing leaves it; it is
     slower, minutes for a long message, and makes more mistakes). Setup offers both under **No key yet?**.
 - **Your mail and calendar, if you want them read.** You can skip them and hand things in by pasting instead.
-- **What this alpha doesn't do yet** is one list, in the notes on the download page and in the app under Help. Read it first.
+- **Good to know** is a short list in the version's notes, which the download page shows. Read it first.
 
 ## The installers
 

@@ -399,10 +399,12 @@ test("S-1103: a role is typed, and the roles already used on that side are offer
   renderApp(<People />);
   const dialog = await openEdit(user, "Fay Person");
   await user.click(within(dialog).getByText("More details"));
-  await pickFrom(user, dialog, "Pick from roles already used", "Editor");
-  expect(within(dialog).getByRole("textbox", { name: /^Role/ })).toHaveValue("Editor");
+  const role = within(dialog).getByRole("combobox", { name: /^Role/ });
+  await user.click(role);
+  await user.click(screen.getByRole("option", { name: "Editor" }));
+  expect(role).toHaveValue("Editor");
   // A role used only on another side is not offered here.
-  await user.click(within(dialog).getByRole("combobox", { name: "Pick from roles already used" }));
+  await user.keyboard("{ArrowDown}");
   expect(screen.queryByRole("option", { name: "Neighbor role" })).toBeNull();
   await user.keyboard("{Escape}");
   await user.click(within(dialog).getByRole("button", { name: "Save" }));

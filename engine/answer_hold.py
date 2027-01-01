@@ -14,7 +14,12 @@ The question is put off only when that is the whole answer. What is left once th
 words such a sentence is made of (`answer_later_fill_words`); anything else, a yes, a name, a second day, is something
 the person said, so the answer is an ordinary one and the run reads all of it, the later day included. "Not yet" says
 nothing either beside a day: it may stand by any put-off, and with a bare day it is one ("Not yet, Friday"). With no day
-it is the answer. The words that put a question off are kept with the hold.
+it says that nobody can tell yet, as "I can't answer yet" does: the question is asked again after
+`steward.attention.question_again_days`. The words that put a question off are kept with the hold.
+
+An answer may also say what has to happen first: "The parcel hasn't come yet, so I can't say". Which words say that is
+the judging run's to tell (`question.keep_open`, `waits_for`), and the question waits `answer_waits_days` (`waits`), or
+until there is news: an input in the same conversation, or one that changes what the question is about (`news`).
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from engine.clock import is_clock_12
@@ -123,6 +128,16 @@ def _says_only_when(text: str, said: Sequence[str], after: str | None, fill: dic
     return all(set(_words(part)) <= (sentence if _TAKEN in part else polite) for part in _PART.split(rest))
 
 
+def _only_cannot_say(text: str, fill: dict[str, list[str]]) -> bool:
+    """Whether an answer says nothing but that it can't be given yet: "Not yet", "I can't answer yet, sorry"."""
+    rest = text
+    for phrase in sorted([*fill.get("not_yet", ()), *fill.get("cannot_say", ())], key=len, reverse=True):
+        rest = _without(rest, phrase.casefold())
+    if _TAKEN not in rest or any(unicodedata.category(c).startswith("S") for c in rest if c != _TAKEN):
+        return False
+    return set(_words(rest)) <= _folded([*fill.get("polite", ()), *fill.get("cannot_say_beside", ())])
+
+
 def _folded(words: Iterable[str]) -> frozenset[str]:
     return frozenset(w for word in words for w in _words(word.casefold()))
 
@@ -140,6 +155,9 @@ def read(view: Any, cfg: Any, text: str, today: date, sides: frozenset[str] | No
     markers = language_words(settings, "answer_later_words")
     tail = after_marker(plain, markers)
     bare = tail is None
+    if bare and _only_cannot_say(plain, fill):
+        day = today + timedelta(days=cfg.steward.attention.question_again_days)
+        return Hold({"on": day.isoformat()}, day)
     if tail is None:
         markers = not_yet
         tail = after_marker(plain, markers)
@@ -227,3 +245,52 @@ def is_put_off(view: Any, data: dict[str, Any], today: date, here: Any) -> bool:
         return False
     until, _ = held_until_day(view, data["held_for"], today, here)
     return until is not None and until > today
+
+
+def waits(tx: Any, ctx: Any, question_id: str, words: str, w: Any) -> list[dict[str, Any]]:
+    """Put a question off that the person's answer says can't be answered until something has happened, in the change of
+    the run that judged the answer. Only a question to the person, which never went out. Returns what was changed."""
+    question = tx.get("question", question_id)
+    here = zone(ctx.cfg)
+    if question is None or question.data.get("sent_at") or question.data.get("to") != ctx.cfg.workspace.user.person:
+        return []
+    today = datetime.fromisoformat(ctx.store.clock()).astimezone(here).date()
+    until = today + timedelta(days=ctx.cfg.steward.attention.answer_waits_days)
+    held = {"on": until.isoformat(), "since": today.isoformat(), "words": " ".join(words.split()), "waits": True}
+    tx.update("question", question_id, {"held_for": held}, w, read_version=question.version)
+    return [{"kind": "question", "id": question_id}]
+
+
+def _mentions(value: Any, wanted: str) -> bool:
+    if isinstance(value, dict):
+        return any(_mentions(v, wanted) for v in value.values())
+    if isinstance(value, list | tuple):
+        return any(_mentions(v, wanted) for v in value)
+    return value == wanted
+
+
+def news(tx: Any, source: str | None, changeset_id: str, w: Any) -> list[str]:
+    """End the wait of each question that waits for something an input has just brought news of: the input is in the
+    conversation the question came from, or the change made from it touches what the question is about or something that
+    came from the same message. Returns the questions asked again."""
+    from engine import ended_questions, whose
+
+    waiting = [q for q in tx.find("question", {"status": "open"}) if (q.data.get("held_for") or {}).get("waits")]
+    if not source or not waiting:
+        return []
+    change = tx.get("changeset", changeset_id)
+    steps = [o for o in (change.data["ops"] if change is not None else ()) if o.get("status") in ("applied", "held")]
+    refs = {(r["kind"], r["id"]) for o in steps for r in o.get("records") or []}
+    changed = [found for kind, ref in sorted(refs) if (found := tx.get(kind, ref)) is not None]
+    back = []
+    for question in waiting:
+        came_from = question.data.get("source")
+        about = ended_questions.todo_of(question.data)
+        if (
+            (came_from and came_from != source and whose.same_conversation(tx, came_from, source))
+            or any(r.id == about for r in changed)
+            or (came_from and came_from != source and any(_mentions(r.data, came_from) for r in changed))
+        ):
+            tx.update("question", question.id, {"held_for": None}, w, read_version=question.version)
+            back.append(question.id)
+    return back

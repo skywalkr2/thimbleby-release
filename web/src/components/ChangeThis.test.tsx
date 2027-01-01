@@ -110,6 +110,20 @@ test("an answer that only puts a decision off says until when, and Undo puts the
   await waitFor(() => expect(posted(calls, "POST questions/Q-1/held-for")).toEqual({ held_for: PUT_OFF.held_before }));
 });
 
+test("an answer about a message says the message is read again with it, and Undo takes the answer back (S-3232)", async () => {
+  const user = userEvent.setup();
+  const calls = fakeApi({
+    "POST questions/Q-1/answer": () => ({ ok: "Q-1", request: "REQ-7", reads_again: true }),
+    "POST questions/Q-1/answer/undo": () => ({ ok: "Q-1" }),
+  });
+  renderApp(<DecisionRow question={question("Q-1")} reveal={0} />);
+  await user.type(await screen.findByRole("textbox", { name: "Your answer" }), "Yes, that's them");
+  await user.click(screen.getByRole("button", { name: "Answer" }));
+  expect(await screen.findByText("Answered. Helper will read the message again with your answer.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST questions/Q-1/answer/undo")).toBe(true));
+});
+
 test("a note that only puts a question off says until when, with Undo, never that it will be looked at", async () => {
   const user = userEvent.setup();
   const calls = fakeApi({

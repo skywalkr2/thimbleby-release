@@ -1,6 +1,6 @@
 // How a line of Today is put away beyond the buttons of its own kind (design 7.7, "Every line has a way out"): Not now, which
 // brings it back by itself; for a renewal, an expiry, a warranty or a bill, It's done, Remind me later (each choice with the day it
-// returns) and I don't need this; and for a name nobody could place, leaving it as it is written. The engine says which of them a
+// returns) and I don't need this (a payment, which nobody has to make, has Got it on its row in place of It's done); and for a name nobody could place, leaving it as it is written. The engine says which of them a
 // line has (`ways`). Each acts at once, says what it did and has Undo.
 import { api, type S } from "../lib/api";
 import { PUT_OFF_WRITES, useAct } from "../lib/act";
@@ -27,7 +27,9 @@ export function useLeaveName(): (question: string, name: string) => void {
     );
 }
 
-export function useWaysOut(line: QueueLine): { menu: MenuAction[]; groups: MenuGroup[] } {
+/** `gotIt` is the one button of a payment's line: it was read, nobody has to do anything, and it goes. It is the same thing as
+ * It's done, so the menu doesn't offer that beside it. */
+export function useWaysOut(line: QueueLine): { gotIt: { label: string; run: () => void } | null; menu: MenuAction[]; groups: MenuGroup[] } {
   const { t, tn } = useWords();
   const act = useAct();
   const leaveName = useLeaveName();
@@ -48,7 +50,8 @@ export function useWaysOut(line: QueueLine): { menu: MenuAction[]; groups: MenuG
   const menu: MenuAction[] = [];
   const question = line.question;
   if (hasWay(line, "leave_name") && question) menu.push({ id: "leave-name", label: t("ask.leave_name"), run: () => leaveName(question, line.text ?? "") });
-  if (hasWay(line, "done")) menu.push({ id: "done", label: t("queue.dated.done"), run: () => putAway("done", t("queue.dated.done_toast")) });
+  const gotIt = line.state === "bill" && hasWay(line, "done") ? { label: t("queue.dated.got_it"), run: () => putAway("done", t("queue.dated.got_it_toast")) } : null;
+  if (hasWay(line, "done") && !gotIt) menu.push({ id: "done", label: t("queue.dated.done"), run: () => putAway("done", t("queue.dated.done_toast")) });
   if (hasWay(line, "not_needed")) menu.push({ id: "not-needed", label: t("queue.dated.not_needed"), run: () => putAway("not_needed", t("queue.dated.not_needed_toast")) });
   const days = hasWay(line, "done") ? (line.snooze_days ?? []) : [];
   const groups: MenuGroup[] =
@@ -61,5 +64,5 @@ export function useWaysOut(line: QueueLine): { menu: MenuAction[]; groups: MenuG
           },
         ]
       : [];
-  return { menu, groups };
+  return { gotIt, menu, groups };
 }

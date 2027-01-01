@@ -71,6 +71,7 @@ def _action(r: OpenAction, me: str | None = None) -> OpenActionView:
         untouched_days=r.untouched_days,
         needs_date=r.needs_date,
         owner_question=r.owner_question,
+        asked_who=r.asked_who,  # type: ignore[arg-type]
         to_send=r.to_send,
         drop_notes=DropNotesView.of(r.drop_notes),
         due_check=r.due_check,
@@ -114,7 +115,6 @@ def build_open_items_router(ws: Workspace, cfg: Config, store: Store, events: Ev
                 actions=[_action(a, cfg.workspace.user.person) for a in open_actions(store, cfg, today, now=now)],
                 questions=[_question(q) for q in open_questions(store, cfg, today, now)],
                 stale_days=cfg.ui.today.stale_after_days,
-                rows_shown=cfg.ui.open_rows_shown,
             )
 
         with store.read_scope():

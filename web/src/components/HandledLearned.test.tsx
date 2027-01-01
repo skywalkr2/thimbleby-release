@@ -27,6 +27,7 @@ function learned(
     meaning: "the fulfilment service that ships orders",
     status: "active",
     learned_from: "input",
+    quotes_you: false,
     trust: "untrusted",
     learned_at: "2026-11-21T08:00:00Z",
     applies_to: WORKSPACE,

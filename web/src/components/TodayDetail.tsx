@@ -14,31 +14,37 @@ import { CapacityDetail } from "./CapacityDetail";
 import { ClashDetail } from "./ClashDetail";
 import { RerouteForm } from "./ChangeThis";
 import { DecisionRow, PersonSection, WaitingSection } from "./FollowUps";
+import { oneLate } from "./PromiseLine";
 import { PromiseWhy } from "./PromiseWhy";
 import { ReassignForm } from "./ReassignAction";
 import { SideChoose } from "./SideChoose";
+import { ReminderItems } from "./ReminderLine";
+import { ReplyDraft } from "./ReplyLine";
 import { SamePersonChoose } from "./SamePersonChoose";
 import { WhoseChoose } from "./WhoseChoose";
 import { useAskedFocus } from "../lib/asked-focus";
 import { TermsCard } from "./TermsCard";
 import { BatchDetail } from "./BatchDetail";
 import { DraftOfferDetail } from "./DraftOfferDetail";
+import { EndingsDetail } from "./EndingsDetail";
 import { HeldDetail } from "./HeldDetail";
 import { MadeBy } from "./MadeBy";
 import { NeedsADate } from "./NeedsADate";
 import { OutsideStep } from "./OutsideStep";
 import { ProjectEndingDetail } from "./ProjectEndingDetail";
+import { TodosNow } from "./TodosNow";
+import { AskChooser } from "./AskChooser";
 import { ChangeRow, OpRow } from "./WhatChanged";
 import { RowList } from "../ui/RowList";
 import { ItemList } from "../ui/ItemList";
 import { OnlyFirstFilled } from "../ui/rowContext";
 
 /** The kinds of line that open to items; the rest are a single act on the line itself. */
-const OPENS = new Set<QueueLine["kind"]>(["capacity", "needs_date", "clash", "decision", "question", "who_is", "owner", "held", "whose", "same_person", "draft_offer", "moved", "terms", "project_ending", "go", "refused", "failed", "review", "intake_review", "batches", "send", "nudge", "escalate", "promise"]);
+const OPENS = new Set<QueueLine["kind"]>(["capacity", "needs_date", "clash", "decision", "question", "who_is", "owner", "held", "endings", "whose", "same_person", "draft_offer", "moved", "terms", "project_ending", "go", "refused", "failed", "review", "intake_review", "batches", "send", "nudge", "escalate", "promise", "todo_now", "reply", "reminder_digest"]);
 
 export function opensItems(line: QueueLine): boolean {
   // The line that asks which side items belong to opens the list of sides to pick from.
-  return OPENS.has(line.kind) || (line.kind === "unfiled" && line.state === "which_side") || paysFromOutside(line);
+  return OPENS.has(line.kind) || (line.kind === "unfiled" && line.state === "which_side") || paysFromOutside(line) || oneLate(line);
 }
 
 /** A reminder to pay a bill whose words came from outside content: the one step that spends money says where it came from. */
@@ -47,6 +53,8 @@ const paysFromOutside = (line: QueueLine): boolean => line.kind === "date_remind
 /** What a line opens, headed by its action's notes when it is about one: where there is no hover (the phone, and below the
  * inspector's width) this is where they are read. */
 export function LineDetail(props: { line: QueueLine; sendBack?: boolean; /** The press that opened the line, when it was one: the first field then takes the cursor, once. */ asked?: number; onOpenGuide?: (step: string) => void }) {
+  // "Who is this?" is the question first, with its answers; who made the item it is about, and from what, is said after it.
+  const asksWho = props.line.kind === "who_is";
   return (
     <>
       {props.line.notes && (
@@ -55,8 +63,9 @@ export function LineDetail(props: { line: QueueLine; sendBack?: boolean; /** The
         </p>
       )}
       <OutsideNote line={props.line} />
-      <MadeBy line={props.line} />
+      {!asksWho && <MadeBy line={props.line} />}
       <LineItems {...props} />
+      {asksWho && <MadeBy line={props.line} />}
     </>
   );
 }
@@ -71,6 +80,8 @@ function LineItems(props: { line: QueueLine; sendBack?: boolean; asked?: number;
       return <QuestionDetail line={line} onOpenGuide={props.onOpenGuide} />;
     case "held":
       return <HeldDetail line={line} />;
+    case "endings":
+      return <EndingsDetail line={line} />;
     case "same_person":
       return <SamePersonChoose line={line} />;
     case "whose":
@@ -100,7 +111,14 @@ function LineItems(props: { line: QueueLine; sendBack?: boolean; asked?: number;
     case "date_reminder":
       return <OutsideStep word="outside.step.pay" />;
     case "promise":
+    case "overdue":
       return <PromiseWhy action={(line.actions ?? [])[0] ?? ""} />;
+    case "reply":
+      return <ReplyDraft line={line} />;
+    case "reminder_digest":
+      return <ReminderItems line={line} />;
+    case "todo_now":
+      return (line.parts ?? []).length ? <TodosNow line={line} /> : <PromiseWhy action={(line.actions ?? [])[0] ?? ""} />;
     case "review":
     case "intake_review":
     case "batches":
@@ -184,7 +202,6 @@ function ChangeDetail(props: { line: QueueLine; sendBack?: boolean; onOpenGuide?
 /** A question put to the person: the answer form, or the choice of who or which one. A name the assistant couldn't place
  * is asked as a question too; when it has none the change that holds it is what opens. */
 function QuestionDetail(props: { line: QueueLine; onOpenGuide?: (step: string) => void }) {
-  const { t } = useWords();
   const followups = useQuery({ queryKey: ["followups"], queryFn: api.followups });
   if (followups.isPending) return <Skeleton />;
   const question = followups.data?.find((s) => s.is_pm)?.questions.find((q) => q.id === props.line.question);
@@ -193,9 +210,7 @@ function QuestionDetail(props: { line: QueueLine; onOpenGuide?: (step: string) =
     return (
       <>
         <AskedItem question={props.line.question} />
-        <Fold label={t("today.detail.rest_of_message")}>
-          <ChangeDetail line={props.line} onOpenGuide={props.onOpenGuide} />
-        </Fold>
+        <AllOfIt line={props.line} onOpenGuide={props.onOpenGuide} />
       </>
     );
   }
@@ -204,6 +219,19 @@ function QuestionDetail(props: { line: QueueLine; onOpenGuide?: (step: string) =
     <ItemList>
       <DecisionRow question={question} reveal={0} check={props.line.after_move?.check} move={props.line.after_move} inLine />
     </ItemList>
+  );
+}
+
+/** All that a message or a note made, folded under the question about one part of it. Nothing when that part is all there is. */
+function AllOfIt(props: { line: QueueLine; onOpenGuide?: (step: string) => void }) {
+  const { t } = useWords();
+  const cs = useOneChange(props.line.request).data?.changeset;
+  const n = cs?.ops.length ?? 0;
+  if (!cs || n < 2) return null;
+  return (
+    <Fold label={t(cs.trust === "untrusted" ? "today.detail.all_of_message" : "today.detail.all_of_note", { n })}>
+      <ChangeDetail line={props.line} onOpenGuide={props.onOpenGuide} />
+    </Fold>
   );
 }
 
@@ -216,17 +244,22 @@ function AskedItem(props: { question: string }) {
   return listed ? <AskedOp item={listed} question={props.question} /> : <Gone />;
 }
 
-/** The item of a change that holds a question, read in full: the list's row of the change names the item, and its details are read here. */
+/** The question about an item of a change, with its answers, and under it the item it is about, read in full: the list's row of the
+ * change names the item, and its details are read here. */
 function AskedOp(props: { item: S["ChangeItem"]; question: string }) {
   const details = useChangeDetails(props.item);
   if (details.pending) return <Skeleton />;
   const cs = details.item?.changeset;
   const op = cs?.ops.find((o) => o.ask?.id === props.question);
-  if (!details.item || !cs || !op) return <Gone />;
+  if (!details.item || !cs || !op?.ask) return <Gone />;
+  const open = op.ask.status === "open";
   return (
-    <ItemList>
-      <OpRow op={op} cs={cs} source={details.item.source} />
-    </ItemList>
+    <>
+      {open && <AskChooser ask={op.ask} fold={{ changeset: cs.id, index: op.index }} />}
+      <ItemList>
+        <OpRow op={op} cs={cs} source={details.item.source} asked={open} />
+      </ItemList>
+    </>
   );
 }
 

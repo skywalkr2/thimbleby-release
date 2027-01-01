@@ -57,7 +57,15 @@ def request_change(
     first: dict[str, Any] | None = next(iter(view.ledger(kind=record_kind, record_id=record_id)), None)
     made = first["changeset"] if first is not None else None
     said = " ".join(note.split())
-    signal_id = signal(store, "change_requested", [record_id], note=said, changeset=made, pasted=brought and bool(said))
+    signal_id = signal(
+        store,
+        "change_requested",
+        [record_id],
+        note=said,
+        changeset=made,
+        pasted=brought and bool(said),
+        request=request,
+    )
     return request, signal_id
 
 

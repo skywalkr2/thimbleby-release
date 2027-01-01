@@ -40,6 +40,7 @@ knowledge:
     floor_days: 7
   rule_review_days: 30
   rule_review_every_days: 7
+  unused_days: 60              # days after which a word learned from a message that never came up again is taken out; 0 takes none out
   discards_hold_days: 90
   discard_similarity: 0.8
   catch_up_max: 20

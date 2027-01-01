@@ -155,16 +155,20 @@ test("a year only half typed is never saved", async () => {
   expect(sent).toEqual([]);
 });
 
-test("the card shows 5 rows, then 'Show N more', and 'Give them all a day…' sets one day on every one, with one Undo", async () => {
+test("the undated ones are rows of the list's pages, and 'Give all 8 a day…' says how many it dates before it dates those on other pages too, with one Undo", async () => {
   const many = Array.from({ length: 8 }, (_, i) => action(`A-${20 + i}`, `Undated number ${i + 1}`, { needs_date: true }));
   const sent: Array<{ id: string }> = [];
   api(many, { "POST records/edit": (body) => { sent.push(body as { id: string }); return { changeset: `CS-${sent.length}` }; }, "POST changesets/CS-1/undo": () => ({ restored: [0], skipped: [] }) });
-  renderApp(<OpenItems />);
-  const group = await screen.findByRole("region", { name: /Needs a date/ });
-  expect(within(group).getAllByRole("listitem").filter((r) => r.hasAttribute("data-needs-row"))).toHaveLength(5);
-  fireEvent.click(within(group).getByRole("button", { name: "Show 3 more" }));
-  expect(within(group).getAllByRole("listitem").filter((r) => r.hasAttribute("data-needs-row"))).toHaveLength(8);
-  fireEvent.click(within(group).getByRole("button", { name: "Give them all a day…" }));
+  renderApp(<OpenItems />, {}, { listRows: 5 });
+  const needs = () => screen.getByRole("region", { name: /Needs a date/ });
+  const undatedRows = () => within(needs()).getAllByRole("listitem").filter((r) => r.hasAttribute("data-needs-row"));
+  await screen.findByRole("region", { name: /Needs a date/ });
+  expect(undatedRows()).toHaveLength(5);
+  fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+  expect(undatedRows()).toHaveLength(3);
+  const group = needs();
+  expect(within(group).queryByRole("button", { name: "Give them all a day…" })).toBeNull();
+  fireEvent.click(within(group).getByRole("button", { name: "Give all 8 a day…" }));
   fireEvent.change(within(group).getByLabelText("Day for all 8 to-dos"), { target: { value: "2026-10-22" } });
   await waitFor(() => expect(sent).toHaveLength(8));
   expect(await screen.findByText(/Dated 8 to-dos/)).toBeInTheDocument();
@@ -179,7 +183,7 @@ function today(lines: Line[], onView = vi.fn(), onOpenRecord = vi.fn(), actions:
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
   fakeApi({
     "GET today/queue": () => lines,
-    "GET open-items": () => ({ actions, questions: [], rows_shown: 15 }),
+    "GET open-items": () => ({ actions, questions: [] }),
     "GET changes": () => [],
     "GET followups": () => [],
     "GET plugin-today": () => [],
@@ -258,4 +262,18 @@ test("beside the list, a to-do that needs a date is shown in the panel when its 
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+test("a to-do whose date is to be checked can keep it in one press, and one day for all leaves it alone", async () => {
+  const sent: { id: string; fields: Record<string, unknown> }[] = [];
+  const bill = action("A-5", "Pay the printer", { due: "2026-10-12", due_check: true, needs_date: true });
+  api([bill, undated, told], { "POST records/edit": (body) => { sent.push(body as (typeof sent)[number]); return { changeset: "CS-7" }; } });
+  renderApp(<OpenItems />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Keep .* for Pay the printer$/ }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).toMatchObject({ id: "A-5", fields: { due: "2026-10-12", due_check: false } });
+  // Only a to-do with a day has one to keep.
+  expect(screen.queryByRole("button", { name: /^Keep .* for Tidy the style sheet$/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Give them all a day…" }));
+  expect(await screen.findByLabelText("Day for all 2 to-dos")).toBeInTheDocument();
 });

@@ -25,6 +25,11 @@ def redacting_ops() -> dict[str, dict[str, list[str]]]:
     }
 
 
+#: {record kind: fields} the ledger keeps only while a run waits on them and blanks once it went on. A history written
+#: to the folder before that and the one after it differ in these values alone.
+PASSING = {"request": ("held_answer", "stopped_answer")}
+
+
 def rebuild_problem(ws: Any) -> str | None:
     """Why the readable export's history can't be rebuilt after a forget, or None. Asked before a forget changes
     anything, so a refusal leaves everything as it was."""

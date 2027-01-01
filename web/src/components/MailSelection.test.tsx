@@ -41,7 +41,6 @@ const READ: S["HandledView"] = {
   query: "",
   item: null,
   kept_days: 30,
-  page_rows: 25,
   more_groups: 0,
   counts: { set_aside: 0, read: 3, work: 0 },
   kinds: [{ item: "mail", count: 3 }],
@@ -134,10 +133,15 @@ test("the one yes approves each act on the fingerprint shown, says how many went
   const row = (id: string, status: string, reason: string | null = null) => ({ id, status, reason, changeset: null, undoable: status === "sent" });
   let looks = 0;
   let undos = 0;
+  let answer = () => {};
+  const held = new Promise<void>((go) => (answer = go));
   const calls = open({
     "POST acts/batch": () => drafted,
     // The server answers before it is through them: one is done, and one is waiting its turn.
-    "POST acts/batch/send": () => ({ results: [row("XACT-1", "sent"), row("XACT-2", "approved")], done: 1, finished: false }),
+    "POST acts/batch/send": async () => {
+      await held;
+      return { results: [row("XACT-1", "sent"), row("XACT-2", "approved")], done: 1, finished: false };
+    },
     "GET acts/batch/progress?act=XACT-1&act=XACT-2": () => {
       looks += 1;
       if (looks === 1) return new Refuse(500, "");
@@ -155,7 +159,9 @@ test("the one yes approves each act on the fingerprint shown, says how many went
       { id: "XACT-2", fingerprint: "fp-XACT-2", acknowledged: [] },
     ],
   });
-  // How far it is shows meanwhile, and a look that fails is made again.
+  // It is said to be under way before the first answer; then how far it is, and a look that fails is made again.
+  expect(await screen.findByText(/^0 of 2 done\./)).toBeInTheDocument();
+  answer();
   expect(await screen.findByText(/1 of 2 done\./)).toBeInTheDocument();
   expect(await screen.findByText(/Done for 1 message\. 1 didn't go: The service was down\./, {}, { timeout: 5000 })).toBeInTheDocument();
   // The selection is cleared once the yes is given.
@@ -338,4 +344,21 @@ test("Label asks for the label and drafts it for each message", async () => {
   await user.click(screen.getByRole("button", { name: "Draft the label" }));
   expect(await screen.findByRole("heading", { name: "Label 1 message Waiting" })).toBeInTheDocument();
   expect(posts(calls, "POST acts/batch")[0].body).toEqual({ action: "label", about: ["SRC-a"], label: "Waiting" });
+});
+
+test("mail ticked on one page stays chosen on the next, and the bar says how many of the chosen ones are not on this page", async () => {
+  const user = userEvent.setup();
+  const items = Array.from({ length: 7 }, (_, n) => row(`p${n}`, { received: `2026-10-11T08:0${9 - n}:00+00:00` }));
+  fakeApi({
+    "GET handled?tab=read&q=": () => ({ ...READ, counts: { ...READ.counts, read: 7 }, groups: [{ key: "kind:other", label: null, count: 7, items }] }),
+    "GET silent-closes": () => NO_CLOSES,
+  });
+  renderApp(<Handled start="read" />, {}, { listRows: 5 });
+  await user.click(await screen.findByRole("checkbox", { name: "Select Subject p0" }));
+  const bar = screen.getByRole("region", { name: "Selected mail" });
+  expect(bar).not.toHaveTextContent("not on this page");
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  await user.click(await screen.findByRole("checkbox", { name: "Select Subject p6" }));
+  expect(screen.getByRole("region", { name: "Selected mail" })).toHaveTextContent("2 messages selected");
+  expect(screen.getByRole("region", { name: "Selected mail" })).toHaveTextContent("1 not on this page");
 });

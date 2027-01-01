@@ -1,4 +1,6 @@
-// What the assistant learned (design 7.18): the line under a correction's card. It is in use already, so the line says what
+// What came of a correction and what the assistant learned from it (design 7.18). On the item itself each correction is a line: its
+// first words, then that it is being worked on or what it waits for, and then what it changed, with Undo, that it changed nothing and
+// why, or what it asks. What was learned stands under its own correction, or on its own under the card of a change. It is in use already, so the line says what
 // was learned in plain words, the words it came from (marked when they came from outside) and where it applies, a list to
 // pick from that changes it at once. "That's wrong" takes it out everywhere, with Undo. While the assistant is still
 // learning the line says so.
@@ -7,6 +9,7 @@ import { useId, useMemo, useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAfterWrong } from "../lib/after-wrong";
 import { useKnowledgeActs } from "../lib/knowledge-acts";
+import { monthDay } from "../lib/dates";
 import { mailWords, reachWords } from "../lib/knowledge";
 import { fromSomebodyElse } from "../lib/outside-mark";
 import { reachChoices, sideChoices, useReachNames, useReachWords, type ReachChoice } from "../lib/reach";
@@ -15,6 +18,7 @@ import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import styles from "./Learned.module.css";
 import { Select } from "../ui/Select";
+import { CorrectionLine } from "./CorrectionLine";
 import { RightInstead } from "./RightInstead";
 
 type Entry = S["KnowledgeView"];
@@ -77,7 +81,7 @@ function Evidence(props: { entry: Entry }) {
   const { entry } = props;
   const quote = entry.evidence?.quote;
   if (!quote) return null;
-  const own = entry.learned_from === "person";
+  const own = entry.quotes_you ?? false;
   return (
     <p className={styles.evidence}>
       {t(own ? "learned.evidence.own" : "learned.evidence")} <q>{quote}</q>
@@ -92,14 +96,14 @@ function Evidence(props: { entry: Entry }) {
 }
 
 /** What was learned, in use from now on. */
-function InUseLine(props: { entry: Entry; onWrong: () => void }) {
+function InUseLine(props: { entry: Entry; earlier: string | null; onWrong: () => void }) {
   const { t } = useWords();
   const { entry } = props;
   const readable = useReadable();
   return (
     <div className={styles.line} data-learned={entry.id}>
       <p className={styles.said}>
-        <span className={styles.label}>{t("learned.label")}</span> {readable(entry.text)}
+        <span className={styles.label}>{props.earlier ? t("learned.label.earlier", { day: monthDay(props.earlier) }) : t("learned.label")}</span> {readable(entry.text)}
       </p>
       <Evidence entry={entry} />
       <div className={styles.acts}>
@@ -112,12 +116,12 @@ function InUseLine(props: { entry: Entry; onWrong: () => void }) {
   );
 }
 
-/** A correction the assistant could learn nothing from: said on the row, so the person knows to expect the same mistake. */
-function NothingLine() {
+/** A correction the assistant could learn nothing from: said on the row, so the person knows it is about later to-dos only. */
+function NothingLine(props: { changed: boolean }) {
   const { t } = useWords();
   return (
-    <p className="hint" data-learned-nothing="">
-      {t("learned.nothing")}
+    <p className={`hint ${styles.hint}`} data-learned-nothing="">
+      {t(props.changed ? "learned.nothing.changed" : "learned.nothing")}
     </p>
   );
 }
@@ -141,6 +145,7 @@ function LearnedPlace(props: { line: S["LearnedLine"]; after: ReturnType<typeof 
   return (
     <InUseLine
       entry={entry}
+      earlier={props.line.earlier ? (props.line.at ?? null) : null}
       onWrong={() => {
         props.onWrong();
         void after.wrong(entry);
@@ -149,9 +154,15 @@ function LearnedPlace(props: { line: S["LearnedLine"]; after: ReturnType<typeof 
   );
 }
 
-/** What was learned from the corrections on a card: those about its changes (a send-back, a routed answer, a change
- * asked for) and those about its records. Nothing is drawn while there is nothing to show. */
-export function LearnedLines(props: { changesets?: Array<string | null | undefined>; records?: string[] }) {
+/** The corrections there is nothing left to do about, and how long a row in a list still tells of one. */
+const SETTLED = new Set<S["CorrectionTold"]["state"]>(["changed", "undone", "nothing"]);
+const ROW_KEEPS_MS = 86_400_000;
+
+/** The corrections of a card's records, newest first, each with what came of it and what was learned from it, then what else was
+ * learned about them or from the card's changes (a send-back, a routed answer, a change asked for). Nothing is drawn while there is
+ * nothing to show. A row in a list keeps a correction that is over for a day, so the list stays short; the item's own `page` keeps it
+ * for as long as it is told at all. */
+export function LearnedLines(props: { changesets?: Array<string | null | undefined>; records?: string[]; page?: boolean }) {
   const { t } = useWords();
   const learned = useLearned();
   const changesets = (props.changesets ?? []).filter((c): c is string => !!c);
@@ -164,23 +175,34 @@ export function LearnedLines(props: { changesets?: Array<string | null | undefin
   const lines = learned.data?.lines ?? [];
   const open = after.places.filter((p) => p.shows !== "item");
   const held = asked.filter((line) => open.some((p) => p.item.id === line.entry?.id) && !lines.some((l) => l.signal === line.signal));
+  const about = (learned.data?.corrections ?? []).filter((c) => records.includes(c.about.id));
+  const told = props.page ? about : about.filter((c) => !SETTLED.has(c.state) || Date.now() - Date.parse(c.at) < ROW_KEEPS_MS);
+  const past = new Set(about.filter((c) => !told.includes(c)).map((c) => c.id));
   const found = [...lines, ...held].filter(
-    (line) => (line.changeset && changesets.includes(line.changeset)) || records.some((r) => (line.refs ?? []).includes(r)),
+    (line) => !(line.under && past.has(line.under)) && ((line.changeset && changesets.includes(line.changeset)) || records.some((r) => (line.refs ?? []).includes(r))),
   );
-  if (!found.length) return null;
+  if (!found.length && !told.length) return null;
+  const taught = (line: S["LearnedLine"]) =>
+    line.state === "learning" ? (
+      <LearningLine key={line.signal} line={line} />
+    ) : line.state === "nothing" ? (
+      <NothingLine key={line.signal} changed={line.still_changed} />
+    ) : line.entry ? (
+      <LearnedPlace key={line.entry.id} line={line} after={after} readable={readable} onWrong={() => setAsked((now) => [...now.filter((l) => l.signal !== line.signal), line])} />
+    ) : null;
+  const under = new Set(told.map((c) => c.id));
   return (
-    <ul className={styles.lines} aria-label={t("learned.lines")}>
-      {found.map((line) => (
-        <li key={line.signal}>
-          {line.state === "learning" ? (
-            <LearningLine line={line} />
-          ) : line.state === "nothing" ? (
-            <NothingLine />
-          ) : line.entry ? (
-            <LearnedPlace key={line.entry.id} line={line} after={after} readable={readable} onWrong={() => setAsked((now) => [...now.filter((l) => l.signal !== line.signal), line])} />
-          ) : null}
+    <ul className={styles.lines} aria-label={t(told.length ? "corrected.lines" : "learned.lines")}>
+      {told.map((c) => (
+        <li key={c.id}>
+          <CorrectionLine told={c}>{found.filter((line) => line.under === c.id).map(taught)}</CorrectionLine>
         </li>
       ))}
+      {found
+        .filter((line) => !line.under || !under.has(line.under))
+        .map((line) => (
+          <li key={line.signal}>{taught(line)}</li>
+        ))}
     </ul>
   );
 }

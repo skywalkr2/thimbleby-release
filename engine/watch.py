@@ -60,6 +60,7 @@ from engine.data_levels import side_data_level as side_data_level
 from engine.extract.attached import with_files_read
 from engine.gate import reason_code
 from engine.html_text import as_text
+from engine.intake import mail_times
 from engine.language_words import language_words
 from engine.local_day import zone_of
 from engine.names import People
@@ -660,7 +661,16 @@ def due(store: Any, cfg: Any, now: datetime) -> list[str]:
         ):
             continue
         found.append(source.id)
-    return found
+    return sent_mail_first(cfg, found)
+
+
+def sent_mail_first(cfg: Any, sources: list[str]) -> list[str]:
+    """These sources with the person's sent mail before the rest, so an answer read in the same pass is known to be
+    one."""
+    from engine.own_conversations import sending
+
+    theirs = sending(cfg)
+    return sorted(sources, key=lambda source: source not in theirs)
 
 
 def next_retry_in(store: Any, cfg: Any, now: datetime) -> float | None:
@@ -1682,7 +1692,7 @@ def _compare(
     catching_up: bool = False,
     window: Any = None,
 ) -> Result:
-    from engine import capture, source_intake
+    from engine import capture, learned_words, source_intake
 
     result = Result(source.id, "ok")
     # Mail handed in as the person's own capture is not this comparison's: it isn't outside content to compare again.
@@ -1857,6 +1867,7 @@ def _compare(
         if before is None:
             tx.create("snapshot", data, _WATCHER)
             message_copies.note_copy(tx, source, item, _WATCHER)
+            learned_words.met(tx, "\n".join((item.title, item.text or "")), now, cfg)
         else:
             tx.update("snapshot", before.id, data, _WATCHER, read_version=before.version)
             if entry.change == "new" and not entry.handed:
@@ -2586,7 +2597,7 @@ def _hand_in(
     if folded and waited is None and change != "new":
         text = _THEN.join([*earlier, text])  # a message read with its text at last holds all its headers said
     digest = _keep_text(ws, text)
-    received = item.message.received if item.message is not None and item.message.received else None
+    received = item.message.received if item.message is not None and mail_times(item.message.received, now) else None
     by_you = is_own_work(cfg, source, item, tx)
     by_us = not by_you and _named_in(item.author, cfg.workspace.our_accounts)
     record = tx.create(
@@ -2852,13 +2863,22 @@ _FAULT_KIND = re.compile(r"\s*\((?:outage|no_access|not_found|offline|throttled|
 
 
 def _machine_made(key: str) -> bool:
-    """Whether a service's name for a thing is a code no person knows it by: one long run holding digits."""
-    return len(key) >= 12 and not re.search(r"\s", key) and sum(c.isdigit() for c in key) >= 4
+    """Whether a service's name for a thing is a code no person knows it by: one long run holding digits. A number made
+    of parts that are each all letters or all digits, like PROJ-2026-00123, is one people use."""
+    if len(key) < 12 or re.search(r"\s", key) or sum(c.isdigit() for c in key) < 4:
+        return False
+    parts = [p for p in re.split(r"[-_./#]", key) if p]
+    return not (len(parts) > 1 and any(p.isalpha() for p in parts) and all(p.isalpha() or p.isdigit() for p in parts))
+
+
+def _inside_a_sentence(reason: str) -> str:
+    """A reason as it goes on from other words: a small first letter, unless its first word is an abbreviation."""
+    return reason if re.match(r"[A-Z](?:\w*[A-Z]|\b(?!\s))|I\b", reason) else reason[:1].lower() + reason[1:]
 
 
 def _items_text(items: Sequence[dict[str, Any]], where: str) -> str:
     """What the question about a service's unread items says: each with why, by what a person knows it by. One the
-    service names only by a code is told by when it came up, which is what the person can look for."""
+    service names only by a code is told by when it was tried, and says that this is what the time is."""
 
     def told(item: dict[str, Any]) -> str:
         which = "named" if item.get("named") else "seen" if item.get("seen") else "item"
@@ -2868,7 +2888,7 @@ def _items_text(items: Sequence[dict[str, Any]], where: str) -> str:
             key=_outside_words(item["key"], _KEY_CHARS),
             named=item.get("named"),
             seen=item.get("seen"),
-            reason=reason[:1].lower() + reason[1:],
+            reason=_inside_a_sentence(reason),
         )
 
     listed = "; ".join(told(i) for i in items)

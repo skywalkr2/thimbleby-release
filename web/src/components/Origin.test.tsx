@@ -74,6 +74,26 @@ test("an action whose input has an address links to the page, with its real doma
   expect(row).toHaveTextContent("(pages.example.com)");
 });
 
+test("a to-do from the person's own mail names the mailbox, and its web address only as the link's tooltip (S-3240)", async () => {
+  const user = userEvent.setup();
+  const mail = (id: string, label: string, account: string | null) => ({ id, label, account, connector: "k", connector_label: "Mail", enabled: true, every_minutes: 15, items: 1, last: null, read_at: null, failures: 0, problem: null, reads: ["mail" as const] });
+  const from = (n: number, watch: string) => sentAction({ id: `ACT-${n}`, text: `Item ${n}`, origin: { kind: "link", url: PAGE, source: "SRC-3", watch } });
+  fakeApi({
+    "GET followups": () => theirs([from(1, "work"), from(2, "home"), from(3, "gone")]),
+    "GET people": () => [],
+    "GET watch": () => [mail("work", "Studio mail", null), mail("home", "maud.orrin@example.com", "maud.orrin@example.com")],
+  });
+  renderApp(<FollowUps />);
+  await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
+  const row = async (n: number) => (await screen.findByText(`Item ${n}`)).closest("li") as HTMLElement;
+  await waitFor(async () => expect(await row(1)).toHaveTextContent("Where it came from (Studio mail)"));
+  expect(within(await row(1)).getByRole("link", { name: "Where it came from" }).closest("[title]")).toHaveAttribute("title", "pages.example.com");
+  // A mailbox whose label is only its address isn't named by it, and one that is no longer connected leaves the page's own domain.
+  expect(await row(2)).toHaveTextContent("Where it came from (your mailbox)");
+  for (const n of [1, 2]) expect(await row(n)).not.toHaveTextContent("example.com");
+  expect(await row(3)).toHaveTextContent("(pages.example.com)");
+});
+
 test("a question whose input has no address opens the saved text in a dialog", async () => {
   const user = userEvent.setup();
   fakeApi({

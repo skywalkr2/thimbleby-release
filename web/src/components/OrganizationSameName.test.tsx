@@ -26,3 +26,10 @@ test("a name another organization has is asked about, and the answer 'a differen
   await waitFor(() => expect(calls.filter((c) => c.route === "POST organizations")).toHaveLength(2));
   expect(calls.filter((c) => c.route === "POST organizations")[1].body).toEqual({ name: "Org one", distinct: true });
 });
+
+test("two organizations of one name are told apart by their side", async () => {
+  fakeApi({ "GET organizations": () => [{ ...org("ORG-1", "Fern House"), apart: "Personal" }, { ...org("ORG-2", "Fern House"), apart: "Studio" }] });
+  renderApp(<Organizations adding={false} onAddClose={() => {}} />);
+  const table = await screen.findByRole("table", { name: "Organizations" });
+  for (const side of ["Personal", "Studio"]) expect(within(table).getByText(side)).toBeInTheDocument();
+});

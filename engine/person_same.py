@@ -29,6 +29,8 @@ from engine.contacts import one_email_address, reach_lists, values_of
 from engine.storage import StoreError, WriteContext
 
 OP = "person.same"
+#: The kinds of entry that the person may say are one (`organization_same` for a company).
+JOINED_KINDS = ("person", "organization")
 #: Kinds that record what happened: they keep the id that was true then.
 HISTORY = frozenset(
     {
@@ -54,8 +56,8 @@ _FLAT = ("role", "org", "team", "stance", "why_they_matter")
 # ---- whose entry an id is now ----------------------------------------------------------------------------------------
 
 
-def _joined(view: Any) -> dict[str, str]:
-    rows = view.sql("SELECT id, data FROM records WHERE kind='person' AND deleted=1").fetchall()
+def _joined(view: Any, kind: str) -> dict[str, str]:
+    rows = view.sql("SELECT id, data FROM records WHERE kind=? AND deleted=1", (kind,)).fetchall()
     said = {str(r["id"]): json.loads(r["data"]).get("same_as") for r in rows}
     direct = {pid: str(to) for pid, to in said.items() if to}
     out: dict[str, str] = {}
@@ -68,28 +70,29 @@ def _joined(view: Any) -> dict[str, str]:
     return out
 
 
-def joined(view: Any) -> dict[str, str]:
-    """Each removed entry that turned out to be a second one, by id, with the id of the person it is now (through as
-    many joins as there were). None of it may be changed: a read scope shares it."""
-    return view.derived(("joined people",), lambda: _joined(view))
+def joined(view: Any, kind: str = "person") -> dict[str, str]:
+    """Each removed entry that turned out to be a second one, by id, with the id of the person (or the organization) it
+    is now, through as many joins as there were. None of it may be changed: a read scope shares it."""
+    return view.derived(("joined", kind), lambda: _joined(view, kind))
 
 
-def follow(view: Any, person_id: str) -> str:
-    """The id of the person an id means now: itself, unless that entry was joined into another."""
-    return joined(view).get(person_id, person_id)
+def follow(view: Any, record_id: str, kind: str = "person") -> str:
+    """The id of the person (or the organization) an id means now: itself, unless that entry was joined into another."""
+    return joined(view, kind).get(record_id, record_id)
 
 
 def followed(view: Any, value: Any) -> Any:
-    """A value with every id of a joined entry in it replaced by the person it is now; the same object when it holds
-    none."""
-    for other, kept in joined(view).items():
-        value = swapped(value, other, kept)
+    """A value with every id of a joined entry in it replaced by the person or the organization it is now; the same
+    object when it holds none."""
+    for kind in JOINED_KINDS:
+        for other, kept in joined(view, kind).items():
+            value = swapped(value, other, kept)
     return value
 
 
-def entries_of(view: Any, person_id: str) -> list[Any]:
-    """The removed entries that were joined into this person, directly or through another."""
-    found = [view.get("person", o, include_deleted=True) for o, kept in joined(view).items() if kept == person_id]
+def entries_of(view: Any, record_id: str, kind: str = "person") -> list[Any]:
+    """The removed entries that were joined into this person (or organization), directly or through another."""
+    found = [view.get(kind, o, include_deleted=True) for o, kept in joined(view, kind).items() if kept == record_id]
     return [f for f in found if f is not None]
 
 
@@ -188,21 +191,21 @@ def _repointed(view: Any, kind: str, data: Mapping[str, Any], other: str, kept: 
     return out
 
 
-def _naming(
-    view: Any, models: Mapping[str, Any], references: Mapping[str, Any], other: str, kept: str
+def naming(
+    view: Any, models: Mapping[str, Any], references: Mapping[str, Any], other: str, kept: str, kind: str = "person"
 ) -> Iterator[Any]:
-    """Every live record that names `other`, with the fields to change."""
+    """Every live record that names `other`, with the fields to change. `kind` is the kind both ids are of."""
     texts = [f'"{other}"', f'\\"{other}\\"', f'"{other}|']
-    for kind in sorted(models):
-        if kind in HISTORY:
+    for each in sorted(models):
+        if each in HISTORY:
             continue
-        own = {_field(p) for p, target in references.get(kind) or () if target == "person"} if "/" in kind else set()
-        if "/" in kind and not own:
+        own = {_field(p) for p, target in references.get(each) or () if target == kind} if "/" in each else set()
+        if "/" in each and not own:
             continue
-        for found in view.shared_mentioning_any(kind, texts):
-            if kind == "person" and found.id in (other, kept):
+        for found in view.shared_mentioning_any(each, texts):
+            if each == kind and found.id in (other, kept):
                 continue
-            if fields := _repointed(view, kind, found.data, other, kept, own):
+            if fields := _repointed(view, each, found.data, other, kept, own):
                 yield found, fields
 
 
@@ -438,7 +441,7 @@ def apply(tx: Any, op: Any, cfg: Any, w: WriteContext, *, plugins: Any) -> list[
     changes, _ = merged(tx, cfg, kept.data, other.data)
     if changes:
         tx.update("person", kept.id, changes, w, read_version=kept.version)
-    for found, fields in list(_naming(tx, tx.models, plugins.references(), other.id, kept.id)):
+    for found, fields in list(naming(tx, tx.models, plugins.references(), other.id, kept.id)):
         tx.update(found.kind, found.id, fields, w, read_version=found.version)
     marked = tx.update("person", other.id, {"same_as": kept.id}, w, read_version=other.version)
     tx.delete("person", other.id, w, read_version=marked.version)
@@ -484,14 +487,7 @@ def take_back(tx: Any, entries: list[dict[str, Any]], op: Mapping[str, Any], w: 
                 after[row["field"]] = row["after"]
         changes: dict[str, Any] = {}
         if kind == "changeset":  # a step answered since was answered for the person kept, and stays as it was done
-            waiting = {o["index"]: o for o in before.get("ops") or [] if o.get("status") == "held"}
-            tx.update(
-                kind,
-                record_id,
-                {"ops": [waiting.get(o["index"], o) if o["status"] == "held" else o for o in current.data["ops"]]},
-                w,
-                read_version=current.version,
-            )
+            waits_again(tx, current, before.get("ops") or [], w)
             continue
         for name, was in before.items():
             changes[name], whole = put_back(
@@ -501,6 +497,14 @@ def take_back(tx: Any, entries: list[dict[str, Any]], op: Mapping[str, Any], w: 
                 left.append({"kind": kind, "id": record_id, "field": name})
         tx.update(kind, record_id, changes, w, read_version=current.version)
     return left
+
+
+def waits_again(tx: Any, change: Any, before: list[dict[str, Any]], w: WriteContext) -> None:
+    """Put the steps of a change that still wait for the person back as they were `before` a join. One answered since
+    stays as it was done."""
+    waiting = {o["index"]: o for o in before if o.get("status") == "held"}
+    ops = [waiting.get(o["index"], o) if o["status"] == "held" else o for o in change.data["ops"]]
+    tx.update("changeset", change.id, {"ops": ops}, w, read_version=change.version)
 
 
 def put_back(before: Any, after: Any, now: Any, image: Callable[[Any], Any]) -> tuple[Any, bool]:
@@ -593,7 +597,7 @@ def preview(store: Any, cfg: Any, kept_id: str, other_id: str) -> Preview:
         return out
     changes, out.lost = merged(view, cfg, kept.data, other.data)
     counts: dict[str, int] = {}
-    for found, _ in _naming(view, store.plugins.records, store.plugins.references(), other_id, kept_id):
+    for found, _ in naming(view, store.plugins.records, store.plugins.references(), other_id, kept_id):
         if found.kind == "changeset" or found.kind == "signal":
             continue
         counts[found.kind] = counts.get(found.kind, 0) + 1

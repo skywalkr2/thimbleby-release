@@ -87,7 +87,7 @@ test("S-1977. a mail's row opens into every fact, item, word and question that c
   await row.getByRole("button", { name: /^What .+ did \(\d+\)/ }).click();
   const detail = row.getByRole("region", { name: `What was done: ${mail.title}` });
   await expect(detail).toBeVisible(LOADED);
-  await expect(page, "it opens in place").toHaveURL(/#work\/handled$/);
+  await expect(page, "it opens in place").toHaveURL(/#work\/handled\?tab=work$/);
 
   // The words that came in are one press away.
   await expect(detail.getByText("What came in")).toBeVisible();

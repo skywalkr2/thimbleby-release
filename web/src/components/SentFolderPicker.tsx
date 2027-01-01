@@ -11,6 +11,7 @@ import { useAfterSave, useFreshFingerprint } from "../lib/settings-save";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
+import { PickOrType } from "../ui/PickOrType";
 import { Select } from "../ui/Select";
 import { FormBlock } from "../ui/FormBlock";
 import { Actions } from "../ui/Actions";
@@ -83,12 +84,7 @@ export function SentFolderPicker(props: { source: string; label: string; onClose
             </Select>
           ) : (
             <>
-              <input id={`${id}-folder`} type="text" list={`${id}-usual`} value={folder} autoFocus autoComplete="off" aria-describedby={`${id}-hint`} onChange={(e) => setPicked(e.target.value)} />
-              <datalist id={`${id}-usual`}>
-                {options.map((f) => (
-                  <option key={f} value={f} />
-                ))}
-              </datalist>
+              <PickOrType id={`${id}-folder`} value={folder} autoFocus aria-describedby={`${id}-hint`} choices={options} onChange={setPicked} />
               <p className="hint" id={`${id}-hint`}>
                 {t("walkthrough.sent.usual")}
               </p>

@@ -4,7 +4,7 @@
 // settings as the screen last knew them, so a change made elsewhere meanwhile is refused in plain words and what was
 // typed stays.
 import { useAim } from "../lib/aim";
-import { useSortingCostWords } from "../lib/sorting-cost";
+import { useDayCostWords, useSortingCostWords } from "../lib/sorting-cost";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useEffect,
@@ -61,6 +61,7 @@ import { readUnsaved, writeUnsaved } from "../lib/settings-pending";
 import { placesFound, type Place } from "../lib/settings-find";
 import { accountName } from "../lib/ai-accounts";
 import { useAddonName } from "../lib/addon-names";
+import { useSetupLeft } from "../lib/setup-next";
 import { useSides } from "../lib/sides";
 import { applyAppearanceChanges, useAppearance } from "../lib/theme";
 import { notifyState } from "../lib/notify";
@@ -409,6 +410,7 @@ export function Settings(props: {
   // The person's own name, on the You page: its row is there once this has answered, so the cursor waits for it.
   const me = useQuery({ queryKey: ["me"], queryFn: api.me });
   // The form that adds an AI account opens here, as a drawer, so the person never leaves Settings for it.
+  const setupLeft = useSetupLeft();
   const [adding, setAdding] = useState(false);
   const [addDirty, setAddDirty] = useState(false);
   const addButton = useRef<HTMLElement | null>(null);
@@ -766,7 +768,9 @@ export function Settings(props: {
   const writeAmount = useWriteAmount();
   // Ask-before above the most one run may cost is never asked: those runs don't start. Said beside the amount, nothing refused.
   const sortingCost = useSortingCostWords(everything.some((i) => i.key === "watch.sorting"));
+  const dayCost = useDayCostWords(everything.some((i) => i.key === "ai.budgets.per_day_usd"));
   const crossNote = (item: Item): string | undefined => {
+    if (item.key === "ai.budgets.per_day_usd") return dayCost ?? undefined;
     if (item.key === "watch.sorting") return sortingCost ?? undefined;
     if (item.key !== "ai.budgets.confirm_above_usd") return undefined;
     const run = everything.find((i) => i.key === "ai.budgets.per_run_usd");
@@ -1144,7 +1148,7 @@ export function Settings(props: {
         choose={choose}
         search={{ query, onQuery: setQuery }}
         acts={
-          section === "you" && !query.trim() ? (
+          section === "you" && !query.trim() && setupLeft ? (
             <Button onClick={() => props.onOpenGuide()}>
               {t("settings.open_guide")}
             </Button>

@@ -1,7 +1,7 @@
 // The obvious next step from what came in, as one click (design 6.7, 6.9): "Add a new person" beside the list on a "Who is
 // this?" question, and the three choices on a project the assistant found that the workspace doesn't have. Each acts at
 // once and says what it did with an Undo.
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
@@ -9,33 +9,112 @@ import { problemText } from "../lib/problem";
 import { projectChoices } from "../lib/project-choices";
 import { OnFile, onFile, saysOnFile, useThatsThem } from "./OnFile";
 import { placeOptions } from "./PlaceOptions";
+import { RoleField, rolesUsed } from "./PersonPickers";
 import { useRowKeys } from "../lib/keys";
+import { useSides } from "../lib/sides";
+import { useToasts } from "../lib/toasts";
 import { useWords } from "../lib/wording";
 import { RowMenu } from "./RowMenu";
 import { Skeleton } from "../ui/Skeleton";
 import { Pill } from "../ui/Pill";
 import { Button } from "../ui/Button";
+import { CheckboxGroup } from "../ui/CheckboxGroup";
+import { PickOrType } from "../ui/PickOrType";
 import { Select } from "../ui/Select";
 import { FormField } from "../ui/FormField";
 import { Actions } from "../ui/Actions";
 import { Item } from "../ui/ItemList";
 import { settled, undoInOrder, undone } from "../lib/undo-outcome";
-/** The form that answers a "Who is this?" question with a new person. It starts from the name as written and whatever the
- * input says about them, and the cursor is in its first field. `onThem` hears who it is when they turn out to be saved already. */
-export function NewPersonForm(props: { question: string; onClose: () => void; onThem: (person: { id: string; name: string }) => void }) {
+/** The sides someone can be known from: Personal and each side of work. Nobody is asked while there is only one. */
+export function useSidePlaces(): Array<{ id: string; name: string }> {
   const { t } = useWords();
-  const form = useQuery({ queryKey: ["new-person", props.question], queryFn: () => api.newPersonForm(props.question) });
-  if (form.isPending) return <Skeleton rows={1} />;
-  if (form.isError || !form.data) return <p className="hint">{t("newperson.load_failed")}</p>;
-  return <NewPersonFields question={props.question} start={form.data} onClose={props.onClose} onThem={props.onThem} />;
+  const { personal, sides } = useSides();
+  const places = [...(personal ? [{ id: personal, name: t("sides.filter.personal") }] : []), ...sides.map((s) => ({ id: s.project, name: s.name }))];
+  return places.length > 1 ? places : [];
 }
 
-function NewPersonFields(props: { question: string; start: S["NewPersonPrefillView"]; onClose: () => void; onThem: (person: { id: string; name: string }) => void }) {
+/** What the "New person" form of a question starts with: the name as written and what the input says about them. */
+const prefill = (question: string) => ({ queryKey: ["new-person", question], queryFn: () => api.newPersonForm(question) });
+
+/** Adds who a "Who is this?" question names and answers it with them, as one step with one Undo. `onRefused` hears why it couldn't,
+ * with whether they are on file already; without it the refusal is said as a toast. */
+function useAddAsked(question: string) {
   const { t } = useWords();
   const act = useAct();
+  const places = useSidePlaces();
+  return (body: S["NewPersonIn"], onRefused?: (err: unknown) => void) => {
+    const on = (body.sides ?? []).map((id) => places.find((p) => p.id === id)?.name).filter((n) => n !== undefined);
+    return act(
+      () => api.addNewPerson(question, body),
+      (made) => ({
+        message: on.length > 0 ? t("toast.person_added_on", { name: made.name, side: on.join(", ") }) : t("toast.person_added", { name: made.name }),
+        // What was last goes back first: their side with what it filed, then the answer in every message it settled, then the changes
+        // that added the person, newest first. The person stays when the answer can't go back: the work it was given to names them.
+        undo: async () => {
+          const placed = made.placed;
+          if (placed) {
+            const off = await settled(() => api.undo(placed));
+            if (off.undo !== "done") return off;
+          }
+          const answer = await settled(() => undone(api.answerUndo(question)));
+          return answer.undo === "done" ? undoInOrder(made.undo.map((change) => () => api.undo(change))) : answer;
+        },
+      }),
+      onRefused,
+      { once: `answer:${question}`, settle: true },
+    );
+  };
+}
+
+/** One press that adds who a question names with what the input gave about them, on the side picked. When someone on file already
+ * has the name or the address, nobody is added: `onKnown` opens the form, which asks. */
+export function useAddNamed(question: string, onKnown: () => void) {
+  const client = useQueryClient();
+  const add = useAddAsked(question);
+  const { push } = useToasts();
+  const { t } = useWords();
+  return async (sides: string[]) => {
+    let start: S["NewPersonPrefillView"];
+    let people: S["PersonView"][];
+    try {
+      [start, people] = await Promise.all([client.fetchQuery(prefill(question)), client.ensureQueryData({ queryKey: ["people"], queryFn: api.people })]);
+    } catch (err) {
+      push({ message: problemText(err, t), tone: "warn" });
+      return;
+    }
+    if (onFile(people, start.full_name, [start.contact_value])) return onKnown();
+    const body: S["NewPersonIn"] = {
+      full_name: start.full_name,
+      first_name: start.first_name || null,
+      org: start.org || null,
+      role: start.role || null,
+      contact_kind: start.contact_value ? start.contact_kind : null,
+      contact_value: start.contact_value || null,
+      ...(sides.length > 0 ? { sides } : {}),
+    };
+    await add(body, (err) => (saysOnFile(err) ? onKnown() : push({ message: problemText(err, t), tone: "warn" })));
+  };
+}
+
+/** The form that answers a "Who is this?" question with a new person. It starts from the name as written and whatever the
+ * input says about them, and the cursor is in its first field. `onThem` hears who it is when they turn out to be saved already;
+ * `known` opens it asking just that. `sides` are the ones picked before it opened. */
+export function NewPersonForm(props: { question: string; sides?: string[]; known?: boolean; onClose: () => void; onThem: (person: { id: string; name: string }) => void }) {
+  const { t } = useWords();
+  const form = useQuery(prefill(props.question));
+  const people = useQuery({ queryKey: ["people"], queryFn: api.people });
+  if (form.isPending || people.isPending) return <Skeleton rows={1} />;
+  if (form.isError || !form.data) return <p className="hint">{t("newperson.load_failed")}</p>;
+  return <NewPersonFields {...props} start={form.data} />;
+}
+
+function NewPersonFields(props: { question: string; start: S["NewPersonPrefillView"]; sides?: string[]; known?: boolean; onClose: () => void; onThem: (person: { id: string; name: string }) => void }) {
+  const { t } = useWords();
+  const add = useAddAsked(props.question);
   const ids = useId();
   const orgs = useQuery({ queryKey: ["organizations"], queryFn: api.organizations });
   const start = props.start;
+  const places = useSidePlaces();
   const first = useRef<HTMLInputElement>(null);
   const [fullName, setFullName] = useState(start.full_name);
   const [firstName, setFirstName] = useState(start.first_name);
@@ -43,15 +122,16 @@ function NewPersonFields(props: { question: string; start: S["NewPersonPrefillVi
   const [role, setRole] = useState(start.role);
   const [kind, setKind] = useState(start.contact_kind || start.contact_kinds[0] || "");
   const [value, setValue] = useState(start.contact_value);
+  const [on, setOn] = useState<string[]>(props.sides ?? []);
   const [busy, setBusy] = useState(false);
   useEffect(() => first.current?.focus(), []);
 
   const people = useQuery({ queryKey: ["people"], queryFn: api.people });
   // Pressing Add for someone who is saved already asks first; a change to the form asks again.
-  const [asking, setAsking] = useState("");
+  const typed = `${fullName}\n${value}`;
+  const [asking, setAsking] = useState(props.known ? typed : "");
   const [problem, setProblem] = useState("");
   const thatsThem = useThatsThem();
-  const typed = `${fullName}\n${value}`;
   const match = onFile(people.data ?? [], fullName, [value]);
   const found = asking === typed ? match : undefined;
   const them = async (person: S["PersonView"]) => {
@@ -73,24 +153,13 @@ function NewPersonFields(props: { question: string; start: S["NewPersonPrefillVi
       role: role.trim() || null,
       contact_kind: value.trim() ? kind : null,
       contact_value: value.trim() || null,
+      ...(on.length > 0 ? { sides: on } : {}),
       ...(distinct ? { distinct } : {}),
     };
-    const done = await act(
-      () => api.addNewPerson(props.question, body),
-      (made) => ({
-        message: t("toast.person_added", { name: made.name }),
-        // The answer goes back first, in every message it settled, then the changes that added the person, newest first. The person
-        // stays when the answer can't go back: the work it was given to still names them.
-        undo: async () => {
-          const answer = await settled(() => undone(api.answerUndo(props.question)));
-          return answer.undo === "done" ? undoInOrder(made.undo.map((change) => () => api.undo(change))) : answer;
-        },
-      }),
-      (err) => {
-        if (saysOnFile(err)) void people.refetch().then(() => setAsking(typed));
-        else setProblem(problemText(err, t));
-      },
-    );
+    const done = await add(body, (err) => {
+      if (saysOnFile(err)) void people.refetch().then(() => setAsking(typed));
+      else setProblem(problemText(err, t));
+    });
     setBusy(false);
     if (done) props.onClose();
   };
@@ -110,20 +179,23 @@ function NewPersonFields(props: { question: string; start: S["NewPersonPrefillVi
       <FormField id={`${ids}-name`} label={t("newperson.full_name")}>
         <input id={`${ids}-name`} ref={first} type="text" autoComplete="off" value={fullName} onChange={(e) => setFullName(e.target.value)} />
       </FormField>
-      <FormField id={`${ids}-first`} label={<>{t("newperson.first_name")} <span className="hint">{t("newperson.first_name_hint")}</span></>}>
-        <input id={`${ids}-first`} type="text" autoComplete="off" value={firstName} onChange={(e) => setFirstName(e.target.value)} />
+      <FormField id={`${ids}-first`} label={t("newperson.first_name")} hint={t("newperson.first_name_hint")}>
+        <input id={`${ids}-first`} type="text" autoComplete="off" aria-describedby={`${ids}-first-hint`} value={firstName} onChange={(e) => setFirstName(e.target.value)} />
       </FormField>
-      <FormField id={`${ids}-org`} label={<>{t("newperson.org")} <span className="hint">{t("newperson.org_hint")}</span></>}>
-        <input id={`${ids}-org`} type="text" autoComplete="off" list={`${ids}-orgs`} value={org} onChange={(e) => setOrg(e.target.value)} />
-        <datalist id={`${ids}-orgs`}>
-          {(orgs.data ?? []).map((o) => (
-            <option key={o.id} value={o.name} />
+      {places.length > 0 && (
+        <CheckboxGroup panel legend={t("person.sides")} hint={t("newperson.sides_hint")}>
+          {places.map((p) => (
+            <label key={p.id} className="check-line">
+              <input type="checkbox" checked={on.includes(p.id)} onChange={() => setOn((now) => (now.includes(p.id) ? now.filter((x) => x !== p.id) : [...now, p.id]))} />
+              <span>{p.name}</span>
+            </label>
           ))}
-        </datalist>
+        </CheckboxGroup>
+      )}
+      <FormField id={`${ids}-org`} label={t("newperson.org")} hint={t("newperson.org_hint")}>
+        <PickOrType id={`${ids}-org`} value={org} onChange={setOrg} choices={(orgs.data ?? []).map((o) => o.name)} aria-describedby={`${ids}-org-hint`} />
       </FormField>
-      <FormField id={`${ids}-role`} label={t("newperson.role")}>
-        <input id={`${ids}-role`} type="text" autoComplete="off" value={role} onChange={(e) => setRole(e.target.value)} />
-      </FormField>
+      <RoleField id={`${ids}-role`} label={t("newperson.role")} hint={t("newperson.role_hint")} value={role} onChange={setRole} used={rolesUsed(people.data ?? [], on)} />
       <FormField id={`${ids}-kind`} label={t("newperson.kind")}>
         <Select id={`${ids}-kind`} value={kind} onChange={(e) => setKind(e.target.value)}>
           {start.contact_kinds.map((k) => (
@@ -186,10 +258,17 @@ export function ProjectProposalRow(props: { op: S["OpView"]; changeset: string }
     ref.current?.focus();
   };
 
-  const add = () =>
+  // The sides it could go on, when what is known of it says more than one: picking one is the yes.
+  const which = op.held?.ask === "project_side" ? (op.held.choices ?? []) : [];
+  const add = (side?: S["HeldChoice"]) =>
     act(
-      () => api.release(props.changeset, op.index),
-      () => ({ message: t("toast.project_added", { name }), undo: () => api.undo(props.changeset, [op.index]) }),
+      () => api.release(props.changeset, op.index, undefined, undefined, undefined, side?.id),
+      () => ({
+        message: side ? t("queue.held.done.project_side", { what: String(name), side: side.name }) : t("toast.project_added", { name }),
+        undo: () => api.undo(props.changeset, [op.index]),
+      }),
+      undefined,
+      { once: `held:${props.changeset}:${op.index}`, settle: true },
     );
   const fileUnder = async (project: string) => {
     const target = choices.find((c) => c.id === project)?.label ?? "";
@@ -208,7 +287,7 @@ export function ProjectProposalRow(props: { op: S["OpView"]; changeset: string }
       (made) => ({ message: t("toast.not_a_project", { name }), undo: () => api.undo(made.changeset) }),
     );
 
-  useRowKeys(ref, { primary: () => void add() });
+  useRowKeys(ref, { primary: which.length > 0 ? () => undefined : () => void add() });
   return (
     <Item row ref={ref}>
       <div>
@@ -216,9 +295,9 @@ export function ProjectProposalRow(props: { op: S["OpView"]; changeset: string }
           {t("project_item.what")}
           <Pill tone="warn" className="pill-gap">{t("op.status.held")}</Pill>
         </div>
-        <div className="title">{t("project_item.ask", { name })}</div>
+        <div className="title">{which.length > 0 ? t("queue.held.q.project_side", { item: String(name) }) : t("project_item.ask", { name })}</div>
         <div className="meta" data-effect="">
-          {t("queue.held.yes", { effect: t("project_item.will", { name }) })}
+          {t("queue.held.yes", { effect: which.length > 0 ? t("queue.held.will.project_side", { item: String(name) }) : t(op.meta.side_name == null ? "project_item.will" : op.meta.side_name ? "project_item.will.on" : "project_item.will.no_side", { name, side: op.meta.side_name ?? "" }) })}
         </div>
         {op.meta.note && <div className="hint">{op.meta.note}</div>}
         {op.evidence && (
@@ -228,9 +307,17 @@ export function ProjectProposalRow(props: { op: S["OpView"]; changeset: string }
         )}
       </div>
       <Actions>
-        <Button variant="primary" onClick={() => void add()}>
-          {t("project_item.add")}
-        </Button>
+        {which.length > 0 ? (
+          which.map((side) => (
+            <Button key={side.id} onClick={() => void add(side)}>
+              {t("queue.held.a.project_side", { side: side.name })}
+            </Button>
+          ))
+        ) : (
+          <Button variant="primary" onClick={() => void add()}>
+            {t("project_item.add")}
+          </Button>
+        )}
         <RowMenu
           label={name}
           actions={[

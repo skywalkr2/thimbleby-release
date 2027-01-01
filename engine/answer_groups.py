@@ -101,7 +101,7 @@ def drop(store: Store, changeset_id: str, group_id: int) -> GroupResult:
 def keep(store: Store, cfg: Any, changeset_id: str, group_id: int, *, ws: Any = None) -> GroupResult:
     """Keep a group: release its held ops (those that don't wait on a choice of the person's own)."""
     group, _ = _group(store, changeset_id, group_id)
-    return _release(store, cfg, changeset_id, group.ops, ws)
+    return release_each(store, cfg, changeset_id, group.ops, ws)
 
 
 def release_all(store: Store, cfg: Any, changeset_id: str, *, ws: Any = None) -> GroupResult:
@@ -114,10 +114,12 @@ def release_all(store: Store, cfg: Any, changeset_id: str, *, ws: Any = None) ->
         from engine import backup
 
         backup.backup_before(ws, backup.live(ws, cfg))
-    return _release(store, cfg, changeset_id, [o["index"] for o in cs.data["ops"]], ws)
+    return release_each(store, cfg, changeset_id, [o["index"] for o in cs.data["ops"]], ws)
 
 
-def _release(store: Store, cfg: Any, changeset_id: str, indexes: list[int], ws: Any) -> GroupResult:
+def release_each(store: Store, cfg: Any, changeset_id: str, indexes: list[int], ws: Any) -> GroupResult:
+    """Release each of these held ops by itself: one that can't be, or waits on a choice of the person's own, is left
+    and listed with its reason, and the others go on."""
     from engine.applier import release
     from engine.endings import held_endings
     from engine.next_steps import add_project as add_held_project

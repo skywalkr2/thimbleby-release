@@ -453,6 +453,10 @@ export const api = {
   updateInstall: (version: string) => call<S["Ok"]>("POST", `update/${id(version)}/install`),
   /** The note that the app was updated has been seen: it leaves Today. */
   updateSeen: () => call<S["Ok"]>("POST", "update/updated/seen"),
+  /** The highlights of the versions the person hasn't seen, and every version's for Help. */
+  whatsNew: () => call<S["WhatsNewView"]>("GET", "whats-new"),
+  /** They have been seen: the page doesn't open by itself again, and Today's line about the update goes. */
+  whatsNewSeen: () => call<S["Ok"]>("POST", "whats-new/seen"),
   endedSeen: () => call<S["Ok"]>("POST", "report/ended/seen"),
   failingSeen: () => call<S["Ok"]>("POST", "report/failing/seen"),
   readSource: (src: string) => slow<S["WatchSourceView"]>("POST", `watch/${id(src)}/read`),
@@ -610,6 +614,8 @@ export const api = {
   alphaMeasures: () => call<S["AlphaNumbers"]>("GET", "alpha-measures"),
   /** What goes to the makers besides the person's words; the log lines and the rest only a problem carries are read for a problem only. */
   reportFacts: (kind: S["ReportSend"]["kind"]) => call<S["ReportFacts"]>("GET", kind === "problem" ? "report/facts" : `report/facts?kind=${kind}`),
+  /** What a report would hold if it were sent, part by part, for the person to copy. */
+  copyReport: (body: S["ReportCopyIn"]) => call<S["ReportParts"]>("POST", "report/copy", body),
   sendReport: (body: S["ReportSend"]) => slow<S["ReportSent"]>("POST", "report/send", body),
   /** Save, or correct, the person's own count for a day: what Undo takes comes back as `previous`. */
   saveCount: (day: string, body: S["QualityCountIn"]) => call<S["QualityCountSaved"]>("PUT", `quality/counts/${id(day)}`, body),
@@ -659,11 +665,11 @@ export const api = {
   },
   handInsWaiting: () => call<S["HandInWaitingView"][]>("GET", "handin/waiting"),
   /** Keep an area the assistant offered, under the name the person chose: start it and file its items under it. */
-  keepArea: (offer: string, name?: string) => call<S["AreaKept"]>("POST", "areas/keep", { offer, name: name || null }),
+  keepArea: (offer: string, name?: string, side?: string) => call<S["AreaKept"]>("POST", "areas/keep", { offer, name: name || null, ...(side ? { side } : {}) }),
   /** Turn an offered area down for good: the offer is marked dismissed and is not made again, with one change to undo. */
   dismissArea: (offer: string) => call<S["AreaDismissed"]>("POST", "areas/dismiss", { offer }),
   /** Lets go of a batch in which something couldn't be recorded: what was done stays. Undo is `bringBackBatch`. */
-  dismissBatch: (changesets: string[]) => call<S["BatchDismissed"]>("POST", "changesets/dismiss", { changesets } satisfies S["BatchDismissIn"]),
+  dismissBatch: (changesets: string[], onlyRead = false) => call<S["BatchDismissed"]>("POST", "changesets/dismiss", { changesets, ...(onlyRead ? { only_read: true } : {}) } satisfies S["BatchDismissIn"]),
   bringBackBatch: (done: S["BatchDismissed"]) => call<S["BatchBroughtBack"]>("POST", "changesets/bring-back", done),
   /** Move the person's own calendar entry; Undo is the changeset it returns. */
   moveEvent: (event: string, body: S["EventMoveIn"]) => saveWhole<S["EventChanged"]>(`events/${id(event)}/move`, body),
@@ -682,16 +688,16 @@ export const api = {
   dropEventTodos: (event: string) => call<S["EventChanged"]>("POST", `events/${id(event)}/drop-todos`),
   undo: (cs: string, ops?: number[]) => call<S["UndoReport"]>("POST", `changesets/${id(cs)}/undo`, { ops: ops ?? null }),
   /** `ops` names the items the note is about: only they are undone and sent back. */
-  sendBack: (cs: string, note: string, undoFirst = true, ops?: number[]) =>
-    call<S["Requeued"]>("POST", `changesets/${id(cs)}/send-back`, { note, ...(undoFirst ? {} : { undo_first: false }), ...(ops ? { ops } : {}) }),
+  sendBack: (cs: string, note: string, undoFirst = true, ops?: number[], brought?: true) =>
+    call<S["Requeued"]>("POST", `changesets/${id(cs)}/send-back`, { note, ...(undoFirst ? {} : { undo_first: false }), ...(ops ? { ops } : {}), ...(brought ? { brought } : {}) }),
   /** Keep a group of an answer the task kind grouped (its held ops are applied), drop it (its applied ops are undone and its
    * held ones kept as they were), or release every held op of the answer together. */
   keepGroup: (cs: string, group: number) => call<S["AnswerGroupDone"]>("POST", `changesets/${id(cs)}/groups/${group}/keep`),
   dropGroup: (cs: string, group: number) => call<S["AnswerGroupDone"]>("POST", `changesets/${id(cs)}/groups/${group}/drop`),
   releaseAll: (cs: string) => call<S["AnswerGroupDone"]>("POST", `changesets/${id(cs)}/release-all`),
   /** Yes to a held step. `text`, for a rule the person rewrote before saving it, is the rule as they want it. */
-  release: (cs: string, index: number, person?: string, organization?: string, text?: string) =>
-    call<S["Ok"]>("POST", `changesets/${id(cs)}/ops/${index}/release`, { person: person ?? null, ...(organization ? { organization } : {}), ...(text ? { text } : {}) }),
+  release: (cs: string, index: number, person?: string, organization?: string, text?: string, side?: string) =>
+    call<S["Ok"]>("POST", `changesets/${id(cs)}/ops/${index}/release`, { person: person ?? null, ...(organization ? { organization } : {}), ...(text ? { text } : {}), ...(side ? { side } : {}) }),
   /** "Drop it and draft the note": applies the held drop and drafts a note to each person who was told, for the person's yes. */
   releaseWithNote: (cs: string, index: number) => call<S["DropNoteDone"]>("POST", `changesets/${id(cs)}/ops/${index}/release-with-note`),
   newPersonForm: (q: string) => call<S["NewPersonPrefillView"]>("GET", `questions/${id(q)}/new-person`),
@@ -700,7 +706,8 @@ export const api = {
     call<S["Applied"]>("POST", `changesets/${id(cs)}/ops/${index}/part-of`, { project }),
   notAProject: (cs: string, index: number) => call<S["Applied"]>("POST", `changesets/${id(cs)}/ops/${index}/not-a-project`),
   answer: (q: string, body: Partial<S["Answer"]>) => call<S["Noted"]>("POST", `questions/${id(q)}/answer`, body),
-  /** Take back who a name is, or that it is a business: in every message the answer settled, each asked about again. */
+  /** Take back who a name is, or that it is a business: in every message the answer settled, each asked about again. An answer that had
+   * its message read again is taken back too, with what came of it. */
   answerUndo: (q: string) => call<S["Ok"]>("POST", `questions/${id(q)}/answer/undo`),
   /** A note goes with the change only when there is one: with none, the request is the same as it always was. */
   actionStatus: (a: string, status: S["ActionState"]["status"], note?: Said) =>
@@ -856,6 +863,8 @@ export const api = {
   recordPage: (kind: string, record: string) => call<S["RecordPageView"]>("GET", `record-pages/${id(record)}?kind=${id(kind)}`),
   /** The answer to "Done by <owner>, or no longer needed?": done credits the owners, called off credits nobody. */
   endingAnswer: (cs: string, index: number, ending: "done" | "called_off") => call<S["DropDone"]>("POST", `changesets/${id(cs)}/ops/${index}/ending`, { ending }),
+  /** The one answer to the endings a message asks for: the steps to close, and those that stay open. */
+  answerEndings: (cs: string, body: S["EndingsAnswer"]) => call<S["EndingsDone"]>("POST", `changesets/${id(cs)}/endings`, body),
   /** A project ending that waits for the person: the open items it would drop, and what add-ons leave open. */
   projectEnding: (cs: string, index: number) => call<S["ProjectEndingView"]>("GET", `changesets/${id(cs)}/ops/${index}/project-ending`),
   /** End the project and drop the items not in `keep`, or (`end` false) keep the project and every item as they are. */
@@ -906,6 +915,10 @@ export const api = {
   addOrganization: (body: Partial<S["OrganizationIn"]> & { name: string }) => call<S["Created"]>("POST", "organizations", body),
   editOrganization: (o: string, body: S["OrganizationPatch"]) => call<S["DetailsSaved"]>("POST", `organizations/${id(o)}`, body),
   removeOrganization: (o: string) => call<S["Ok"]>("POST", `organizations/${id(o)}/remove`),
+  /** The organizations this one could be one with; what joining two would do, before anything changes; then doing it, with one Undo. */
+  sameOrganizationChoices: (o: string) => call<S["SameOrganizationChoice"][]>("GET", `organizations/${id(o)}/same`),
+  sameOrganizationPreview: (stays: string, goes: string) => call<S["SameOrganizationPreview"]>("GET", `organizations/${id(stays)}/same/${id(goes)}`),
+  joinSameOrganization: (body: S["SameOrganizationJoin"]) => call<S["SameOrganizationJoined"]>("POST", "same-organization/join", body),
   restoreOrganization: (o: string) => call<S["Ok"]>("POST", `organizations/${id(o)}/restore`),
   /** Forget a person for good: their name becomes a marker, their details and earlier values are wiped; there is no Undo. */
   forgetPreview: (p: string) => call<S["PersonForgetPreview"]>("GET", `records/person/${id(p)}/forget`),
@@ -1125,6 +1138,7 @@ export const api = {
   /** Why a promise exists: its words, who owes it to whom, its day, how it is known and what was heard since. */
   remind: (action: string, body: S["ReminderIn"]) => call<S["Applied"]>("POST", `reminders/${id(action)}`, body),
   promise: (action: string) => call<S["PromiseView"]>("GET", `promises/${id(action)}`),
+  newsOff: (action: string, body: S["NewsOff"]) => call<S["Applied"]>("POST", `promises/${id(action)}/news/off`, body),
   correctPromise: (action: string, body: S["PromiseCorrection"]) => call<S["Applied"]>("POST", `promises/${id(action)}/correct`, body),
   kindView: (kind: string) => call<S["KindView"]>("GET", `kinds/${named(kind)}`),
   record: (kind: string, record: string) =>

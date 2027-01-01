@@ -14,7 +14,8 @@ import { Button as AriaButton } from "react-aria-components";
 import { Icon } from "../ui/Icon";
 import { Pill } from "../ui/Pill";
 import { SideMark } from "../ui/SideMark";
-import { RoundCheck, useCheckNow } from "../ui/RoundCheck";
+import { useCheckNow } from "../ui/RoundCheck";
+import { DoneCheck } from "./DoneWays";
 import { Tooltip } from "../ui/Tooltip";
 import styles from "./Schedule.module.css";
 import { undone } from "../lib/undo-outcome";
@@ -40,6 +41,16 @@ export interface Calendars {
   bySide?: boolean;
 }
 
+/** Whether an entry is a day the app keeps (a to-do due, a project's target day, a saved day), which is in no calendar. */
+export const ofNoCalendar = (entry: Pick<Entry, "kind">): boolean => entry.kind === "due" || entry.kind === "target" || entry.kind === "fact";
+
+/** Whether pressing an entry opens the saved input it was read from: a saved day with one. */
+export const opensSource = (entry: Entry): boolean => entry.kind === "fact" && !!entry.source;
+
+/** The page an entry leads straight to, with no details of its own beside the calendar: a target day its project's, a saved day the person
+ * typed its own. None for an entry that opens its details, or the input it was read from. */
+export const entryLink = (entry: Entry): string | null => (entry.kind === "target" || (entry.kind === "fact" && !entry.source) ? entryHref(entry) : null);
+
 /** The names of the other calendars that hold the same entry (the same invitation in two accounts), none when it is in one. */
 export function alsoIn(entry: Entry, calendars: Calendars): string[] {
   return (entry.also_in ?? []).flatMap((id) => {
@@ -47,6 +58,30 @@ export function alsoIn(entry: Entry, calendars: Calendars): string[] {
     return name ? [name] : [];
   });
 }
+
+/** The name of a place an entry was read from: its calendar's, the app's own, or a saved day; `first` where it starts a line. */
+const placeName = (place: { kind: Entry["kind"]; source: string }, nameOf: (id: string) => string | undefined, t: T, first = false): string =>
+  place.kind === "fact"
+    ? t(first ? "schedule.place.saved_first" : "schedule.place.saved")
+    : place.kind === "own"
+      ? t("schedule.pane.calendar_own")
+      : (nameOf(place.source) ?? t(first ? "schedule.place.calendar_first" : "schedule.place.calendar"));
+
+/** Every place one payment was read from, for an entry that stands for more than one, its own first and each with its words there; none for
+ * an entry read from one place. */
+export const allPlaces = (entry: Entry, nameOf: (id: string) => string | undefined, t: T): string[] => {
+  const also = entry.also ?? [];
+  return also.length === 0 ? [] : [entry, ...also].map((p) => t("schedule.place.words", { place: placeName(p, nameOf, t, true), title: p.title }));
+};
+
+/** Those places as a list, a line each. */
+export const Places = (props: { places: string[] }) => (
+  <ul className={styles.places}>
+    {props.places.map((p, n) => (
+      <li key={n}>{p}</li>
+    ))}
+  </ul>
+);
 
 /** Which entry, on which day (an entry that goes on over several days is one on each). */
 export function entryKey(entry: Entry, date: string | null): string {
@@ -57,29 +92,47 @@ export function entryKey(entry: Entry, date: string | null): string {
  * the app keeps no entry for, a read-only page of what its calendar says. */
 export function entryHref(entry: Entry): string {
   if (entry.kind === "due" && entry.action) return viewHref(recordView("action", entry.action));
+  if (entry.kind === "target") return viewHref(recordView("project", entry.snapshot));
+  if (entry.kind === "fact") return viewHref(recordView("fact", entry.snapshot));
   if (entry.own) return viewHref(recordView("event", entryOnDate(entry.snapshot, entry.occurrence)));
   if (entry.entry) return viewHref(recordView("event", entry.entry));
   return viewHref(eventPageView(entry.snapshot, entry.start));
 }
 
-/** What some days hold, each kind counted under its own name ("1 entry · 2 due · 8 deliveries"): what has a time, what is all day, the to-dos due
- * and the deliveries. An entry is counted once however many days it is drawn on; what was called off is not counted. */
+/** What some days hold, each kind counted under its own name ("1 entry · 2 due · 8 deliveries"): what has a time, what is all day, the to-dos due,
+ * the deliveries, the target days and the saved days. An entry is counted once however many days it is drawn on; what was called off and a
+ * finished to-do are not counted. */
 export function heldWords(days: ReadonlyArray<{ all_day: Entry[]; timed: Entry[] }>, tn: ReturnType<typeof useWords>["tn"]): string[] {
   const count = (list: Entry[]) => new Set(list.filter((e) => !e.cancelled).map((e) => [e.kind, e.snapshot, e.start].join("|"))).size;
-  const meeting = (e: Entry) => e.kind !== "due" && e.kind !== "delivery";
+  const meeting = (e: Entry) => !ofNoCalendar(e) && e.kind !== "delivery";
   const every = days.flatMap((d) => [...d.all_day, ...d.timed]);
   const found: [string, number][] = [
     ["schedule.meetings", count(days.flatMap((d) => d.timed.filter(meeting)))],
     ["schedule.all_day_count", count(days.flatMap((d) => d.all_day.filter(meeting)))],
-    ["schedule.due_count", count(every.filter((e) => e.kind === "due"))],
+    ["schedule.due_count", count(every.filter((e) => e.kind === "due" && e.state !== "done"))],
     ["schedule.delivery_count", count(every.filter((e) => e.kind === "delivery"))],
+    ["schedule.target_count", count(every.filter((e) => e.kind === "target"))],
+    ["schedule.saved_count", count(every.filter((e) => e.kind === "fact"))],
   ];
   return found.filter(([, n]) => n > 0).map(([key, n]) => tn(key, n));
 }
 
-/** What the entry is called on the screen: a due date says so. */
+/** What the entry is called on the screen: a due date says so and where the to-do stands, and whose it is when it isn't the person's own; a
+ * target day and a saved day say what kind of day they are. */
 export function entryTitle(entry: Entry, t: T): string {
-  return entry.kind === "due" ? t("schedule.due_title", { title: entry.title }) : entry.title;
+  if (entry.kind === "due") return t(`schedule.due_title.${entry.state ?? "open"}`, { title: dueWords(entry, t) });
+  if (entry.kind === "target") return t("schedule.target_title", { name: entry.title });
+  if (entry.kind === "fact") return t("schedule.saved_title", { kind: dayKind(entry, t), title: plainTitle(entry.title, entry.start) });
+  return entry.title;
+}
+
+/** What kind of day a saved day is ("Renewal", "Bill"). */
+export const dayKind = (entry: Pick<Entry, "day_kind">, t: T): string => t(entry.day_kind ? `schedule.timeline.fact.${entry.day_kind}` : "schedule.timeline.kind.fact");
+
+/** A to-do's own words, with its owners when it is somebody else's. */
+function dueWords(entry: Entry, t: T, title = entry.title): string {
+  const whose = entry.whose ?? [];
+  return whose.length > 0 ? t("schedule.due_title.whose", { title, who: whose.map((o) => o.name).join(", ") }) : title;
 }
 
 /** Who added one of the app's own entries, read from the entry's `made_by`: the person's own say "Added by you", one the assistant
@@ -91,9 +144,11 @@ export function ownWords(entry: { made_by?: "assistant" | "person" | null }, t: 
 /** Where the entry comes from, in words. */
 export function fromWords(entry: Entry, calendars: Calendars, t: T): string {
   if (entry.kind === "due") return t("schedule.from_due");
+  if (entry.kind === "target") return t("schedule.from_target");
+  if (entry.kind === "fact") return t(entry.source ? "schedule.from_saved" : "schedule.from_saved_typed");
   if (entry.own) return ownWords(entry, t);
   const name = calendars.name(entry.source);
-  const also = alsoIn(entry, calendars);
+  const also = [...alsoIn(entry, calendars), ...(entry.also ?? []).map((p) => placeName(p, calendars.name, t))];
   if (name && also.length > 0) return t("schedule.from_source_also", { source: name, others: also.join(", ") });
   return name ? t("schedule.from_source", { source: name }) : t("schedule.from_source_unknown");
 }
@@ -118,7 +173,7 @@ export function fullWhen(entry: Entry, date: string | null, t: T): string {
  * assistant, for one it found), nothing for a due date (its title says it). The other calendars that hold the same entry are named in
  * its details ("Also in"), not on the row, where a count of calendars read as a double booking. */
 export function calendarWords(entry: Entry, calendars: Calendars, t: T): string {
-  if (entry.kind === "due") return "";
+  if (ofNoCalendar(entry)) return "";
   if (entry.own) return ownWords(entry, t);
   return calendars.name(entry.source) ?? "";
 }
@@ -137,7 +192,7 @@ export function blockLineParts(entry: Entry, _calendars: Calendars, t: T): { tim
 }
 
 /** How many calendars the identical entries folded into one row are held in: each calendar once (the app's own counts as one). */
-export const calendarsOf = (items: readonly Entry[]): number => new Set(items.map((e) => (e.own ? "own" : e.kind === "due" ? `due:${e.action ?? e.snapshot}` : e.source))).size;
+export const calendarsOf = (items: readonly Entry[]): number => new Set(items.map((e) => (e.own ? "own" : ofNoCalendar(e) ? `${e.kind}:${e.snapshot}` : e.source))).size;
 
 /** The words beside a row that stands for several identical entries: "in 3 calendars" when each is held in a calendar of its own (a public
  * holiday every calendar carries), else "3 copies" (one to-do made from a message several mailboxes hold). */
@@ -189,24 +244,27 @@ export function EntryButton(props: {
     );
   const [checked, tick] = useCheckNow(done);
   const status = deliveryStatusWord(entry, t);
+  // A to-do that is done says so by a check mark with its word, in place of the circle that would tick it.
+  const finished = entry.kind === "due" && entry.state === "done";
   const when = props.time ? shortWhen(entry, t) : "";
   // With more than one side the entry's color is its side's (its 3px edge; the key is the side filter's chips), and an entry whose side is
   // not known has a neutral edge. With one side the calendar's own color tells calendars apart.
   const found = props.calendars.side?.(entry.side) ?? null;
   const slot = found?.slot ?? null;
   const sideName = found?.name ?? "";
-  const color = !props.calendars.bySide && !entry.own && entry.kind !== "due" ? props.calendars.color(entry.source) : undefined;
-  const stale = !entry.own && entry.kind !== "due" && !!props.calendars.stale?.(entry.source);
+  const color = !props.calendars.bySide && !entry.own && !ofNoCalendar(entry) ? props.calendars.color(entry.source) : undefined;
+  const stale = !entry.own && !ofNoCalendar(entry) && !!props.calendars.stale?.(entry.source);
   const line = props.block && !props.clash ? blockLineParts(entry, props.calendars, t) : null;
   const calledOffWhy = entry.cancelled && entry.called_off_why ? t("today.agenda.called_off_why", { why: entry.called_off_why }) : "";
   const full = [entryTitle(entry, t), shortWhen(entry, t), calendarWords(entry, props.calendars, t), calledOffWhy].filter(Boolean).join(" · ");
   const attrs = {
-    className: [props.clash ? styles.clashRow : styles.chip, props.block ? styles.block : "", entry.own || entry.kind === "due" ? styles.own : "", props.selected ? styles.selected : ""].filter(Boolean).join(" "),
+    className: [props.clash ? styles.clashRow : styles.chip, props.block ? styles.block : "", entry.own || ofNoCalendar(entry) ? styles.own : "", props.selected ? styles.selected : ""].filter(Boolean).join(" "),
     "data-entry-key": entryKey(entry, props.date),
     "data-kind": entry.kind,
     "data-color": color,
     "data-side-slot": slot ?? undefined,
-    "data-source": entry.own ? "own" : entry.source,
+    "data-source": entry.own ? "own" : ofNoCalendar(entry) ? "" : entry.source,
+    "data-state": entry.kind === "due" ? entry.state : undefined,
     "data-selected": props.selected ? "" : undefined,
     "data-short": props.short ? "" : undefined,
     "data-lane": props.lane ? "" : undefined,
@@ -231,8 +289,14 @@ export function EntryButton(props: {
           <span className="sr">{status}: </span>
         </span>
       )}
+      {finished && (
+        <span className={styles.statusMark} data-status-mark="done">
+          <Icon name="check" size={14} />
+          {props.bare && <span className="sr">{t("schedule.timeline.state.done")}: </span>}
+        </span>
+      )}
       {when && <span className={styles.when}>{when}</span>}
-      <span className={entry.cancelled ? `${styles.name} ${styles.struck}` : styles.name}>{props.bare && entry.kind === "due" ? plainTitle(entry.title, props.date) : props.tight && entry.delivery ? deliveryTitle(entry.title) : entryTitle(entry, t)}</span>
+      <span className={entry.cancelled ? `${styles.name} ${styles.struck}` : styles.name}>{props.bare && entry.kind === "due" && (entry.state === "open" || finished) ? dueWords(entry, t, plainTitle(entry.title, props.date)) : props.tight && entry.delivery ? deliveryTitle(entry.title) : entryTitle(entry, t)}</span>
       {props.count && props.count > 1 && (
         <>
           <span className={styles.times}>
@@ -274,21 +338,27 @@ export function EntryButton(props: {
   // A lane of a side-by-side clash cuts its title to two lines, and so does a chip of the Month or of a list: the whole of it shows on
   // hover and on keyboard focus (a tooltip does both; a native title does only the first). A block of the grid keeps its title.
   const tipText = props.lane ? full : props.time && !props.block && !props.clash ? entryTitle(entry, t) : null;
-  const button = tipText ? (
+  const link = entryLink(entry);
+  const reader = opensSource(entry) ? ({ "aria-haspopup": "dialog" } as const) : {};
+  const button = link ? (
+    <a {...attrs} href={link} title={full}>
+      {inner}
+    </a>
+  ) : tipText ? (
     <Tooltip text={tipText} placement="top">
-      <AriaButton {...attrs} onPress={() => props.onOpen(entry, props.date)}>
+      <AriaButton {...attrs} {...reader} onPress={() => props.onOpen(entry, props.date)}>
         {inner}
       </AriaButton>
     </Tooltip>
   ) : (
-    <button type="button" {...attrs} title={props.block || props.clash ? full : undefined} onClick={() => props.onOpen(entry, props.date)}>
+    <button type="button" {...attrs} {...reader} title={props.block || props.clash ? full : undefined} onClick={() => props.onOpen(entry, props.date)}>
       {inner}
     </button>
   );
   // A to-do among the entries has the same mark as on the To-dos list; a calendar's entry has none, only its calendar's edge.
-  return entry.kind === "due" && entry.action ? (
+  return entry.kind === "due" && entry.action && !finished ? (
     <span className={styles.dueRow} data-due-row="">
-      <RoundCheck small checked={checked} label={t("today.todo.done_named", { text: entry.title })} tip={t("followups.mark_done")} onClick={tick} />
+      <DoneCheck small checked={checked} text={entry.title} onClick={tick} />
       {button}
     </span>
   ) : (

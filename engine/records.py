@@ -585,6 +585,12 @@ class Person(Record):
         description="Kept only so that what they owe has someone to be on: an address the person wrote to with no name "
         "known for it, or a business. People leaves them out; naming them there puts them among the people.",
     )
+    stands_for: Annotated[str | None, RefTo("organization", blocks_delete=False)] = Field(
+        None,
+        description="For an entry kept only so that what a company owes has someone to be on: the id of the "
+        "organization it is. The person sees that organization, never this entry; one they took off their list is "
+        "still named here, so it is not put back.",
+    )
     added_after: int | None = Field(
         None,
         ge=0,
@@ -713,6 +719,7 @@ class Organization(Record):
 
     record_kind: ClassVar[str] = "organization"
     prefix: ClassVar[str] = "ORG"
+    fixed_fields: ClassVar[tuple[str, ...]] = ("same_as",)
 
     name: str = Field(min_length=1, description="The name shown wherever the organization appears.")
     side: str | None = Field(
@@ -729,6 +736,11 @@ class Organization(Record):
 
     aliases: list[str] = Field(default_factory=list, description="Other names that mean this organization.")
     notes: str | None = Field(None, description="Anything worth knowing about it, in plain words.")
+    same_as: Annotated[str | None, RefTo("organization", blocks_delete=False)] = Field(
+        None,
+        description="Set only on a removed entry: the id of the organization it turned out to be a second entry for "
+        "(`organization.same`). What still names this entry's id means that organization.",
+    )
 
 
 class Team(Record):
@@ -878,6 +890,21 @@ class ByKind(BaseModel):
     learned_on: date = Field(description="The day the entry was learned: the day of the person's correction.")
     owners_before: list[Annotated[str, RefTo("person", blocks_delete=False)]] = Field(
         default_factory=list, description="The owners the action would have had without the guess, by person id."
+    )
+
+
+class CantWait(BaseModel):
+    """What says a to-do of the person's can't wait: the exact words of the message, and who wrote them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(description='The id of the source the words come from, or "note" for the person\'s own note.')
+    quote: str = Field(min_length=1, description="The exact words, as they appear in that source.")
+    by: Annotated[str | None, RefTo("person", blocks_delete=False)] = Field(
+        None, description="The id of the person who says so; none when nobody known wrote it."
+    )
+    sender: str | None = Field(
+        None, description="The sender's name as the message writes it, when nobody known has it."
     )
 
 
@@ -1065,6 +1092,12 @@ class Action(Record):
     due_event: Annotated[str | None, RefTo("event")] = Field(
         None, description="The calendar entry it is due at: its date follows the entry's when the entry moves."
     )
+    cant_wait: CantWait | None = Field(
+        None,
+        description="The words of a message that say this can't wait, when a person asks it of the person with no day. "
+        "Set only when the to-do is added. It gives the to-do a line on Today until it has a day, and nothing else: "
+        "nothing is sent, paid, moved or done sooner because of it.",
+    )
     proposed_event: Annotated[str | None, RefTo("event", blocks_delete=False)] = Field(
         None,
         description="A calendar entry on its day whose title and its words contain one another, proposed for the "
@@ -1126,6 +1159,11 @@ class HeldFor(BaseModel):
     words: str | None = Field(
         None, description="What the person typed to put it off, word for word, when their own words did."
     )
+    waits: bool = Field(
+        False,
+        description="The words say what has to happen before it can be answered, so news of that ends the hold before "
+        "its day.",
+    )
 
     @model_validator(mode="after")
     def _one_thing(self) -> HeldFor:
@@ -1136,7 +1174,7 @@ class HeldFor(BaseModel):
     @model_serializer(mode="wrap")
     def _leave_out_what_it_is_not_held_for(self, handler: Any) -> dict[str, Any]:
         data = handler(self)
-        return {k: v for k, v in data.items() if v is not None}
+        return {k: v for k, v in data.items() if v is not None and v is not False}
 
 
 class ActSidesAllowed(BaseModel):
@@ -2090,6 +2128,14 @@ class GoalOffer(BaseModel):
 
     words: str = Field(min_length=1, max_length=200, description="The goal, in a few plain words.")
     source: str | None = Field(None, description="The id of the to-do, promise or calendar entry it comes from.")
+    source_words: str | None = Field(
+        None,
+        description="What that record was called when the goal was offered: one reworded since is offered in its new "
+        "words.",
+    )
+    source_day: date | None = Field(
+        None, description="The day that record had when the goal was offered, so a goal can say its day changed since."
+    )
 
 
 class WeekPlan(Record):
@@ -2494,6 +2540,11 @@ class Request(Record):
         False,
         description="The note holds words the person pasted and handed in as their own. It is their note, and a step "
         "from it that reaches further than the work (a rule, trust, money, deleting) waits for their yes.",
+    )
+    typed_since: str | None = Field(
+        None,
+        description="What the person typed when they sent the work back, with nothing pasted into it: theirs even when "
+        "the note it was added to held pasted words.",
     )
     person_note: str | None = Field(
         None,
@@ -2908,10 +2959,55 @@ class Changeset(Record):
     created_at: datetime = Field(description="When the changeset was recorded.")
 
 
+class KnowledgeEvidence(BaseModel):
+    """What a piece of knowledge was learned from, kept apart from its own wording: the exact words, and the records
+    that show where they came from."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    quote: str | None = Field(
+        None, min_length=1, description="The exact words in the source that the entry rests on, as they appear there."
+    )
+    source: Annotated[str | None, RefTo("source")] = Field(
+        None, description="The input the words come from, when it was saved as one."
+    )
+    request: Annotated[str | None, RefTo("request")] = Field(
+        None, description="The request whose work produced the entry."
+    )
+    signal: Annotated[str | None, RefTo("signal")] = Field(
+        None, description="The correction the entry was learned from."
+    )
+    changeset: Annotated[str | None, RefTo("changeset")] = Field(
+        None, description="The change the correction was about."
+    )
+    watch: str | None = Field(
+        None,
+        description="The watched source (its id in the settings) the message the entry was learned from was read "
+        "from, when that message was not saved as an input.",
+    )
+
+    @model_validator(mode="after")
+    def _says_something(self) -> KnowledgeEvidence:
+        if not any((self.quote, self.source, self.request, self.signal, self.changeset, self.watch)):
+            raise ValueError("evidence names the words or the record they came from")
+        return self
+
+
+class FactEvidence(KnowledgeEvidence):
+    """Where else a fact was said."""
+
+    trust: Literal["trusted", "untrusted"] | None = Field(
+        None,
+        description="How far the source was trusted, for one that came with a fact joined into this one. It never "
+        "changes how far the fact itself is trusted.",
+    )
+
+
 class Fact(Record):
     """Something recorded as true, with the words that show it. Added by `fact` and by `question.done`; never
     edited, except that `record.set` names the calendar entry or series it belongs to and proposes the day it is to be
-    reminded of (which waits for the person's yes)."""
+    reminded of (which waits for the person's yes), and that `fact.join` gives it the sources of others that say the
+    same."""
 
     record_kind: ClassVar[str] = "fact"
     prefix: ClassVar[str] = "FACT"
@@ -2942,6 +3038,9 @@ class Fact(Record):
         None,
         description="The id of the fact this one replaces. The older fact stays on record and is shown as replaced "
         "by this one.",
+    )
+    more_evidence: list[FactEvidence] = Field(
+        default_factory=list, description="Where else it was said: the words and the source of each repeat."
     )
     basis: Literal["person", "inferred", "said"] | None = Field(
         None,
@@ -2980,8 +3079,23 @@ class Fact(Record):
         description="For a dated fact: the day a deadline, renewal, expiry, warranty end or bill falls on, as the "
         "input states it. Nothing is worked out or guessed: an input that gives no full date makes no dated fact.",
     )
-    on_kind: Literal["deadline", "renewal", "expiry", "warranty", "bill"] | None = Field(
-        None, description="With `on`: what kind of day it is. A bill is a reminder only: no amount is kept."
+    on_kind: Literal["deadline", "renewal", "expiry", "warranty", "bill", "started", "finished"] | None = Field(
+        None,
+        description="With `on`: what kind of day it is; started and finished are days of the project itself. A "
+        "bill is a reminder only: no amount is kept.",
+    )
+    on_asks: Literal["act", "use", "nothing"] | None = Field(
+        None,
+        description="With `on`: what the day asks of the person, as the assistant read it. act: they have to do "
+        "something by then. use: something of theirs runs out then that they may use and needn't (an offer, a voucher, "
+        "a credit). nothing: there is nothing for them to do by then (a day the other side set for its own part, the "
+        "end of what is already cancelled), so no reminder is offered and no line on Today tells of it. Empty when "
+        "nobody said: the day is then told without saying that something is due.",
+    )
+    on_line: str | None = Field(
+        None,
+        description="With `on`: the day in a few everyday words, as the assistant says it to the person, ending so "
+        "that the day can follow. Shown on Today only while every name and number in it is in the fact's own words.",
     )
     numbers: list[str] = Field(
         default_factory=list,
@@ -3496,40 +3610,6 @@ class Note(Record):
     )
 
 
-class KnowledgeEvidence(BaseModel):
-    """What a piece of knowledge was learned from, kept apart from its own wording: the exact words, and the records
-    that show where they came from."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    quote: str | None = Field(
-        None, min_length=1, description="The exact words in the source that the entry rests on, as they appear there."
-    )
-    source: Annotated[str | None, RefTo("source")] = Field(
-        None, description="The input the words come from, when it was saved as one."
-    )
-    request: Annotated[str | None, RefTo("request")] = Field(
-        None, description="The request whose work produced the entry."
-    )
-    signal: Annotated[str | None, RefTo("signal")] = Field(
-        None, description="The correction the entry was learned from."
-    )
-    changeset: Annotated[str | None, RefTo("changeset")] = Field(
-        None, description="The change the correction was about."
-    )
-    watch: str | None = Field(
-        None,
-        description="The watched source (its id in the settings) the message the entry was learned from was read "
-        "from, when that message was not saved as an input.",
-    )
-
-    @model_validator(mode="after")
-    def _says_something(self) -> KnowledgeEvidence:
-        if not any((self.quote, self.source, self.request, self.signal, self.changeset, self.watch)):
-            raise ValueError("evidence names the words or the record they came from")
-        return self
-
-
 Rule.model_rebuild()
 
 
@@ -3989,6 +4069,11 @@ class Signal(Record):
         default_factory=list,
         description='The knowledge entries the person\'s own answer made (a glossary entry from "Not a project", for '
         "example): what this correction teaches is already recorded, so no learning run is queued for it.",
+    )
+    request: str | None = Field(
+        None,
+        description="The id of the request that works on what the person asked for, when the correction started one: "
+        "what was learned stands under what came of the correction.",
     )
     nothing_learned_at: int | None = Field(
         None,
@@ -4716,7 +4801,9 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("alias_sides[].side", "project"),
         ("same_as", "person"),
         ("not_same_as[]", "person"),
+        ("stands_for", "organization"),
     ],
+    "organization": [("same_as", "organization")],
     "team": [("members[]", "person")],
     "project": [
         ("owner", "person"),
@@ -4739,6 +4826,7 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
         ("proposed_event", "event"),
         ("occurrence_of", "action"),
         ("on_hold.on", "person"),
+        ("cant_wait.by", "person"),
         ("draft_offer.to", "person"),
         ("draft_offer.act", "act"),
         ("on_hold.on", "action"),
@@ -4787,6 +4875,7 @@ REFERENCES: dict[str, list[tuple[str, str]]] = {
     ],
     "changeset": [("request", "request"), ("run", "run")],
     "fact": [
+        *MORE_EVIDENCE_REFERENCES,
         ("project", "project"),
         ("event", "event"),
         ("series", "series"),

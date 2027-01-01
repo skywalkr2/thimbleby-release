@@ -4,9 +4,10 @@
 // on for that account; otherwise Copy does, and the draft says why. A form asks only for what the act needs (the words of a
 // reply, who a forward goes to, the folder, the label), with the cursor in its first field.
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { api, type S } from "../lib/api";
 import { useDraftAct, useActOptions } from "../lib/acts";
+import { useFocusAfterRender } from "../lib/focus-after-render";
 import { useWords } from "../lib/wording";
 import { Skeleton } from "../ui/Skeleton";
 import { recipientsIn, WhoPicker, type Who } from "./WhoPicker";
@@ -44,6 +45,8 @@ export function useMessageActs(record: string | null, subject: string, enabled =
   const found = useActOptions(record, enabled);
   const draft = useDraftAct();
   const [asking, setAsking] = useState<Asking | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const focusAfterRender = useFocusAfterRender();
   const options = found.data?.kind === "message" ? found.data : null;
   const message = options?.record ?? null;
   const offers = (what: string) => (options?.actions ?? []).includes(what);
@@ -71,21 +74,30 @@ export function useMessageActs(record: string | null, subject: string, enabled =
   };
 
   const close = () => setAsking(null);
+  // Cancelled, the cursor goes back to the button that opened the form (a menu's entry is gone by then).
+  const cancel = () => {
+    const from = opener.current;
+    close();
+    if (from?.isConnected) focusAfterRender(() => from);
+  };
   const done = (made: unknown) => {
     if (made) close();
   };
   let form: ReactNode = null;
-  if (options && asking === "reply") form = <TextForm label={t("acts.reply.label")} go={t("acts.reply.go")} onCancel={close} onSubmit={async (text) => done(await reply("reply", text))} />;
-  if (options && asking === "reply_all") form = <TextForm label={t("acts.reply.label")} go={t("acts.reply.go")} onCancel={close} onSubmit={async (text) => done(await reply("reply_all", text))} />;
-  if (options && asking === "forward") form = <ForwardForm onCancel={close} onSubmit={async (text, to) => done(await reply("forward", text, to))} />;
-  if (options && asking === "move") form = <MoveForm source={options.folder_source ?? null} listAccount={options.folders_account ?? null} account={options.account_label ?? null} onCancel={close} onSubmit={async (folder) => done(await change("move", { folder }))} />;
-  if (options && asking === "label") form = <LabelForm listAccount={options.folders_account ?? null} account={options.account_label ?? null} onCancel={close} onSubmit={async (label) => done(await change("label", { label }))} />;
+  if (options && asking === "reply") form = <TextForm label={t("acts.reply.label")} go={t("acts.reply.go")} onCancel={cancel} onSubmit={async (text) => done(await reply("reply", text))} />;
+  if (options && asking === "reply_all") form = <TextForm label={t("acts.reply.label")} go={t("acts.reply.go")} onCancel={cancel} onSubmit={async (text) => done(await reply("reply_all", text))} />;
+  if (options && asking === "forward") form = <ForwardForm onCancel={cancel} onSubmit={async (text, to) => done(await reply("forward", text, to))} />;
+  if (options && asking === "move") form = <MoveForm source={options.folder_source ?? null} listAccount={options.folders_account ?? null} account={options.account_label ?? null} onCancel={cancel} onSubmit={async (folder) => done(await change("move", { folder }))} />;
+  if (options && asking === "label") form = <LabelForm listAccount={options.folders_account ?? null} account={options.account_label ?? null} onCancel={cancel} onSubmit={async (label) => done(await change("label", { label }))} />;
 
   return {
     options,
     canAct: !!options?.can_act,
     replyNow: (text, leftOut) => reply("reply", text, [], leftOut),
-    ask: setAsking,
+    ask: (what) => {
+      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setAsking(what);
+    },
     menu: (leave = []) =>
       (["reply", "reply_all", "forward", "archive", "move", "label", "mark_read"] as const)
         .filter((a) => offers(a) && !leave.includes(a as Asking))

@@ -10,7 +10,7 @@ from typing import Any
 from engine.titles import title_for
 
 #: Task kinds of a scheduled job whose result is something the person reads, so it stays a row.
-_RESULT_TASKS = frozenset({"follow-on", "guess-fit", "notes"})
+_RESULT_TASKS = frozenset({"follow-on", "guess-fit", "notes", "tidy-facts"})
 
 
 def in_progress(request: dict[str, Any]) -> bool:
@@ -140,12 +140,12 @@ def bookkeeping_op(o: dict[str, Any], ops: list[dict[str, Any]]) -> bool:
 def hidden(request: dict[str, Any], changeset: dict[str, Any] | None, cfg: Any, since: str | None = None) -> bool:
     """Whether What changed leaves the request out. The list, the menu badge and the count of new changes
     all ask this, so they cannot disagree. `since` is the window's first day (`window_start`); none lists any age."""
-    from engine import catch_up, follow_on, guess_fit, source_intake
+    from engine import catch_up, facts_tidy, follow_on, guess_fit, source_intake
 
     if request.get("set_aside") or catch_up.waits_on_go(request) or source_intake.waits_on_go(request):
         return True  # mail set aside as not work, and learning or intake held for the person's go, are other lines
-    if follow_on.closed_quietly(request) or guess_fit.closed_quietly(request):
-        return True  # a follow-on or a guess check that found nothing to change changed nothing
+    if any(work.closed_quietly(request) for work in (follow_on, guess_fit, facts_tidy)):
+        return True  # a follow-on, a guess check or a look at repeated facts that found nothing changed nothing
     return (
         in_progress(request)
         or retired(request)

@@ -9,6 +9,7 @@ from datetime import timedelta
 
 import pytest
 
+from api import review_lines
 from engine import add_todo, review_batches, source_intake
 from engine.applier import apply_as_person
 from engine.packet import note_blocks
@@ -411,6 +412,40 @@ def test_a_to_do_that_is_open_already_is_never_offered_to_be_added_again(env):
     assert len(lines_of(env, "review")) == 1
 
 
+@pytest.mark.parametrize("other", ["day", "project", "owner", "paused"])
+def test_a_to_do_that_only_reads_like_an_open_one_is_told_of(env, other):
+    """Another day, project or owner makes it another to-do, and a paused one is nobody's to do now."""
+    ws, cfg, store = env
+    me = cfg.workspace.user.person
+    people = [p.id for p in store.read().list("person") if p.id != me]
+    todo, _ = add_todo.add(store, cfg, text="Call the dentist", owners=[me])
+    cs_id = with_changeset(store, _plain_request(store, "input"), [("action.add", "refused")])
+    says = {"text": "Call the dentist", "owners": [me], "project": None}
+    says |= {"day": {"due": "2030-02-01"}, "project": {"project": "PRJ-1"}, "owner": {"owners": people[:1]}}.get(
+        other, {}
+    )
+    with store.transaction() as tx:
+        found = tx.get("changeset", cs_id)
+        ops = found.data["ops"]
+        ops[0]["op"] |= {"text": "Call the dentist", "owners": [me]}
+        tx.update("changeset", cs_id, {"ops": ops}, review_batches._PM, read_version=found.version)
+    assert lines_of(env, "review") == []  # the very same one
+    with store.transaction() as tx:
+        found = tx.get("changeset", cs_id)
+        ops = found.data["ops"]
+        ops[0]["op"] |= says
+        tx.update("changeset", cs_id, {"ops": ops}, review_batches._PM, read_version=found.version)
+        if other == "paused":
+            cur = tx.get("action", todo)
+            hold = {"on_hold": {"waiting_for": "the new number", "since": "2030-01-01"}}
+            tx.update("action", todo, hold, review_batches._PM, read_version=cur.version)
+    (line,) = lines_of(env, "review")
+    # The way on is the to-do that is there, never a second one in the same words (S-3100), also on the screen.
+    assert [i.made for i in line.items] == [f"action:{todo}"]
+    (shown,) = review_lines.shown_lines(store.read(), [line])
+    assert [i.made for i in shown.items] == [f"action:{todo}"]
+
+
 def test_a_fact_a_word_or_a_parcel_a_message_could_not_give_asks_nothing_but_a_to_do_or_an_appointment_does(env):
     """What was only worth knowing and couldn't be recorded from someone else's message is told in what the assistant
     did. A to-do or an appointment that couldn't be made is work that didn't happen: it still shows."""
@@ -433,6 +468,51 @@ def test_a_fact_a_word_or_a_parcel_a_message_could_not_give_asks_nothing_but_a_t
     # The person's own note is another matter: whatever of it couldn't be recorded is shown.
     assert [review_batches.look_word(o) for o in data["ops"]] == ["refused"] * 6
     assert review_batches.review_of(data) == "not_done"
+
+
+def set_ops(store, cs_id, change) -> None:
+    with store.transaction() as tx:
+        found = tx.get("changeset", cs_id)
+        ops = found.data["ops"]
+        change(ops)
+        tx.update("changeset", cs_id, {"ops": ops}, review_batches._PM, read_version=found.version)
+
+
+def test_what_a_mail_could_not_change_is_a_line_only_when_the_person_would_miss_it(env):
+    """S-3100: an end, a reply or a question that couldn't be recorded leaves nothing for them to add."""
+    ws, cfg, store = env
+    names = ("action.close", "action.news", "question.add", "project.add", "act.draft", "organization.set")
+    cs_id = with_changeset(store, _plain_request(store, "input"), [(n, "refused") for n in names])
+    assert lines_of(env, "review") == []
+    assert review_batches.review_of(store.read().get("changeset", cs_id).data, "input") == "not_done"
+    set_ops(store, cs_id, lambda ops: ops[0]["op"].update(op="action.move"))
+    (line,) = lines_of(env, "review")
+    assert [i.op for i in line.items] == [0]
+    # Typed by the person, whatever of it couldn't be done is told them.
+    plain = with_changeset(store, _plain_request(store), [("action.close", "refused")])
+    assert plain in {c for line in lines_of(env, "review") for c in line.changesets}
+
+
+@pytest.mark.parametrize("check", ["from-deleted-mail", "discarded-routing", "said-not-to", "asked-by-mail"])
+def test_a_to_do_the_person_settled_before_is_no_line_when_a_mail_asks_for_it_again(env, check):
+    """S-3100: mail they deleted, and what they said no to."""
+    ws, cfg, store = env
+    problem = {"check": check, "severity": "refuse", "op": 0, "message": "for the assistant"}
+    for origin, lines in (("input", 0), (None, 1)):
+        request = _plain_request(store, origin) if origin else _plain_request(store)
+        cs_id = with_changeset(store, request, [("action.add", "refused")])
+        set_ops(store, cs_id, lambda ops: ops[0].update(problems=[problem]))
+        assert len(lines_of(env, "review")) == lines
+
+
+def test_a_line_that_was_read_leaves_today_and_teaches_nothing(env):
+    """S-3100: opening it and closing it again says nothing about what it held; Undo brings it back."""
+    ws, cfg, store = env
+    cs_id = with_changeset(store, _plain_request(store, "input"), [("action.add", "refused")])
+    done = review_batches.dismiss(store, [cs_id], only_read=True)
+    assert (done.changesets, done.signals) == ([cs_id], []) and lines_of(env, "review") == []
+    assert review_batches.bring_back(store, done.changesets, done.signals) == 1
+    assert len(lines_of(env, "review")) == 1
 
 
 def test_a_change_with_only_a_small_thing_refused_is_looked_at_once_its_list_was_opened(env):

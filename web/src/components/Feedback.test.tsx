@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
 import { dayAndTime } from "../lib/dates";
 import type { View } from "../lib/views";
-import { fakeApi, renderApp } from "../test-utils";
+import { fakeApi, Refuse, renderApp } from "../test-utils";
 import { MAIL_LINK_MAX } from "../lib/mail";
 import { Feedback } from "./Feedback";
 
@@ -13,9 +13,10 @@ const SUBJECT = "Feedback on Thimbleby";
 
 type Problem = S["FeedbackProblem"];
 
-function open(props: { to?: string | null; view?: View; version?: string; problems?: Problem[]; answers?: S["FeedbackProblems"]["answers"] } = {}) {
+function open(props: { copy?: (body: unknown) => unknown; to?: string | null; view?: View; version?: string; problems?: Problem[]; answers?: S["FeedbackProblems"]["answers"] } = {}) {
   fakeApi({
     "GET panels": () => [{ name: "plan", title: "The plan", tab: "work" }],
+    "POST report/copy": props.copy ?? ((body: unknown) => ({ words: (body as S["ReportCopyIn"]).words.replaceAll("marigold-41", "[left out]"), left_out: (body as S["ReportCopyIn"]).words.includes("marigold-41"), reply_to: "", version: "9.8.7", system: "" })),
     ...(props.problems ? { "GET feedback/problems": () => ({ problems: props.problems, days: 3, answers: props.answers ?? [] }) } : {}),
   });
   const onClose = vi.fn();
@@ -306,4 +307,32 @@ test("the message's details say how often answers were sent back and by which ch
   );
   await user.click(choice);
   expect(details().value).toBe(VERSION);
+});
+
+test("a password written in an idea is a gap in what is copied and in what the email app opens, and the toast says so", async () => {
+  const assign = vi.fn();
+  vi.stubGlobal("location", { ...window.location, assign });
+  const { user } = open();
+  await user.type(message(), "Hello marigold-41");
+  await user.click(screen.getByRole("button", { name: "Copy" }));
+  expect(await screen.findByText("Copied. Paste it into an email to send it. A password or code the app knows was in it and was left out.")).toBeInTheDocument();
+  expect(await navigator.clipboard.readText()).toContain("Hello [left out]");
+  await user.click(screen.getByRole("link", { name: "Open in your email app" }));
+  await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+  expect(decodeURIComponent(assign.mock.calls[0]?.[0] as string)).toContain("Hello [left out]");
+  expect(decodeURIComponent(assign.mock.calls[0]?.[0] as string)).not.toContain("marigold-41");
+  vi.unstubAllGlobals();
+});
+
+test("when the app can't make the text, no email opens and nothing is copied", async () => {
+  const assign = vi.fn();
+  vi.stubGlobal("location", { ...window.location, assign });
+  const { user } = open({ copy: () => new Refuse(503, "down") });
+  await user.type(message(), "Hello");
+  await user.click(screen.getByRole("link", { name: "Open in your email app" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Nothing left the app: the app isn’t answering right now.");
+  await user.click(screen.getByRole("button", { name: "Copy" }));
+  expect(assign).not.toHaveBeenCalled();
+  expect(screen.queryByText(/^Copied/)).toBeNull();
+  vi.unstubAllGlobals();
 });

@@ -75,6 +75,7 @@ import { SendFrom } from "./SendFrom";
 import { Pill } from "../ui/Pill";
 
 import { EmptyState } from "../ui/EmptyState";
+import { Paged } from "../ui/Pager";
 import { PageHeader } from "../ui/PageHeader";
 import { TabStrip } from "../ui/TabStrip";
 import { Actions } from "../ui/Actions";
@@ -90,6 +91,8 @@ import { LeftOutNote } from "./DraftNotes";
 import { requestHandIn } from "../lib/open-hand-in";
 import { useKeptCursor } from "../lib/kept-cursor";
 import { undone } from "../lib/undo-outcome";
+import { useHeld } from "../lib/address";
+import { cut, usePages } from "../lib/pages";
 type Group = "person" | "project";
 type Filter = "send" | "later" | "waiting" | "dropped";
 const FILTERS: Filter[] = ["send", "later", "waiting", "dropped"];
@@ -216,8 +219,10 @@ export function FollowUps(props: { compact?: boolean }) {
   // The cursor stays on the list when the row that has it is sent, finished or taken back: the next person's, or the one an Undo restored.
   const screen = useRef<HTMLElement>(null);
   useKeptCursor(screen, () => document.getElementById("followups-title"));
-  const [filter, setFilter] = useState<Filter>("send");
-  const [group, setGroup] = useState<Group>("person");
+  // The tab, the grouping and the page are kept in the address, so coming back from a row opens the same rows; Today's compact list keeps
+  // none of it.
+  const [filter, setFilter] = useHeld<Filter>("tab", "send");
+  const [group, setGroup] = useHeld<Group>("group", "person");
   const [styleOpen, setStyleOpen] = useState(false);
   const followups = useQuery({ queryKey: ["followups"], queryFn: api.followups });
   // The Dropped tab is offered when the person has dropped a question (or while it is open), and never on Today's compact list.
@@ -288,21 +293,34 @@ export function FollowUps(props: { compact?: boolean }) {
   const actsComing = !compact && !byProject && filter === "send" && acts.isPending && !actsFailure.failed;
   // The pane opens on the first person's message when nothing waits to go out.
   const firstOther = actRows.length === 0 ? (people[0]?.person ?? null) : null;
+  const rowKeys = [...actRows.map((a) => actKey(a.id)), ...people.map((p) => p.person)];
+  const pages = usePages({ keys: rowKeys, reset: `${group}|${filter}`, waiting: !followups.data || actsComing });
+  const onPage = cut(rowKeys, pages);
+  const here = new Set(onPage);
+  const actsHere = actRows.filter((a) => here.has(actKey(a.id)));
+  const peopleHere = people.filter((p) => here.has(p.person));
   const choice = useListChoice({
-    keys: [...actRows.map((a) => actKey(a.id)), ...people.map((p) => p.person)],
+    keys: onPage,
     first: firstOther,
     beside,
     reset: `${group}|${filter}|${side.picked}`,
     wait: actsComing,
   });
+  const pickDone = useRef<number | null>(null);
   useEffect(() => {
-    if (!picked) return;
+    if (!picked || pickDone.current === picked.n) return;
+    // A row on another page: its page opens first, and the row is chosen once it is drawn.
+    if (rowKeys.includes(picked.key) && !onPage.includes(picked.key)) {
+      pages.show(picked.key);
+      return;
+    }
+    pickDone.current = picked.n;
     if (picked.enter) choice.enter(picked.key);
     else choice.choose(picked.key);
     // A person's line takes the cursor here.
     if (picked.focus) showRow(choiceRow(picked.key) ?? document.getElementById("followups-group-title"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [picked]);
+  }, [picked, onPage.join("|")]);
   // The acts the person has looked at again since they went stale; a fresh read keeps it.
   const [looked, setLooked] = useState<Record<string, true>>({});
   // Another part of the app (a Today line, a record page) asks for an act to be opened; it may be asked before the list has loaded.
@@ -323,7 +341,7 @@ export function FollowUps(props: { compact?: boolean }) {
       setPicked({ key: actKey(wantAct), n: Date.now(), focus: false, enter: true });
     }
     setWantAct(null);
-  }, [wantAct, acts.data, acts.isFetching]);
+  }, [wantAct, acts.data, acts.isFetching, setGroup, setFilter]);
   const selectedAct = actRows.find((a) => actKey(a.id) === choice.chosen) ?? null;
   const selected = people.find((p) => p.person === choice.chosen) ?? null;
   // What a person's message keeps while it is shown on the line and in the detail.
@@ -421,7 +439,7 @@ export function FollowUps(props: { compact?: boolean }) {
         projectSections.length === 0 ? (
           <EmptyState text={t(`followups.empty_${filter}`)} />
         ) : (
-          <FollowUpsByProject empty={t(`followups.empty_${filter}`)} sections={projectSections} everything={sections} compact={compact} beside={beside} onOpenPerson={(person) => void (seek(person) || (setGroup("person"), setFilter("send")))} />
+          <FollowUpsByProject empty={t(`followups.empty_${filter}`)} sections={projectSections} everything={sections} reset={filter} compact={compact} beside={beside} onOpenPerson={(person) => void (seek(person) || (setGroup("person"), setFilter("send")))} />
         )
       ) : shown.length === 0 && actRows.length === 0 ? (
         <EmptyState text={t(`followups.empty_${filter}`)} />
@@ -456,9 +474,10 @@ export function FollowUps(props: { compact?: boolean }) {
             ) : null
           }
         >
-          {actRows.length > 0 && <ActsList acts={actRows} choice={choice} onLook={(id) => setLooked((now) => ({ ...now, [id]: true }))} />}
-          {people.length > 0 && actRows.length > 0 && <h2 id="followups-messages-title">{t("followups.messages_title")}</h2>}
-          {people.length > 0 && (
+          <Paged by={pages} label={t("followups.title")}>
+          {actsHere.length > 0 && <ActsList acts={actsHere} choice={choice} onLook={(id) => setLooked((now) => ({ ...now, [id]: true }))} />}
+          {peopleHere.length > 0 && actRows.length > 0 && <h2 id="followups-messages-title">{t("followups.messages_title")}</h2>}
+          {peopleHere.length > 0 && (
             <RowList as="ol" aria-labelledby={actRows.length > 0 ? "followups-messages-title" : undefined}>
               {phone && reviewable.length > 0 && (
                 <li className="review-start">
@@ -467,11 +486,12 @@ export function FollowUps(props: { compact?: boolean }) {
                   </Button>
                 </li>
               )}
-              {people.map((p) => (
+              {peopleHere.map((p) => (
                 <FollowListRow key={p.person} sections={p.sections} kind={filter} choice={choice} compact={compact} state={sharedMessage(keyOf(p.sections[0])).state} />
               ))}
             </RowList>
           )}
+          </Paged>
         </ListDetail>
       )
         }

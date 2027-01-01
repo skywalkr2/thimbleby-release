@@ -106,6 +106,21 @@ def test_a_read_with_nothing_recorded_and_nothing_asked_closes_by_itself(tmp_pat
         store.close()
 
 
+def test_a_read_that_taught_only_a_word_everybody_knows_closes_by_itself_after_one_call(tmp_path):
+    """The word is left out before the checks: no second call, no "wasn't added" line, no question about it."""
+    known = {"op": "glossary.add", "text": "NY: New York", "term": "NY", "meaning": "New York", "confidence": "assumed"}
+    _, _, store, request, cs_id = _read(tmp_path, {"summary": "Learned what NY means.", "ops": [known]})
+    try:
+        view = store.read()
+        changeset = view.get("changeset", cs_id).data
+        assert view.get("request", request).data["state"] == "done"
+        assert (changeset["ops"], changeset["reviewed_by"]) == ([], "app") and "NY" not in changeset["summary"]
+        assert len(view.list("run")) == 1
+        assert not [g for g in view.list("glossary_entry") if g.data["term"] == "NY"]
+    finally:
+        store.close()
+
+
 def test_a_read_that_recorded_something_still_waits_for_a_look(tmp_path):
     _, _, store, request, _ = _read(tmp_path, {"summary": "A note.", "ops": [{"op": "note", "text": "Lunch moves."}]})
     try:

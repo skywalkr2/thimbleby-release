@@ -275,3 +275,29 @@ def yearless_days(text: str) -> list[tuple[int, int]]:
             continue
         found.append((month, day))
     return found
+
+
+_ANY_DAY = re.compile(
+    rf"(?<![\w/.-])(?:(?P<y0>\d{{4}})-(?P<m0>\d{{1,2}})-(?P<d0>\d{{1,2}})|"
+    rf"(?:(?P<m1>{_MONTH})\s+(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?|"
+    rf"(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m2>{_MONTH}))(?:,?\s+(?P<y1>\d{{4}}))?)(?![\w/]|\.\d)",
+    re.IGNORECASE,
+)
+
+
+def month_days(text: str) -> tuple[list[tuple[int, int, int | None]], str]:
+    """Every day a text states by its month and number, as (month, day, the year when it gives one), in its order, and
+    the text without them. An impossible day is not one and stays in the text."""
+    found: list[tuple[int, int, int | None]] = []
+
+    def take(match: re.Match[str]) -> str:
+        month = int(match["m0"]) if match["m0"] else _MONTHS.get((match["m1"] or match["m2"]).rstrip(".").casefold())
+        day, year = int(match["d0"] or match["d1"] or match["d2"]), match["y0"] or match["y1"]
+        try:
+            date(int(year) if year else 2000, month, day)
+        except (TypeError, ValueError):
+            return match.group(0)
+        found.append((month, day, int(year) if year else None))
+        return " "
+
+    return found, _ANY_DAY.sub(take, text)

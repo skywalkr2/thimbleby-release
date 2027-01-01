@@ -183,11 +183,21 @@ test.describe("To-dos", () => {
     await field.press("Enter");
     const card = page.locator("[data-needs-date]");
     await expect(card).toBeVisible(LOADED);
-    // The layout workspace holds many undated to-dos: the card shows the first five and a way to see the rest.
+    // The layout workspace holds many undated to-dos: each is a row of the list, on one of its pages, and none waits behind a button.
     const rows = card.locator("[data-needs-row]");
-    await expect(rows).toHaveCount(5);
-    await expect(card.getByRole("button", { name: /^Show \d+ more$/ })).toBeVisible();
-    await expect(card.getByRole("button", { name: "Give them all a day…" })).toBeVisible();
+    await expect(rows.first()).toBeVisible(LOADED);
+    await expect(card.getByRole("button", { name: /^Show \d+ more$/ })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: /^Give (them all|all \d+) a day…$/ })).toBeVisible();
+    const undated = async () => ((await (await page.request.get("api/open-items")).json()) as { actions: { needs_date?: boolean }[] }).actions.filter((a) => a.needs_date).length;
+    const turn = (way: string) => page.getByRole("button", { name: `${way} page` });
+    // Other tests add to-dos to this workspace at the same time, so a count one of them fell into is taken again.
+    await expect(async () => {
+      const before = await undated();
+      while ((await turn("Previous").count()) && (await turn("Previous").isEnabled())) await turn("Previous").click();
+      let found = await rows.count();
+      for (; (await turn("Next").count()) && (await turn("Next").isEnabled()); found += await rows.count()) await turn("Next").click();
+      expect([found, found]).toEqual([before, await undated()]);
+    }).toPass({ timeout: 30_000 });
     const picker = rows.first().getByRole("textbox", { name: /^Date for / });
     await expect(picker).toHaveValue("");
     await expect(picker).toHaveAttribute("placeholder", "Pick a day");

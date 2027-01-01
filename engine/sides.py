@@ -455,9 +455,9 @@ def _own_side(view: Any, cfg: Any, line: Any) -> Side | None:
 
 
 def asked_with(line: Any) -> list[Any]:
-    """The other questions a "Who is this?" line also asks: the ones of the messages the one answer settles. The line
-    is as much about each of them as about its own."""
-    return list(getattr(line, "parts", None) or []) if getattr(line, "kind", None) == "who_is" else []
+    """The other questions a line also asks: those of the messages one "Who is this?" answer settles, and each ending of
+    the one line that asks for all a message makes. The line is as much about each of them as about its own."""
+    return list(getattr(line, "parts", None) or []) if getattr(line, "kind", None) in ("who_is", "endings") else []
 
 
 def side_of_line(view: Any, cfg: Any, line: Any) -> Side | None:
@@ -503,6 +503,11 @@ def sides_of_line(view: Any, cfg: Any, line: Any) -> list[Side]:
         found = _sides_named_by(view, cfg, line)
     ordered = [i for i in side_ids(view, cfg) if i in found]
     return ordered if len(ordered) > 1 else []
+
+
+def held_to(view: Any, cfg: Any, line: Any) -> tuple[Side, ...]:
+    """Every side a line is on, in the order of the sides: one, several, or none."""
+    return (own,) if (own := side_of_line(view, cfg, line)) else tuple(sides_of_line(view, cfg, line))
 
 
 # ---- the sides a person is on --------------------------------------------------------------------------------------

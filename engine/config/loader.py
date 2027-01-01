@@ -118,6 +118,9 @@ RENAMED_KEYS = {
     "ui.today.nudge_after_days": "ui.followups.question_after_days",
     "steward.chase_dated_days": "ui.followups.action_due_within_days",
     "steward.chase_undated_days": "ui.followups.undated_after_days",
+    "ui.handled_rows_shown": "ui.list_rows",
+    "ui.since_rows_shown": "ui.list_rows",
+    "ui.open_rows_shown": "ui.list_rows",
 }
 
 
@@ -147,6 +150,7 @@ RETIRED_KEYS: tuple[str, ...] = (
     "steward.attention.importance.learned",
     "steward.attention.new_questions_per_day",
     "steward.questions_lapse_days",
+    "ui.handled_groups_shown",
 )
 
 

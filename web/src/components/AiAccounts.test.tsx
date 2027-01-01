@@ -5,7 +5,7 @@ import type { S } from "../lib/api";
 import { resetAccountChecks, setAccountCheck } from "../lib/account-checks";
 import { setClockZone } from "../lib/dates";
 import { RestartNotice, RestartProvider } from "../lib/restart";
-import { Refuse, fakeApi, renderApp } from "../test-utils";
+import { Refuse, fakeApi, renderApp, setupView } from "../test-utils";
 import { AiAccounts } from "./AiAccounts";
 
 // The times in these made-up answers are UTC's, and are read here on a person's clock that is UTC's too, whatever zone the computer
@@ -291,6 +291,20 @@ test("a row says what the account may see and whether its price is known (S-0918
   expect(some).toHaveTextContent("Price unknown");
 });
 
+test("the account that will do the work is called in use only once the assistant is on (S-3108)", async () => {
+  api({ "GET setup": () => setupView([], { first_go_given: false }) });
+  const before = open();
+  const main = await row("Main account");
+  await waitFor(() => expect(main).toHaveTextContent("Not on yet"));
+  expect(screen.queryByText("In use")).toBeNull();
+  before.unmount();
+  api({ "GET setup": () => setupView([], { first_go_given: true }) });
+  open();
+  const on = await row("Main account");
+  expect(on).toHaveTextContent("In use");
+  expect(screen.queryByText("Not on yet")).toBeNull();
+});
+
 test("rates that differ by kind of work say so and open in place, naming no model; an included account says Included (S-0918)", async () => {
   const onCompare = vi.fn();
   api({
@@ -396,7 +410,7 @@ test("the menu holds the rest: test, make main, use as backup or stop, models, k
   expect(await items("Trial account")).toEqual(["Test", "Change AI models", "Replace access key", "Set the access key's expiry date", "Set how long it has to answer", "Rename", "Remove"]);
 });
 
-test("a check that costs less than a cent says its amount, never just under a cent (S-1652)", async () => {
+test("a check that costs less than a cent says so, never a fraction of one (S-3108)", async () => {
   const user = userEvent.setup();
   api({
     "GET ai/accounts": () => [
@@ -408,8 +422,8 @@ test("a check that costs less than a cent says its amount, never just under a ce
   open();
   await user.click(within(await row("Trial account")).getByRole("button", { name: "More actions for Trial account" }));
   const make = await screen.findByRole("menuitem", { name: /Make this the main account/ });
-  await waitFor(() => expect(make).toHaveTextContent("Switch and check (about $0.0021)"));
-  expect(make).not.toHaveTextContent(/cent/);
+  await waitFor(() => expect(make).toHaveTextContent("Switch and check (less than a cent)"));
+  expect(make).not.toHaveTextContent(/\$/);
 });
 
 test("Make this the main account shows its check and cost under it, switches, and keeps the one it replaces as the backup when that passes its check", async () => {

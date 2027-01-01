@@ -28,7 +28,7 @@
     "knowledge/documents": ["document_author"],
     "knowledge/rules": ["changeset", "document_author", "rule", "run", "signal"],
     "left-out": [],
-    "learned": ["changeset", "glossary_entry", "lesson", "request", "routing_entry", "rule", "run", "signal", "source", "style_note"],
+    "learned": ["act", "action", "answer", "changeset", "event", "fact", "glossary_entry", "lesson", "note", "person", "project", "question", "request", "routing_entry", "rule", "run", "series", "signal", "source", "style_note", "team"],
     "learned-today": ["document_author", "glossary_entry", "lesson", "routing_entry", "style_note"],
     "lists": ["setting_change", "value_list"],
     "me": ["person"],
@@ -36,7 +36,7 @@
     "notifications-waiting": ["action", "changeset", "question", "request", "run", "setting_change", "signal"],
     "open-items": ["action", "changeset", "person", "project", "question", "request", "signal", "team", "view"],
     "open-items/done": ["action", "person", "project", "question", "team", "view"],
-    "organizations": ["organization", "person", "project", "team"],
+    "organizations": ["action", "copy", "event", "organization", "person", "project", "question", "snapshot", "team"],
     "packs": ["setting_change"],
     "panel-document": ["add-on"],
     "panel-rows": ["add-on"],
@@ -81,7 +81,8 @@
     "watch-kinds": ["watch_run"],
     "watch/account-health": ["job_run", "setting_change", "watch_run"],
     "week-ahead": ["act", "action", "area_offer", "changeset", "event", "fact", "glossary_entry", "kept_secret", "lesson", "look", "note", "organization", "person", "person_offer", "project", "question", "request", "routing_entry", "rule", "run", "series", "setting_change", "signal", "snapshot", "source", "style_note", "team", "text_version", "view", "watch_run", "week_plan"],
-    "working-copies": ["add-on", "file", "text_version", "tool_run", "working_copy"]
+    "working-copies": ["add-on", "file", "text_version", "tool_run", "working_copy"],
+    "whats-new": []
   },
   "reads_its_own_kind": ["plugin-actions", "record", "task-kinds", "text"],
   "named_by_no_screen": ["audit_entry", "gate_sample", "mail_header", "promise_count"]

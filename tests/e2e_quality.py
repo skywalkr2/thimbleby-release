@@ -22,7 +22,9 @@ def seed_found_promises(store, cfg):
     closed = WriteContext(actor="pm", trust="trusted", op="e2e.quality")
     with store.transaction() as tx:
         made = [
-            tx.create("action", {"text": text, "owners": [{"person": me}], "promised_to": [other]}, found)
+            tx.create(
+                "action", {"text": text, "owners": [{"person": me}], "promised_to": [other], "basis": "said"}, found
+            )
             for text in PROMISES
         ]
     with store.transaction() as tx:

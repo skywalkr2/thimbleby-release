@@ -34,11 +34,21 @@ const SENT_BACK_LINES = [
   "ask: 4 read, 0 sent back once, 0 sent back more than once, 0 went to the stronger model",
 ].join("\n");
 
-function open(over: { send?: () => unknown; problems?: Problem[]; answers?: S["FeedbackProblems"]["answers"]; facts?: Partial<typeof FACTS> } = {}) {
+/** The app's own making of a report's text, as `/api/report/copy` and `/api/report/send` share it, with a gap for one value. */
+const KNOWN = "marigold-41";
+const leaves = (sent: unknown) => {
+  const body = sent as S["ReportSend"];
+  const gap = (text = "") => text.replaceAll(KNOWN, "[left out]");
+  const all = [body.words, body.problems, body.details].join("\n");
+  return { words: gap(body.words), reply_to: body.reply_to, version: "9.8.7", system: "Example OS 1", problems: gap(body.problems), details: gap(body.details), removed_lines: 0, left_out: all.includes(KNOWN) };
+};
+
+function open(over: { copy?: (body: unknown) => unknown;  send?: () => unknown; problems?: Problem[]; answers?: S["FeedbackProblems"]["answers"]; facts?: Partial<typeof FACTS> } = {}) {
   const calls = fakeApi({
     "GET report/facts": () => ({ ...FACTS, ...over.facts }),
     "GET feedback/problems": () => ({ problems: over.problems ?? [PROBLEM], days: 3, answers: over.answers ?? [] }),
     "POST report/send": over.send ?? (() => ({ ok: true, why: null })),
+    "POST report/copy": over.copy ?? leaves,
   });
   const onClose = vi.fn();
   renderApp(<ReportProblem onClose={onClose} />);
@@ -326,6 +336,14 @@ test("lines that may hold the person's material show as removed with a note, and
   expect(await screen.findByText(/1 line was left out because it may contain your material/)).toBeInTheDocument();
 });
 
+test("a password or code left out on sending is said when the report has gone", async () => {
+  const { calls, user } = open({ send: () => ({ ok: true, why: null, removed_lines: 0, left_out: true }) });
+  await user.type(words(), "It broke");
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
+  await waitFor(() => expect(sends(calls)).toHaveLength(1));
+  expect(await screen.findByText(/the makers have your report\. A password or code the app knows was in it and was left out\./)).toBeInTheDocument();
+});
+
 test("with nothing removed there is no note", async () => {
   open();
   await waitFor(() => expect(detailsBox()?.value).toBe(DETAILS));
@@ -339,6 +357,7 @@ function openIdea(over: { send?: () => unknown; facts?: Partial<typeof FACTS> } 
   const calls = fakeApi({
     "GET report/facts": () => ({ ...FACTS, answer: ANSWER, slow_screens: [SLOW], ...over.facts }),
     "GET feedback/problems": () => ({ problems: [PROBLEM] }),
+    "POST report/copy": leaves,
     "POST report/send": over.send ?? (() => ({ ok: true, why: null })),
   });
   const onClose = vi.fn();
@@ -390,6 +409,7 @@ test.each([
   expect(idea()).toHaveValue("A weekly view would help");
   const dialog = within(screen.getByRole("dialog"));
   await user.click(dialog.getByRole("button", { name: "Copy the message" }));
+  expect(await screen.findByText(/^Copied/)).toBeInTheDocument();
   expect(await navigator.clipboard.readText()).toBe(`Idea or comment on Thimbleby 9.8.7\n\n${preview().value}`);
   answer = { ok: true, why: null };
   await user.click(dialog.getByRole("button", { name: "Try again" }));
@@ -432,4 +452,30 @@ test("a long list of problems is cut to leave room for how often answers were se
   await screen.findByRole("checkbox", { name: "Include how often answers were sent back" });
   expect(preview().value).toContain(SENT_BACK_LINES);
   expect(preview().value.slice(preview().value.indexOf("Recent problems")).length).toBeLessThanOrEqual(20000);
+});
+
+test("a password typed into a report is a gap in the copied text as it is in the sent one, and the toast says so", async () => {
+  const { calls, user } = open();
+  await screen.findByRole("checkbox", { name: "Include the recent problems (1)" });
+  await user.type(words(), `The folder opens with ${KNOWN} and shows nothing`);
+  await user.click(screen.getByRole("button", { name: "Copy the report" }));
+  expect(await screen.findByText("Copied. Paste it into an email to send it yourself. A password or code the app knows was in it and was left out.")).toBeInTheDocument();
+  const copied = await navigator.clipboard.readText();
+  expect(copied).not.toContain(KNOWN);
+  expect(copied).toBe(`Problem report from Thimbleby 9.8.7\n\n${preview().value.replace(KNOWN, "[left out]")}\n\nTechnical details\n${DETAILS}`);
+  // The same body goes to both, so the two texts can't differ.
+  await user.click(screen.getByRole("button", { name: "Send to the makers" }));
+  await waitFor(() => expect(sends(calls)).toHaveLength(1));
+  expect(calls.find((c) => c.route === "POST report/copy")?.body).toEqual(sends(calls)[0]?.body);
+});
+
+test("when the app can't make the copy, nothing reaches the clipboard and the dialog says why", async () => {
+  const { user } = open({ copy: () => new Refuse(503, "down") });
+  await navigator.clipboard.writeText("what was there before");
+  await user.type(words(), `It broke with ${KNOWN}`);
+  await user.click(screen.getByRole("button", { name: "Copy the report" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Nothing left the app: the app isn’t answering right now. Try again in a moment.");
+  expect(await navigator.clipboard.readText()).toBe("what was there before");
+  expect(screen.queryByText(/^Copied/)).toBeNull();
+  expect(words()).toHaveValue(`It broke with ${KNOWN}`);
 });

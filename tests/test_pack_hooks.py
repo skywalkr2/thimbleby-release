@@ -275,6 +275,62 @@ def test_a_drop_read_from_an_input_holds_the_paired_record_with_it(tmp_path, pac
         assert status_of(ws, paired) == "open" and ws.store.read().get("action", action).data["status"] == "open"
 
 
+@pytest.mark.parametrize("wrote_later, my_record", [(False, False), (True, False), (False, True)])
+def test_a_to_do_an_old_message_calls_off_waits_with_the_packs_record_once_its_sender_wrote_later(
+    tmp_path, packs, wrote_later, my_record
+):
+    """S-3193: called off in plain words it ends at once, the pack's record with it. Read late, or with a record the
+    person made, both are asked about, and a no holds for the next old message that says it."""
+    from engine.applier import decline_held
+    from engine.storage import WriteContext
+    from tests.test_knowledge_records import apply, source
+
+    sender, said = "dana@printer.example.com", "You no longer need to send the cover files."
+    with workspace(tmp_path, packs) as ws:
+
+        def message(key, day):
+            watched = {"source": "mail", "key": key}
+            with ws.store.transaction() as tx:
+                snap = {**watched, "title": f"Cover files {key}", "author": sender, "content_hash": "0" * 64}
+                snap |= {"message": {"sender": sender}, "seen_at": "2026-10-09T09:00:00+00:00"}
+                tx.create("snapshot", snap, WriteContext("engine", "untrusted", "test"))
+            sent = f"2026-10-0{day}T09:00:00+00:00"
+            return source(ws.store, kind="mail", sent_at=sent, watched={**watched, "change": "new"})
+
+        def reads(key, day, words, op):
+            return apply(
+                ws.store,
+                ws.cfg,
+                [op if op["op"] == "pk/add-risk" else {**op, "evidence": {"quote": words}}],
+                origin="input",
+                trust="untrusted",
+                source_id=message(key, day),
+                raw=words,
+            )
+
+        me = [ws.cfg.workspace.user.person]
+        asked = "Please send the cover files."
+        made, _ = reads("m0", 1, asked, {"op": "action.add", "text": "Send the cover files", "owners": me})
+        todo = ws.store.read().get("changeset", made).data["ops"][0]["records"][0]["id"]
+        if my_record:
+            risk(ws, "Paired risk", action=todo)
+        else:
+            reads("m3", 2, asked, {"op": "pk/add-risk", "title": "Paired risk", "action": todo})
+        paired = ws.view().find("pk/risk", title="Paired risk")
+        waits = wrote_later or my_record
+        if wrote_later:
+            news = "The cover files came damaged, please send them again."
+            reads("m2", 5, news, {"op": "action.news", "id": todo, "text": "They came damaged."})
+        asked_in, statuses = reads("m1", 3, said, {"op": "action.drop", "id": todo, "reason": "no longer needed"})
+        assert set(statuses) == ({"held"} if waits else {"applied"}) and len(statuses) == 2
+        assert status_of(ws, paired) == ("open" if waits else "closed")
+        if wrote_later:
+            decline_held(ws.store, asked_in, 0)
+            again = "The cover files are no longer needed."
+            _, statuses = reads("m4", 4, again, {"op": "action.drop", "id": todo, "reason": "no longer needed"})
+            assert statuses == ["undone", "undone"]
+
+
 def test_a_drop_that_is_part_of_an_ending_is_the_project_ending_hooks_to_follow_not_the_drop_hooks(tmp_path, packs):
     with workspace(tmp_path, packs) as ws:
         action = open_actions(ws)[0]

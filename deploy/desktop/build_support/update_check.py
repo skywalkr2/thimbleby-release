@@ -20,28 +20,37 @@ On a Mac the release lists both disk images, the other chip's first, as a releas
 build does; the app must download its own chip's and never the other (S-1542). On Windows the throwaway home has an
 account folder's awkward name (`fresh_install_check.WINDOWS_HOME`, S-1543).
 
+With `--from <installer>` the app that is updated is a published one (S-2966): it is installed as people have it, with
+nothing in it changed, on a made-up workspace its own version made (`tests/fixtures/published/<version>.zip`), and after
+the update every record, the settings, the kept sign-in and the add-on must still be there. The built installer must be
+newer than the published one. When it is the same version, as between two releases, the check says so and passes, but on
+a version tag that fails.
+
 With `--rollback` it makes the update fail on purpose instead: the feed lists the same installer under a version it is
 not (`FEED_VERSION`), so its signed list and checksum pass, but the version that opens never says it is the one the
 update was for. The hand-over must put the old version back and write the failed result, the old version must be
 running again from the files it had, and the marker must still be in the workspace.
 
-Usage: python update_check.py [--rollback] <setup .exe or disk image .dmg> <folder for the pictures> [port]
-[feed port]"""
+Usage: python update_check.py [--rollback] [--from <published installer>] <setup .exe or disk image .dmg>
+<folder for the pictures> [port] [feed port]"""
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
 import platform
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -53,6 +62,10 @@ from engine.desktop import places
 from engine.launcher import InstanceLock, ask_state, ask_to_show, wait_ready
 from engine.legacy_names import private_dir
 
+ROOT = Path(__file__).resolve().parents[3]
+#: For each published version, a made-up workspace its own program made.
+PUBLISHED = ROOT / "tests" / "fixtures" / "published"
+_RECORDS = "SELECT kind, id, data FROM records WHERE deleted=0"
 #: The version the feed states for the installer when the caller names none.
 FEED_VERSION = "999.0.0"
 #: The version written into the installed copy before it is started, so the built installer is newer than it.
@@ -409,6 +422,15 @@ def app_log_lines(logs: Path) -> list[str]:
         return []
 
 
+def page_was_shown(workspace: Path) -> bool:
+    """Whether the new version's window opened the page of what's new, which marks the update as seen."""
+    try:
+        result = json.loads((private_dir(workspace) / "update-result.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(result, dict) and result.get("seen") is True
+
+
 def wait_for_result(workspace: Path, logs: Path, started: float) -> dict:
     """The result file the new version writes once it runs; a failed result, or none in time, fails the check."""
     path = private_dir(workspace) / "update-result.json"
@@ -442,7 +464,12 @@ def wait_for_result(workspace: Path, logs: Path, started: float) -> dict:
 
 
 def rollback_verdict(
-    result: dict | None, running: bool, version_now: str | None, kept: str | None, taken_in: bool
+    result: dict | None,
+    running: bool,
+    version_now: str | None,
+    kept: str | None,
+    taken_in: bool,
+    earlier: str = EARLIER_VERSION,
 ) -> str | None:
     """None when an update whose new version never said it was the one expected was put back whole: the hand-over's
     failed result for that reason, with the copy of the work to put back; the old version running again from its own
@@ -453,8 +480,8 @@ def rollback_verdict(
         return f"The update failed for another reason than the new version not answering: {result}"
     if not running:
         return "The hand-over put the old version back but it is not running."
-    if version_now != EARLIER_VERSION:
-        return f"The installed program is version {version_now}, not the old {EARLIER_VERSION} put back."
+    if version_now != earlier:
+        return f"The installed program is version {version_now}, not the old {earlier} put back."
     if not taken_in:
         return "The old version did not take in the failed result and put the copy of the work back."
     if kept != "kept":
@@ -497,7 +524,74 @@ def wait_old_back(workspace: Path, system: str) -> tuple[list[int], bool]:
     return running_pids(system), False
 
 
-def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int = 8795, rollback: bool = False) -> None:
+def built_version() -> str:
+    """The version the source this installer was built from states."""
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    found = re.search(r'(?m)^version = "([^"]+)"', text)
+    if found is None:
+        raise SystemExit("pyproject.toml states no version.")
+    return found.group(1)
+
+
+def newer(built: str, published: str) -> bool:
+    return tuple(map(int, re.findall(r"\d+", built))) > tuple(map(int, re.findall(r"\d+", published)))
+
+
+def put_published_work(version: str, workspace: Path) -> None:
+    """The made-up workspace the published version's own program made, where the installed app looks for its own."""
+    kept = PUBLISHED / f"{version}.zip"
+    if not kept.is_file():
+        raise SystemExit(f"There is no workspace made by {version} ({kept}); a release adds one.")
+    workspace.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(kept) as work:
+        work.extractall(workspace)
+
+
+def whole_work(workspace: Path) -> dict[str, str]:
+    """What of the person's the workspace holds, each with its content in short: every record by kind and id, every
+    setting as it is read (the app may write a settings file anew, never what it says), and every file of the kept
+    sign-ins, the add-ons and their settings."""
+    from engine.config import load_config
+    from engine.legacy_names import db_file
+
+    def short(data: bytes) -> str:
+        return hashlib.sha256(data).hexdigest()
+
+    def settings(name: str, value: object) -> None:
+        if isinstance(value, dict) and value:
+            for key, part in value.items():
+                settings(f"{name}.{key}", part)
+        else:
+            held[f"setting {name}"] = json.dumps(value, sort_keys=True)
+
+    conn = sqlite3.connect(db_file(workspace), timeout=60)
+    try:
+        held = {f"record {k} {i}": short(str(d).encode()) for k, i, d in conn.execute(_RECORDS)}
+    finally:
+        conn.close()
+    for name, part in load_config(workspace / "config", env={}).files.items():
+        settings(name, part.model_dump(mode="json"))
+    for folder in (workspace / "config" / "plugins", workspace / "plugins", private_dir(workspace) / "keys"):
+        for path in sorted(folder.rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                held[f"file {path.relative_to(workspace).as_posix()}"] = short(path.read_bytes())
+    return held
+
+
+def what_is_gone(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    """What the workspace held before and doesn't now. A record may have been carried forward, so only that it is there
+    counts; a setting and a file must be as they were."""
+    return sorted(k for k, v in before.items() if k not in after or (not k.startswith("record ") and after[k] != v))
+
+
+def main(
+    installer: str,
+    pictures_folder: str,
+    port: int = 8794,
+    feed_port: int = 8795,
+    rollback: bool = False,
+    published: str | None = None,
+) -> None:
     system = platform.system()
     pictures = Path(pictures_folder)
     pictures.mkdir(parents=True, exist_ok=True)
@@ -511,16 +605,29 @@ def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int 
         "THIMBLEBY__SERVER__PORT": str(port),
     }
     workspace, logs = places({**os.environ, **env}, home, system)
+    first = published or installer
+    held: dict[str, str] = {}
     mounted: Path | None = None
     server: ThreadingHTTPServer | None = None
     try:
         if system == "Darwin":
-            mounted = mount_mac(Path(installer), scratch)
+            mounted = mount_mac(Path(first), scratch)
             app = put_mac(mounted, place)
         else:
-            app = install_windows(Path(installer), place / "Thimbleby")
-        built = make_older(Path(app) if Path(app).is_dir() else Path(app).parent)
-        print(f"installed at {app}, as version {EARLIER_VERSION}; the installer is version {built}")
+            app = install_windows(Path(first), place / "Thimbleby")
+        programs = Path(app) if Path(app).is_dir() else Path(app).parent
+        if published is None:
+            built, earlier = make_older(programs), EARLIER_VERSION
+        else:
+            built, earlier = built_version(), installed_version(programs) or "0"
+            if not newer(built, earlier):
+                said = f"The built installer is version {built}, and {earlier} is published already"
+                if os.environ.get("GITHUB_REF_TYPE") == "tag":
+                    raise SystemExit(f"{said}: nobody would be offered it.")
+                print(f"{said}: no update to prove until the version is raised")
+                return
+            put_published_work(earlier, workspace)
+        print(f"installed at {app}, as version {earlier}; the installer is version {built}")
         # The update that is made to fail lists the installer under a version it is not.
         server, feed, trusted = serve_feed(Path(installer), system, feed_port, FEED_VERSION if rollback else built)
         env["THIMBLEBY__UPDATES__FEED_ADDRESS"] = feed
@@ -539,6 +646,9 @@ def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int 
         offered = wait_for_offer(port, token)
         print(f"Today offers {offered.get('subject')}")
         marker(workspace, write=True)
+        if published is not None:
+            held = whole_work(workspace)
+            print(f"the published version's work: {len(held)} records and files")
         started = time.monotonic()
         call("POST", f"{LOCAL}:{port}/api/update/{offered['subject']}/install", token, port)
         if rollback:
@@ -550,14 +660,17 @@ def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int 
             problem = rollback_verdict(
                 result,
                 bool(pids) and not set(pids) & set(old_pids),
-                installed_version(Path(app) if Path(app).is_dir() else Path(app).parent),
+                installed_version(programs),
                 marker(workspace),
                 taken_in,
+                earlier,
             ) or chose_own_image(server.downloads, server.own, server.other)
             # The old version waits on its failed-update screen for the person; the check ends it by its id.
             for pid in pids:
                 stop_now(pid)
             wait_exit(system, "it was stopped")
+            if not problem and (gone := what_is_gone(held, whole_work(workspace)) if held else []):
+                problem = f"After the old version came back, these were missing or changed: {gone}"
             if problem:
                 raise SystemExit(problem)
             print("rollback: the old version is back, the work is kept, and the result says the update failed")
@@ -593,12 +706,16 @@ def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int 
             raise SystemExit(f"The update left its working copies behind: {left}")
         if marker(workspace) != "kept":
             raise SystemExit("The workspace lost its work in the update.")
+        if gone := what_is_gone(held, whole_work(workspace)) if held else []:
+            raise SystemExit(f"The workspace lost its work in the update: {gone}")
         if not any((private_dir(workspace) / "update-backup").glob("*.db*")):
             raise SystemExit("No copy of the work was made before the update.")
+        # Today says it on a line, or the window already showed it on the page of what's new, which takes the line away.
         rows = call("GET", f"{LOCAL}:{port}/api/today/queue", new_token, port)
-        if not any(line.get("kind") == "updated" for line in rows or []):
+        told = any(line.get("kind") == "updated" for line in rows or [])
+        if not told and not page_was_shown(workspace):
             raise SystemExit("Today did not say the app was updated.")
-        print("Today says the app was updated; the work is kept; the old copy is gone")
+        print("The app said that it was updated; the work is kept; the old copy is gone")
         if not ask_to_show(lock.control_port(), new_token, what="quit"):
             raise SystemExit("The updated app did not take the quit by the menu's path.")
         wait_exit(system, "Quit")
@@ -615,13 +732,15 @@ def main(installer: str, pictures_folder: str, port: int = 8794, feed_port: int 
 
 
 if __name__ == "__main__":
-    flags = [a for a in sys.argv[1:] if a.startswith("--")]
-    given = [a for a in sys.argv[1:] if not a.startswith("--")]
-    if len(given) not in (2, 3, 4) or set(flags) - {"--rollback"}:
-        raise SystemExit(__doc__)
-    if flags:
-        # Ports of its own, so nothing the first update left behind is in its way.
-        ports = [int(a) for a in given[2:]] + [8797, 8798][len(given) - 2 :]
-        main(given[0], given[1], ports[0], ports[1], rollback=True)
-    else:
-        main(given[0], given[1], *(int(a) for a in given[2:]))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--rollback", action="store_true")
+    parser.add_argument("--from", dest="published")
+    parser.add_argument("installer")
+    parser.add_argument("pictures")
+    parser.add_argument("ports", nargs="*", type=int)
+    said = parser.parse_args()
+    # Ports of its own for each way, so nothing the one before left behind is in its way.
+    first = 8794 + 3 * said.rollback + 6 * bool(said.published)
+    usual = [first, first + 1]
+    ports = [*said.ports, *usual[len(said.ports) :]]
+    main(said.installer, said.pictures, ports[0], ports[1], said.rollback, said.published)

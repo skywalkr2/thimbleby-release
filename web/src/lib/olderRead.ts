@@ -101,10 +101,14 @@ export function phaseWords(label: string, r: SourceReading, t: Say, tn: (key: st
       return besideHeld ? t("read.queued.beside", { source: label }) : t("read.stopped.queued");
     case "discovering":
     case "reading":
+      // A new message being worked on is reading too, and none of it is older mail (S-3122).
+      if (r.window && r.window !== "partial") return "";
       if (r.about && taken) return t("read.stopped.of", { taken, about: r.about });
       return t("read.stopped.reading");
     case "partial":
-      return t("read.partial", { source: label });
+      // Older mail is missing only where some was asked for. A calendar whose check failed, or an inbox with all of its older
+      // mail in, is told by its own state instead.
+      return r.window && r.window !== "partial" ? "" : t("read.partial", { source: label });
     default:
       return "";
   }

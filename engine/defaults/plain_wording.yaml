@@ -225,6 +225,30 @@ en:
       clients customers guests her him me members parents readers subscribers them us you
     hurry: >-
       also always directly immediately just kindly now only promptly quickly simply then
+    # What tells of something that happened once, in a clause put on a thing ("the carrier that marked the order").
+    past_helps: >-
+      has have had was were did
+    past_acts: >-
+      sent bought sold came went told gave took got paid lost found held left ran won broke brought chose kept met
+      stole spoke rang fell threw caught began drove flew rose shook beat hit quit done given taken gone broken
+      stolen chosen driven flown
+    not_past: >-
+      bed breed embed feed hundred indeed need red seed shed speed wed
+    told_beside: >-
+      already also earlier finally first just last later now once recently since still then yesterday
+    after_an_act: >-
+      a after all an and any as at back because before but by for from her him his in into it its my no of off on or
+      our out over some that the their them these this those to today twice up us when with yesterday you your
+    somebody: >-
+      he i it she somebody someone they we you
+    # Acts in the past that say what a thing or somebody is for good: who made it, what it is called, whom they taught.
+    lasting: >-
+      based born built called composed created designed developed established formed founded installed invented known
+      located made married meant named opened owned painted published renovated repaired said started supposed taught
+      trained treated used written wrote
+    # Words that say something is the person's own.
+    own: >-
+      mine my our ours we you your yours
 de:
   joins: >-
     ab aber acht alle allen aller alles als am an andere anderen anderer anderes auch auf aus bald bei beide beiden
@@ -327,3 +351,5 @@ de:
       durch per vom von
     readers: >-
       dich eltern euch gäste ihn ihnen kunden mich mitglieder sie uns
+    own: >-
+      dein deine deinem deinen deiner ihr ihre ihrem ihren ihrer unser unsere

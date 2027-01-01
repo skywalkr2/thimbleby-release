@@ -64,7 +64,7 @@ for (const size of widths) {
       await section(page).getByRole("combobox", { name: "Add someone" }).click();
       await page.getByRole("option", { name, exact: true }).click();
       const form = page.getByRole("form", { name: `What ${name} is here` });
-      await expect(form.getByRole("textbox", { name: "Role 1" })).toBeFocused(LOADED);
+      await expect(form.locator('input[aria-label="Role 1"]')).toBeFocused(LOADED);
       // The form stands inside its card with room at both edges, so no label, box or focus ring touches the border.
       const room = await form.evaluate((el) => {
         const card = el.closest("ul")!.getBoundingClientRect();
@@ -73,7 +73,7 @@ for (const size of widths) {
       });
       expect(room.left).toBeGreaterThanOrEqual(12);
       expect(room.right).toBeGreaterThanOrEqual(12);
-      await form.getByRole("textbox", { name: "Role 1" }).fill("peer consultant");
+      await form.locator('input[aria-label="Role 1"]').fill("peer consultant");
       await form.getByRole("button", { name: "Save" }).click();
       await expect(form).toHaveCount(0, LOADED);
       const jobRow = section(page).locator("li", { hasText: name });
@@ -86,10 +86,10 @@ for (const size of widths) {
       await section(page).getByRole("combobox", { name: "Add someone" }).click();
       await page.getByRole("option", { name, exact: true }).click();
       const bform = page.getByRole("form", { name: `What ${name} is here` });
-      await expect(bform.getByRole("textbox", { name: "Role 1" })).toBeFocused(LOADED);
-      await bform.getByRole("textbox", { name: "Role 1" }).fill("beta reader");
+      await expect(bform.locator('input[aria-label="Role 1"]')).toBeFocused(LOADED);
+      await bform.locator('input[aria-label="Role 1"]').fill("beta reader");
       await bform.getByRole("button", { name: "Add a role" }).click();
-      await bform.getByRole("textbox", { name: "Role 2" }).fill("beta tester");
+      await bform.locator('input[aria-label="Role 2"]').fill("beta tester");
       await bform.getByRole("button", { name: "Save" }).click();
       await expect(bform).toHaveCount(0, LOADED);
       const bizRow = section(page).locator("li", { hasText: name });
@@ -133,7 +133,7 @@ for (const size of widths) {
       await expect(page.getByRole("menuitem", { name: "Edit" })).toBeFocused(LOADED);
       await page.keyboard.press("Enter");
       const again = page.getByRole("form", { name: `What ${name} is here` });
-      await expect(again.getByRole("textbox", { name: "Role 1" })).toBeFocused(LOADED);
+      await expect(again.locator('input[aria-label="Role 1"]')).toBeFocused(LOADED);
       await again.getByRole("button", { name: "Cancel" }).focus();
       await page.keyboard.press("Enter");
       await expect(again).toHaveCount(0, LOADED);
@@ -428,9 +428,10 @@ for (const size of widths) {
       await page.getByRole("button", { name: "Edit", exact: true }).first().click();
       const dialog = page.getByRole("dialog", { name: "Edit person" });
       await dialog.getByText("More details").click();
-      await dialog.getByRole("combobox", { name: "Pick from roles already used" }).click();
+      const role = dialog.getByRole("combobox", { name: /^Role/ });
+      await role.click();
       await page.getByRole("option", { name: used, exact: true }).click();
-      await expect(dialog.getByRole("textbox", { name: /^Role/ })).toHaveValue(used);
+      await expect(role).toHaveValue(used);
       expect(await wider(page)).toBeLessThanOrEqual(0);
     });
 
@@ -538,7 +539,7 @@ for (const size of formSizes) {
       await expect(form.getByText("Important dates")).toBeVisible();
       await expect(form.getByRole("textbox", { name: "Anything to remember" })).toBeVisible();
       await expect(form.locator("details")).toHaveJSProperty("open", false);
-      await expect(form.getByRole("textbox", { name: "Role 1" })).toBeHidden();
+      await expect(form.locator('input[aria-label="Role 1"]')).toBeHidden();
       await expect(form.getByText("Organization here")).toBeHidden();
 
       // Add a date: one line, and no second Add a date while it is being added.
@@ -613,7 +614,7 @@ for (const size of formSizes) {
       await jobRow.getByRole("button", { name: `More actions for ${name}` }).click();
       await page.getByRole("menuitem", { name: "Edit" }).click();
       const work = page.getByRole("form", { name: `What ${name} is here` });
-      await expect(work.getByRole("textbox", { name: "Role 1" })).toBeVisible(LOADED);
+      await expect(work.locator('input[aria-label="Role 1"]')).toBeVisible(LOADED);
       await expect(work.getByText("Organization here")).toBeVisible();
       await expect(work.getByText("How you know them")).toHaveCount(0);
       await expect(work.getByText("Important dates")).toHaveCount(0);

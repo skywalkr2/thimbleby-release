@@ -334,7 +334,7 @@ test.describe.serial("journey: new start", () => {
 
     // A row opens in place into each step, and nothing on the screen asks to be approved.
     await found.first().getByRole("button", { name: /^What .+ did \(\d+\)/ }).click();
-    await expect(page).toHaveURL(/#work\/handled$/);
+    await expect(page).toHaveURL(/#work\/handled\?tab=work$/);
     await expect(found.first().locator("[data-handled-result] [data-item]").first()).toBeVisible();
     await nothingToApprove(page);
     await openView(page, "Today");

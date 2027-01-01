@@ -39,15 +39,12 @@ const waiting = async (page: Page): Promise<Act[]> => (await acts(page)).filter(
 const queueText = async (page: Page): Promise<string> => JSON.stringify(await (await page.request.get("api/today/queue")).json());
 const toast = (page: Page) => page.locator("[data-toast]");
 
-/** Opens Open items and the groups of it until the to-do's row menu is on screen; returns that menu's button. */
+/** Opens Open items and turns its pages until the to-do's row menu is on screen; returns that menu's button. */
 async function findRow(page: Page, text: string) {
   await openScreen(page, "work/open");
   const menu = page.getByRole("button", { name: `More actions for ${text}` });
-  for (let n = 0; n < 6 && (await menu.count()) === 0; n++) {
-    const more = page.getByRole("button", { name: /^Show \d+ more$/ }).first();
-    if ((await more.count()) === 0) break;
-    await more.click();
-  }
+  const next = page.getByRole("button", { name: "Next page" });
+  while ((await menu.count()) === 0 && (await next.count()) > 0 && (await next.isEnabled())) await next.click();
   return menu;
 }
 
@@ -180,7 +177,7 @@ test("a drop told to someone with no address on file promises no note, before th
     await expect(page.getByText(`${s.guest.name} has no address on file, so tell them yourself.`)).toBeVisible();
     await expect(page.getByRole("button", { name: DROP, exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "Drop it", exact: true }).click();
-    await expect(toast(page)).toContainText(`Dropped. ${s.guest.name} has no address on file, so tell them yourself.`, LOADED);
+    await expect(toast(page)).toContainText(`Dropped as no longer needed. ${s.guest.name} has no address on file, so tell them yourself.`, LOADED);
     await expect(toast(page).getByRole("button", { name: "Open the note" })).toHaveCount(0);
     expect(await waiting(page)).toEqual([]);
     await toast(page).getByRole("button", { name: "Undo" }).click();

@@ -35,6 +35,7 @@ LATER: dict[str, str] = {
     "called_off_todos": "days",
     "promise": "days",
     "overdue": "tomorrow",
+    "todo_now": "tomorrow",
     "capacity": "tomorrow",
     "since_yesterday": "tomorrow",
     "meeting_prep": "tomorrow",
@@ -42,7 +43,7 @@ LATER: dict[str, str] = {
 }
 
 #: The lines that stand for several things: one put off comes back as soon as it holds something it didn't then.
-_SEVERAL = ("overdue", "batches", "nudge", "needs_date")
+_SEVERAL = ("overdue", "todo_now", "batches", "nudge", "needs_date", "endings")
 
 #: The line about a dated fact: a deadline, renewal, expiry, warranty end or bill.
 DATED = "date_reminder"
@@ -50,6 +51,7 @@ DATED = "date_reminder"
 #: The lines with a way of their own, as the wording key of the button that puts them away.
 OWN: dict[str, str] = {
     "held": "queue.notnow",
+    "endings": "queue.notnow",
     "whose": "queue.notnow",
     "same_person": "queue.notnow",
     "escalate": "queue.notnow",

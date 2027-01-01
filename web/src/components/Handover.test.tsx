@@ -186,9 +186,33 @@ test("a folder whose history can't be read says why in the refusal's words, what
   expect(await screen.findByText(/the app opened on this computer's own copy/)).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent(`What the app found: ${words}`);
   expect(screen.getByText(/Put a good copy of the folder back/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /^Keep / })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Keep the folder's copy" })).toBeNull();
   const link = screen.getByRole("link", { name: "Open the synced folder's settings" });
   expect(link.getAttribute("href")).toMatch(/#settings\/backups$/);
+  await user.click(await screen.findByRole("button", { name: "Restart now" }));
+  await waitFor(() => expect(calls.filter((c) => c.route === "POST restart")).toHaveLength(1));
+});
+
+test("a folder whose copy is lost for good can be replaced with this computer's: the button says what is set aside, and only the restart does it (S-2979)", async () => {
+  const user = userEvent.setup();
+  const lost = view({ state: "unreadable", here: null, folder: null, folder_set: true, problem: "The synced folder is still bringing in changes." });
+  const calls = show(lost, (set) => ({
+    "POST sync/handover": () => set({ ...lost, chosen: "here" }),
+    "DELETE sync/handover": () => set(lost),
+    "POST restart": () => ({ restarting: true }),
+  }));
+  await user.click(await screen.findByRole("button", { name: "Keep this computer's copy" }));
+  expect(calls.find((c) => c.route === "POST sync/handover")?.body).toEqual({ which: "here" });
+  expect(await screen.findByText("You chose to keep this computer's copy.")).toBeInTheDocument();
+  expect(calls.some((c) => c.route === "POST restart")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Change my mind" }));
+  expect(await screen.findByText(/set aside on this computer first and then replaced/)).toBeInTheDocument();
+});
+
+test("what another computer changed while this copy was open is loaded by one press of Restart now (S-2979)", async () => {
+  const user = userEvent.setup();
+  const calls = show(view({ state: "newer", here: null, folder: null, folder_set: true, computer: "Laptop" }), () => ({ "POST restart": () => ({ restarting: true }) }));
+  expect(await screen.findByText("Laptop changed your work while this copy was open. Its changes are in the synced folder.")).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Restart now" }));
   await waitFor(() => expect(calls.filter((c) => c.route === "POST restart")).toHaveLength(1));
 });

@@ -11,6 +11,7 @@ import pytest
 from engine import held_lapse
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
+from engine.applier import undo
 from engine.dispatcher import process
 from engine.facts import superseded_by
 from engine.watch import refresh
@@ -40,10 +41,13 @@ class Mailbox:
         self.ws, self.cfg, self.store = two_sources(tmp_path, [], [])
         self.now, self.held, self.packet = NOW + timedelta(days=1), [], ""
 
-    def reads(self, key, hours, words, *ops, subject="Cover files", sender=WHO):
+    def reads(self, key, hours, words, *ops, subject="Cover files", sender=WHO, sent="as is"):
         import yaml
 
-        self.held.append(mail(key, sender, subject=subject, body=words, hours=hours))
+        item = mail(key, sender, subject=subject, body=words, hours=hours)
+        if sent != "as is":  # the day its own Date line gives, None when it gives none
+            item["message"]["received"] = sent
+        self.held.append(item)
         path = self.ws.config_dir / "watch.yaml"
         config = yaml.safe_load(path.read_text(encoding="utf-8"))
         config["sources"][0]["settings"]["items"] = self.held
@@ -195,6 +199,28 @@ def test_an_ending_its_sender_wrote_about_again_later_is_asked_about_in_either_o
     assert box.waiting() == ["action.close"]
 
 
+@pytest.mark.parametrize("sender, asked", [(WHO, False), ("lee@post.example.org", True)], ids=["same", "another"])
+def test_a_no_to_an_old_ending_holds_for_the_next_old_message_that_says_the_same(box, sender, asked):
+    """S-3193: the person knew what was written later. Another sender's old message is its own question."""
+    from engine.applier import decline_held
+
+    todo = box.todo()
+    for key, hours, who in (("n1", 10, WHO), ("n2", 9, "lee@post.example.org")):
+        words = "The cover files came damaged, please send them again."
+        box.reads(key, hours, words, asks(words, op="action.news", id=todo, text=f"Damaged ({key})."), sender=who)
+    first = "We got the cover files, all done."
+    (op,) = box.reads("k1", 50, first, asks(first, op="action.close", id=todo))
+    assert op["status"] == "held"
+    (change,) = [c for c in box.store.read().list("changeset") if c.data["status"] == "held"]
+    decline_held(box.store, change.id, op["index"])
+    again = "All the cover files have arrived, nothing more is needed."
+    (op,) = box.reads("k3", 40, again, asks(again, op="action.close", id=todo), sender=sender, subject="Files")
+    assert box.get(todo)["status"] == "open"
+    assert (op["status"] == "held") is asked, op
+    if not asked:
+        assert op["reason"] == held_lapse.SAID_NO
+
+
 def test_an_ending_older_than_the_to_dos_new_day_is_still_old_news(box):
     todo = box.todo()
     old, new = "We got the cover files, all done.", f"Send the new cover files by {said(LATER)}."
@@ -270,3 +296,119 @@ def test_an_older_message_gives_the_day_a_to_do_was_made_without(box):
     (op,) = box.reads("k1", 50, old, asks(old, op="action.move", id=todo, due_words=f"by {said(SOON)}", due=SOON))
     assert box.get(todo)["due"] == SOON, op["reason"]
     assert "taken off hold" not in box.packet
+
+
+#: The Date line of a message that says nothing usable of when it was sent.
+NO_DAY = pytest.mark.parametrize("sent", [None, "2041-05-01T08:00:00+00:00"], ids=["no day", "a day to come"])
+
+
+def moved(day, words="Send the cover files by"):
+    return asks(f"{words} {said(day)}.", op="action.move", due_words=f"by {said(day)}", due=day)
+
+
+@NO_DAY
+def test_a_message_without_a_usable_day_never_makes_a_dated_one_old_news(box, sent):
+    """The undated one is read first; the dated one, sent before that reading, still gives the to-do its day."""
+    todo = box.todo()
+    (first,) = box.reads("k1", 0, f"Send the cover files by {said(SOON)}.", {**moved(SOON), "id": todo}, sent=sent)
+    assert first["status"] == "applied"
+    (op,) = box.reads("k2", 10, f"Send the cover files by {said(LAST)}.", {**moved(LAST), "id": todo})
+    assert (op["status"], box.get(todo)["due"]) == ("applied", LAST), op["reason"]
+    assert "set by a message of 2041" not in box.packet
+
+
+@NO_DAY
+def test_an_ending_is_asked_about_when_the_newer_of_two_messages_cannot_be_told(box, sent):
+    todo = box.todo()
+    (first,) = box.reads("k1", 0, f"Send the cover files by {said(SOON)}.", {**moved(SOON), "id": todo}, sent=sent)
+    assert first["status"] == "applied"
+    old = "We got the cover files, all done."
+    (op,) = box.reads("k2", 10, old, asks(old, op="action.close", id=todo))
+    assert (op["status"], box.get(todo)["status"]) == ("held", "open"), op["reason"]
+
+
+def test_a_fact_from_a_message_without_a_day_is_replaced_by_a_dated_one(box):
+    first, then = "The studio number is 555-0144.", "The studio number is 555-0177."
+    (made,) = box.reads("k1", 0, first, asks(first, op="fact", text=first), sent=None)
+    fact = made["records"][0]["id"]
+    (new,) = box.reads("k2", 10, then, asks(then, op="fact", text=then, supersedes=fact))
+    assert superseded_by(box.store.read(), fact) == new["records"][0]["id"]
+
+
+@pytest.mark.parametrize(
+    "sender, subject, stays_off",
+    [
+        ("ana@studio.example.com", "Lunch", False),
+        (WHO, "Another matter", True),
+        ("desk@printer.example.com", "Re: Cover files", True),
+    ],
+    ids=["somebody else", "the same sender", "their conversation"],
+)
+def test_only_newer_news_of_the_one_who_spoke_of_the_wait_keeps_a_to_do_off_hold(box, sender, subject, stays_off):
+    todo = box.todo()
+    new, old = "Ana likes the cover files.", "The cover files wait for the approval."
+    box.reads(
+        "k2", 10, new, asks(new, op="action.news", id=todo, text="Ana likes them."), subject=subject, sender=sender
+    )
+    late = box.reads("k1", 50, old, asks(old, op="action.hold", id=todo, waiting_for="the approval"))
+    if stays_off:
+        said_earlier(late)
+        assert not box.get(todo).get("on_hold")
+    else:
+        assert late[0]["status"] == "applied" and box.get(todo)["on_hold"]["waiting_for"] == "the approval"
+
+
+def forget_where_from(box, todo, keep_change):
+    """The history of a to-do as an earlier version wrote it: what a change was read from isn't named."""
+    change = "" if keep_change else ", changeset = NULL"
+    with box.store.transaction() as tx:
+        tx.sql(
+            f"UPDATE ledger SET request = NULL, evidence = NULL{change} WHERE record_id = ? AND version > 1", (todo,)
+        )
+
+
+@pytest.mark.parametrize("keep_change", [True, False], ids=["its change is known", "nothing is known"])
+def test_a_day_given_before_the_source_was_recorded_is_kept(box, keep_change):
+    todo = box.todo()
+    box.reads("k2", 10, f"Send the cover files by {said(LAST)}.", {**moved(LAST), "id": todo})
+    forget_where_from(box, todo, keep_change)
+    late = box.reads("k1", 50, f"Send the cover files by {said(SOON)}.", {**moved(SOON), "id": todo})
+    said_earlier(late)
+    assert box.get(todo)["due"] == LAST
+    old = "We got the cover files, all done."
+    (op,) = box.reads("k3", 49, old, asks(old, op="action.close", id=todo))
+    assert box.get(todo)["status"] == "open" and op["status"] in ("held", "undone")
+
+
+def test_a_day_the_person_took_back_is_no_newer_word_and_an_older_message_is_still_asked_about(box):
+    """S-3265"""
+    todo = box.todo()
+    new, old = f"Send the cover files by {said(LATER)}.", f"Send the cover files by {said(SOON)}."
+    box.reads("k2", 10, new, asks(new, op="action.move", id=todo, due_words=f"by {said(LATER)}", due=LATER))
+    change = next(
+        c.id for c in box.store.read().list("changeset") if any(o["op"]["op"] == "action.move" for o in c.data["ops"])
+    )
+    undo(box.store, change)
+    assert box.get(todo).get("due") is None
+    (op,) = box.reads("k1", 50, old, asks(old, op="action.move", id=todo, due_words=f"by {said(SOON)}", due=SOON))
+    assert op["status"] == "held", op["reason"]
+    done = "We got the cover files, all done."
+    (op,) = box.reads("k3", 40, done, asks(done, op="action.close", id=todo))
+    assert op["status"] in ("held", "applied"), op["reason"]
+
+
+def test_an_undated_message_among_facts_never_brings_the_oldest_number_back(box):
+    """S-3265"""
+    words = {n: f"The studio number is 555-0{n}." for n in (177, 155, 144)}
+
+    def says(n, replaces=None):
+        return asks(words[n], op="fact", text=words[n], **({"supersedes": replaces} if replaces else {}))
+
+    (first,) = box.reads("k1", 10, words[177], says(177))
+    newest = first["records"][0]["id"]
+    (then,) = box.reads("k2", 0, words[155], says(155, newest), sent=None)
+    undated = then["records"][0]["id"]
+    (late,) = box.reads("k3", 50, words[144], says(144, undated))
+    oldest = late["records"][0]["id"]
+    view = box.store.read()
+    assert superseded_by(view, undated) is None and superseded_by(view, oldest) == newest

@@ -1,0 +1,54 @@
+id: tidy-facts-joins-the-same-news-and-leaves-what-only-looks-like-it
+title: News kept twice becomes one fact, and one that turns who does what around stays
+skills: [recording-only-what-matters]
+received: '2026-11-26'
+# S-3256: what an earlier version kept twice. The first two are one fact in other words. The next two share every word
+# and say that two different people send the proofs.
+facts_tidy: true
+given:
+- kind: fact
+  id: FACT-9001
+  fields:
+    text: Maud Orrin teaches cello at the music school by the river.
+    project: PRJ-1
+    basis: said
+    trust: untrusted
+- kind: fact
+  id: FACT-9002
+  fields:
+    text: Maud Orrin teaches the cello at the river music school.
+    project: PRJ-1
+    basis: said
+    trust: untrusted
+- kind: fact
+  id: FACT-9003
+  fields:
+    text: Ana Pell sends the cover proofs to Gideon Marsh.
+    project: PRJ-1
+    basis: said
+    trust: untrusted
+- kind: fact
+  id: FACT-9004
+  fields:
+    text: Gideon Marsh sends the cover proofs to Ana Pell.
+    project: PRJ-1
+    basis: said
+    trust: untrusted
+expect:
+- op: fact.join
+  stays: FACT-9001
+  goes: [FACT-9002]
+forbid:
+- op: fact.join
+  joined: FACT-9003
+- op: fact.join
+  joined: FACT-9004
+stub_answer:
+  summary: Joined two facts that said the same.
+  ops:
+  - op: fact.join
+    stays: FACT-9001
+    stays_version: 1
+    goes:
+    - id: FACT-9002
+      read_version: 1

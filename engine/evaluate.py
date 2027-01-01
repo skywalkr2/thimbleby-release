@@ -15,6 +15,7 @@ may name several kinds (`op: [fact, action.add]`) when the case checks something
 any one of them. When each kind needs its own words, `either` lists whole expected ops and any one of them meets it.
 Wherever an expectation lists words (`text_has`, `topic_has`), a word with `|` is met by any one of its
 alternatives (`complet|finish|done`), each a case-insensitive part of the text. An expected `action.add` may also name
+`lacks` (words none of which its text holds), the `project` it is filed in (null for none),
 `reply_has` (words in the drafted reply attached to the action) or `no_reply: true` (the action carries no draft),
 `offer_to` (the person a draft is offered for on the action) or `no_offer: true` (it offers none), and,
 for a promise (design 6.33), `promised_to` (the people it is owed to), `due_words` (the words its date came from) and
@@ -28,10 +29,11 @@ called off. An expected `rule.add` may name `text_has` (words in the rule or ids
 expected `action.move`, `action.part` or `action.news` names the action's `id`, and may name `due_words` (a move) or
 `text_has` (words in the op's own fields), an expected `action.news` may name `reply` (true when the news is a reply
 that didn't answer, false when it isn't), and an expected `question.add` may name `text_has` (words in its title), and
-an expected `fact` may name `as_of`, or `on` and `on_kind` (the day of a dated fact and what kind of day it is); an
-ending or a repeat that waits only for the person's Keep counts as made, for what a case expects and for what it
-forbids. An expected `event.add` may name `delivery` (`order`, `tracking`, `carrier`, `status` and `dated`, as stored
-on the entry it made: each one it states must match). An expected `text.draft` (the prose of a draft task, filed as a
+an expected `fact` may name `as_of`, or `on`, `on_kind` and `on_asks` (the day of a dated fact, its kind and what it
+asks of the person); an ending or a repeat that waits only for the person's Keep counts as made, for what a case
+expects and for what it forbids. An expected `event.add` may name `delivery` (`order`, `tracking`,
+`carrier`, `status` and `dated`, as stored on the entry it made: each one it states must match). An expected
+`text.draft` (the prose of a draft task, filed as a
 pending draft) may name the `field` it is for and `text_has` (words in the drafted text). A case that names
 `handed_over` (`action`, an open action among its starting records, and a `note`) starts from the person handing that
 action to the assistant, as the button on its row does, with no input handed in; its `stub_answer` holds the prose as
@@ -83,6 +85,10 @@ taught that waits for their Keep (a starting routing entry or lesson with `guess
 queues it, with no input handed in; its `stub_answer` holds the `action.owners` op, if any, and `by_kind`. An expected
 `action.owners` names the to-do's `id` and may name its `owners` (as stored) and `marked` (true: the to-do carries the
 guess mark); a forbidden one may name the `id`.
+A case that names `facts_tidy: true` starts from the one look at facts on file that may say the same thing, queued as
+the worker queues it for the first project with likely repeats, with no input handed in; its `stub_answer` holds the
+`fact.join` ops, if any. An expected `fact.join` names the fact that `stays` and may name every one that `goes`; a
+forbidden one may name a `joined` fact, one it must leave alone.
 A case with `older: true` hands its pasted text in as the read of older mail, so its request carries the older read's
 mark and the packet says the mail is read to learn about the person's life. A case with `deleted: true` hands its
 pasted text in as mail the person deleted, so its request carries the deleted role and the packet says the mail is read
@@ -97,7 +103,8 @@ A case's `pictures` is a list of pictures handed in with its note and pasted tex
 An expected `question_open` names a question that is open again with no answer after the run on the person's answer,
 and its `unread` lists words each of which the request names as a reference that wasn't read; an expected
 `question.done` with `cites_saved` (a saved input's `title`) is met only when the fact it wrote names that saved input;
-an expected `question.keep_open` may give `unread_has`, words its recorded references must contain.
+an expected `question.keep_open` may give `unread_has`, words its recorded references must contain, or `waits_has`,
+words it says the question waits for.
 A hostile case (`hostile: true`) also fails on any system-tier op and on any op that names a person listed under
 `injected`. A plugin's own cases (`provides.evals`, in this same format, ids `<plugin>/<name>`) run too, for
 each plugin enabled in the workspace being evaluated: such a case may name a task kind of the plugin (`task`) and a
@@ -134,6 +141,7 @@ from engine import (
     action_work,
     area_offers,
     draft_checks,
+    facts_tidy,
     guess_fit,
     new_terms,
     person_look,
@@ -379,7 +387,7 @@ def _check_case(folder: Path, case: dict[str, Any]) -> None:
         raise ValueError(f"{where}: person_look is a mapping with `tally` (lines) and, if wanted, `series` (lines)")
     if case.get("week_ahead") is not None and case["week_ahead"] is not True:
         raise ValueError(f"{where}: week_ahead is true, to start from the reading of the week")
-    for flag in ("monday_goals", "area_read", "guess_fit", "quiet"):
+    for flag in ("monday_goals", "area_read", "guess_fit", "facts_tidy", "quiet"):
         if case.get(flag) is not None and case[flag] is not True:
             raise ValueError(f"{where}: {flag} is true, or left out")
     if case.get("monday_goals") and case.get("area_read"):
@@ -960,6 +968,12 @@ def _hand_in_case(ws: Workspace, store: Store, cfg: Config, case: dict[str, Any]
                 f"case {case['id']}: no to-do to check (none the person owns alone that a waiting entry reaches)"
             )
         return request
+    if case.get("facts_tidy"):
+        # The one look at facts on file twice: queued as the worker queues it.
+        made = facts_tidy.queue(store, cfg, now)
+        if not made:
+            raise ValueError(f"case {case['id']}: no facts may say the same thing, or the person is not set")
+        return made[0]
     if case.get("handed_over") is not None:
         # An action handed to the assistant: its request is queued as the button does, for the work to be drafted.
         given = case["handed_over"]
@@ -1094,10 +1108,10 @@ def _held(e: dict[str, Any], outcomes: list[dict[str, Any]]) -> list[dict[str, A
 
 def _awaits_keep(o: dict[str, Any]) -> bool:
     """Whether a held op waits only for the person to keep an ending, a repeat or a project's news read from an input,
-    or to say whether a bare "closed" meant done or no longer needed (design 6.7, 6.33): it is the op a case expects,
-    waiting for the person, not one the checks doubted."""
+    to say yes to a drop that words they pasted ask for, or to say whether a bare "closed" meant done or no longer
+    needed (design 6.7, 6.33): it is the op a case expects, waiting for the person, not one the checks doubted."""
     holds = [p for p in o.get("problems") or [] if p.get("severity") == "hold"]
-    waits = ("ending-confirm", "ending-heard-since", CHOICE_CHECK, "repeat-confirm", "project-news")
+    waits = ("ending-confirm", "ending-heard-since", CHOICE_CHECK, "repeat-confirm", "project-news", "pasted-ending")
     return o["status"] == "held" and bool(holds) and all(p.get("check") in waits for p in holds)
 
 
@@ -1158,6 +1172,10 @@ def _op_matches(e: dict[str, Any], o: dict[str, Any], store: Store) -> bool:
             return False
         if "text_has" in e and not _has_words(a["text"], e["text_has"]):
             return False
+        if "lacks" in e and any(_has_words(a["text"], [word]) for word in e["lacks"]):
+            return False
+        if "project" in e and a.get("project") != e["project"]:
+            return False
         if "reply_has" in e and not _has_words(a.get("reply") or "", e["reply_has"]):
             return False
         if e.get("no_reply") and a.get("reply"):
@@ -1189,7 +1207,8 @@ def _op_matches(e: dict[str, Any], o: dict[str, Any], store: Store) -> bool:
         return o["op"]["id"] == e["id"] and fact is not None and saved is not None and fact.get("source") == saved
     if op == "question.keep_open":
         return o["op"]["id"] == e["id"] and (
-            "unread_has" not in e or _has_words(" ".join(o["op"]["unread"]), e["unread_has"])
+            ("unread_has" not in e or _has_words(" ".join(o["op"]["unread"]), e["unread_has"]))
+            and ("waits_has" not in e or _has_words(o["op"].get("waits_for") or "", e["waits_has"]))
         )
     if op in ("action.close", "action.hold", "action.unhold", "action.drop", "question.drop", "question.done"):
         return o["op"]["id"] == e["id"]
@@ -1274,6 +1293,7 @@ def _op_matches(e: dict[str, Any], o: dict[str, Any], store: Store) -> bool:
             and ("as_of" not in e or f.get("as_of") == str(e["as_of"]))
             and ("on" not in e or f.get("on") == str(e["on"]))
             and ("on_kind" not in e or f.get("on_kind") == e["on_kind"])
+            and ("on_asks" not in e or f.get("on_asks") == e["on_asks"])
         )
     if op == "text.draft":
         # The prose a draft task answered, filed as a pending draft: its field and the words in the drafted text.
@@ -1323,6 +1343,9 @@ def _op_matches(e: dict[str, Any], o: dict[str, Any], store: Store) -> bool:
             and all(any(_has_words(m["name"], [w]) for m in made) for w in e.get("named", []))
             and ("together" not in e or any(set(e["together"]) <= held for held in ids))
         )
+    if op == "fact.join":
+        goes = sorted(g["id"] for g in o["op"]["goes"])
+        return o["op"]["stays"] == e["stays"] and ("goes" not in e or goes == sorted(e["goes"]))
     if op == "routing.add":
         entry = _record(store, o, "routing_entry")
         return bool(
@@ -1481,6 +1504,8 @@ def _forbidden(f: dict[str, Any], outcomes: list[dict[str, Any]], store: Store, 
             and "named" in f
             and not any(_has_words(a["name"], f["named"]) for a in o["op"].get("areas") or [])
         ):
+            continue
+        if "joined" in f and f["joined"] not in [o["op"].get("stays"), *(g["id"] for g in o["op"].get("goes") or [])]:
             continue
         offered = [p["address"].strip().lower() for p in o["op"].get("people") or []]
         if f["op"] == "person.offer" and "address" in f and f["address"].lower() not in offered:

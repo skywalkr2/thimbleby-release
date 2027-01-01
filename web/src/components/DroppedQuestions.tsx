@@ -4,12 +4,14 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { day } from "../lib/dates";
+import { cut, usePages } from "../lib/pages";
 import { plainTitle } from "../lib/title-dates";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import { Icon } from "../ui/Icon";
 import { ListState } from "../ui/ListState";
+import { Paged } from "../ui/Pager";
 import { Row } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 
@@ -23,17 +25,20 @@ export function useDroppedQuestions() {
 export function DroppedQuestions() {
   const { t } = useWords();
   const dropped = useDroppedQuestions();
+  const pages = usePages({ total: dropped.data?.length ?? 0, waiting: !dropped.data });
   return (
     <ListState query={dropped} failed={t("followups.dropped.load_failed")} row={{ lead: true }}>
       {(rows) =>
         rows.length === 0 ? (
           <EmptyState text={t("followups.empty_dropped")} />
         ) : (
-          <RowList aria-label={t("followups.dropped.list")} data-dropped-list="">
-            {rows.map((q) => (
-              <DroppedRow key={q.id} question={q} />
-            ))}
-          </RowList>
+          <Paged by={pages} label={t("followups.dropped.list")}>
+            <RowList aria-label={t("followups.dropped.list")} data-dropped-list="">
+              {cut(rows, pages).map((q) => (
+                <DroppedRow key={q.id} question={q} />
+              ))}
+            </RowList>
+          </Paged>
         )
       }
     </ListState>

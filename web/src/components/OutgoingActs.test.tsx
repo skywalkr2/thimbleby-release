@@ -430,7 +430,20 @@ describe("an Archive the mailbox had no folder for", () => {
     expect(calls.some((c) => c.route.startsWith("POST"))).toBe(false);
     await userEvent.click(screen.getByRole("button", { name: "Archive there" }));
     expect(await screen.findByText("Archived to Projets terminés. The next one goes there too.")).toBeInTheDocument();
-    expect(calls.filter((c) => c.route.startsWith("POST")).map((c) => c.body)).toEqual([{ folder: "Projets terminés", fingerprint: "fp-1" }]);
+    expect(calls.filter((c) => c.route.startsWith("POST")).map((c) => c.body)).toEqual([{ folder: "Projets terminés", fingerprint: "fp-1", acknowledged: [] }]);
+  });
+
+  test("a password in the mailbox's name waits for its tick before the pick files anything", async () => {
+    const calls = show([{ ...act, codes: [{ key: "code:3f9a", name: "the wifi password" }] }], {
+      "GET watch/work-mail/folders": () => folders(["INBOX", "Later"]),
+      "POST acts/XACT-1/archive-folder": () => ({ id: "XACT-1", status: "sent", reason: null, changeset: "CS-1" }),
+      "GET acts/XACT-1": () => ({ ...act, status: "sent", undoable: true }),
+    });
+    await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Archive to" }), "Later");
+    expect(screen.getByRole("button", { name: "Archive there" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Give the wifi password to everyone who can open the mailbox" }));
+    await userEvent.click(screen.getByRole("button", { name: "Archive there" }));
+    await waitFor(() => expect(calls.filter((c) => c.route.startsWith("POST")).map((c) => c.body)).toEqual([{ folder: "Later", fingerprint: "fp-1", acknowledged: ["code:3f9a"] }]));
   });
 
   test("a pick that is refused says why beside the list, which is read again", async () => {

@@ -42,6 +42,10 @@ export interface DecisionProps {
   quote?: string | null;
   /** When several messages made the same proposal and it is shown once: the words each rests on (the first is `quote`). */
   quotes?: string[];
+  /** The words to show in the original when none are said here: each choice says its own. */
+  find?: string;
+  /** What the one answer covers, each with its own box, above what the answer does. */
+  choices?: ReactNode;
   /** How many messages made it; more than one says that the one answer applies to every copy. */
   copies?: number;
   reporter?: string | null;
@@ -114,7 +118,8 @@ export function HeldDecision(props: DecisionProps) {
   const said = (props.quotes ?? []).length > 1 ? props.quotes! : props.quote ? [props.quote] : [];
   const full = props.part !== "line";
   const Asks = props.asks;
-  const canView = Boolean(props.source && props.quote);
+  const inOriginal = props.quote ?? props.find;
+  const canView = Boolean(props.source && inOriginal);
   const view = showSource ? (props.hideLabel ?? t("op.hide_source")) : (props.viewLabel ?? t("op.show_source"));
   // The writer of a message is named where it came from, so only someone else it quotes is named with the words.
   const reporter = props.reporter && !props.from?.includes(props.reporter) ? props.reporter : null;
@@ -144,7 +149,7 @@ export function HeldDecision(props: DecisionProps) {
           )}
         </div>
       )}
-      {full && showSource && props.source && props.quote && <SourceReader id={props.source} quote={props.quote} />}
+      {full && showSource && props.source && inOriginal && <SourceReader id={props.source} quote={inOriginal} />}
       {full && props.rule && (
         <DefinitionList>
           <RuleWords rule={props.rule} />
@@ -156,6 +161,7 @@ export function HeldDecision(props: DecisionProps) {
         </p>
       )}
       {full && (props.against ?? []).length > 0 && <p>{t("queue.held.detail.against", { rules: (props.against ?? []).join("; ") })}</p>}
+      {props.choices}
       {props.effect && <p data-effect="">{props.effect}</p>}
       {full && props.why && <p data-why="">{props.why}</p>}
       {full && (props.copies ?? 0) > 1 && <p data-copies="">{tn("queue.held.copies", props.copies ?? 0)}</p>}

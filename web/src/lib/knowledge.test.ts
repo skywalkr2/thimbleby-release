@@ -72,7 +72,7 @@ test("every item in use, retired or set aside is in exactly one section, newest 
     version: 1,
     text: id,
     status: "active",
-    learned_from: "person",
+    learned_from: "person", quotes_you: false,
     trust: "trusted",
     learned_at: ago(2),
     applies_to: WORKSPACE,

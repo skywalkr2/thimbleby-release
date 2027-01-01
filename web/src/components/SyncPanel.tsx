@@ -253,7 +253,7 @@ export function SyncPanel(props: { bare?: boolean }) {
           {data.handover && (
             <p>
               <ButtonLink variant="primary" href={viewHref("handover")}>
-                {t(data.handover === "unreadable" ? "setup.sync_handover_unreadable" : "setup.sync_handover")}
+                {t(data.handover === "unreadable" ? "setup.sync_handover_unreadable" : data.handover === "newer" ? "setup.sync_handover_newer" : "setup.sync_handover")}
               </ButtonLink>
             </p>
           )}

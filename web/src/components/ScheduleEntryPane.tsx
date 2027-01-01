@@ -15,7 +15,7 @@ import { Definition, DefinitionList } from "../ui/DefinitionList";
 import { useEventActs } from "./EventActs";
 import { RowMenu } from "./RowMenu";
 import { domainOf, SafeLink } from "./SafeText";
-import { alsoIn, entryHref, fullWhen, type Calendars, type Entry } from "./ScheduleEntry";
+import { allPlaces, alsoIn, entryHref, fullWhen, Places, type Calendars, type Entry } from "./ScheduleEntry";
 import styles from "./Schedule.module.css";
 
 export function EntryDetails(props: {
@@ -38,6 +38,7 @@ export function EntryDetails(props: {
   const calendarLink = entry.link && domainOf(entry.link) ? entry.link : null;
   const range = deliveryRange(entry, t);
   const delivery = deliveryLines(entry.delivery, t);
+  const places = allPlaces(entry, props.calendars.name, t);
   const rows: [string, React.ReactNode][] = [
     [t("schedule.pane.when"), fullWhen(entry, props.date, t)],
     ...(entry.where?.trim() ? [[t("schedule.event.where"), entry.where] as [string, React.ReactNode]] : []),
@@ -52,6 +53,7 @@ export function EntryDetails(props: {
       </span>,
     ],
     ...(alsoIn(entry, props.calendars).length > 0 ? [[t("schedule.pane.also_in"), alsoIn(entry, props.calendars).join(", ")] as [string, React.ReactNode]] : []),
+    ...(places.length > 0 ? [[t("schedule.timeline.detail.places"), <Places places={places} />] as [string, React.ReactNode]] : []),
     ...(entry.side && !sideName ? [[t("schedule.pane.side"), <SideMark side={entry.side} />] as [string, React.ReactNode]] : []),
     ...(entry.kind === "due" && props.date ? [[t("schedule.pane.due"), day(entry.start)] as [string, React.ReactNode]] : []),
     ...(entry.delivery

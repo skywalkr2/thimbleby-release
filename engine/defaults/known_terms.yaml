@@ -1,10 +1,14 @@
 # Known terms: names that mean the same thing everywhere, so the assistant never asks what they mean (design 6.22). It
 # holds unmistakable names: countries, time zones, the names a mail program gives its folders, widely used services, big
-# parcel carriers, the names of common file types, and everyday abbreviations a mail carries. Other short abbreviations, state and province
-# codes among them (an address is recognized as a whole instead), are left off on purpose, since two to four letters often mean something particular where a person works
-# (the glossary is where a workspace records such a meaning). Written for the core, by hand, not taken from any outside
-# list. Case is ignored and whole words are matched. The setting `language.known_terms_shipped` turns the whole list off;
-# `language.known_terms` adds a workspace's own words.
+# parcel carriers, the names of common file types, and everyday abbreviations a mail carries. Other short abbreviations,
+# state and province codes among them (an address is recognized as a whole instead), are left off on purpose, since two
+# to four letters often mean something particular where a person works (the glossary is where a workspace records such a
+# meaning). Written for the core, by hand, not taken from any outside list. Case is ignored and whole words are matched.
+# The setting `language.known_terms_shipped` turns the whole list off; `language.known_terms` adds a workspace's own
+# words.
+#
+# The groups from `everyone_knows` to `place_kinds` are for another use: which words a message teaches nothing by
+# (`engine/common_words.py`). They never keep a word from being asked about.
 countries: [
   usa, uk, uae, america, canada, mexico, brazil, argentina, chile, colombia, peru, england, scotland, wales, ireland,
   france, germany, spain, italy, portugal, netherlands, belgium, switzerland, austria, sweden, norway, denmark, finland,
@@ -62,6 +66,263 @@ places: [
   melbourne, brisbane, perth, vancouver, montreal, ottawa, calgary, edmonton, europe, asia, africa, oceania,
   antarctica, north, south, east, west, central, pacific, atlantic,
 ]
+# Big shops and public services most people in the country know, by hand (big public businesses only). A message never
+# teaches one of them, nor a name under `services` or `carriers`, unless what it says of the name is the person's own. One
+# that is an everyday word too is under `usual_meanings` instead, since the same word may be something of theirs.
+everyone_knows: [
+  3m, 7-eleven, ace hardware, adidas, adobe, aetna, albertsons, aldi, allstate, amazon fresh, amazon prime, american
+  airlines, american express, amtrak, ancestry, anthem, apple music, apple pay, at&t, autozone, bank of america,
+  barnes & noble, bbc, best buy, blue apron, blue cross, blue shield, booking.com, british airways, burger king,
+  capital one, carmax, carvana, charles schwab, chase bank, chewy, chick-fil-a, chipotle, cigna, citibank,
+  coca-cola, comcast, costco, coursera, craigslist, cvs, delta air lines, delta airlines, directv, disney, disney
+  plus, dollar general, dollar tree, domino's, doordash, dunkin, duolingo, e*trade, easyjet, enterprise rent-a-car,
+  equifax, eventbrite, expedia, experian, facetime, fandango, fitbit, ftd, gamestop, geico, godaddy, goodreads,
+  goodwill, google calendar, google drive, google maps, google meet, google photos, google play, grubhub, h&m, h&r
+  block, hbo, hbo max, hello fresh, hellofresh, hertz, hilton, home depot, hotels.com, hulu, ikea, imdb, instacart,
+  internal revenue service, irs, jcpenney, jetblue, jpmorgan chase, kaiser permanente, kohl's, kroger, lego, lowe's,
+  lufthansa, lyft, macy's, marriott, mastercard, mcdonald's, medicaid, medicare, microsoft 365, microsoft office,
+  microsoft teams, national park service, nike, nintendo, nordstrom, office depot, olive garden, opentable, paramount
+  plus, patreon, payoneer, peloton, petco, petsmart, pizza hut, playstation, prime video, publix, quora, ralphs,
+  redfin, rei, robinhood, royal mail, ryanair, safeway, sam's club, samsung, sephora, shutterfly, social security
+  administration, southwest airlines, starbucks, state farm, stubhub, t-mobile, taco bell, target.com, td ameritrade,
+  tesco, tesla, the home depot, the new york times, ticketmaster, tj maxx, toyota, trader joe's, transunion,
+  tripadvisor, turbotax, twitch, u-haul, uber eats, udemy, ulta, united airlines, united states postal service,
+  unitedhealthcare, us postal service, usa today, usaa, verizon, vimeo, vrbo, walgreens, walmart, washington post,
+  wayfair, wells fargo, wendy's, western union, whole foods, wix, xbox, yahoo, yelp, youtube tv, zappos, zelle,
+  zillow,
+]
+# What a word many people use means to everybody: the abbreviations of states and provinces, job titles, kinds of company
+# and everyday things, and names that are everyday words too. A message teaches one nothing when what it says of it is
+# this, or that nobody said what it is; any other meaning ("PR: the Priory Road house") is the person's own word.
+usual_meanings:
+  # states, districts and territories
+  al: [alabama]
+  ak: [alaska]
+  az: [arizona]
+  ar: [arkansas]
+  ca: [california]
+  co: [colorado, company, care of]
+  ct: [connecticut, central time]
+  de: [delaware, germany]
+  fl: [florida]
+  ga: [georgia, general availability]
+  hi: [hawaii]
+  id: [idaho, identification, identifier, identity]
+  il: [illinois]
+  in: [indiana]
+  ia: [iowa]
+  ks: [kansas]
+  ky: [kentucky]
+  la: [louisiana, los angeles]
+  me: [maine]
+  md: [maryland, doctor of medicine, medical doctor, managing director]
+  ma: [massachusetts, master of arts]
+  mi: [michigan]
+  mn: [minnesota]
+  ms: [mississippi, microsoft]
+  mo: [missouri]
+  mt: [montana, mountain time]
+  ne: [nebraska]
+  nv: [nevada]
+  nh: [new hampshire]
+  nj: [new jersey]
+  nm: [new mexico]
+  ny: [new york]
+  nyc: [new york city, new york]
+  nc: [north carolina]
+  nd: [north dakota]
+  oh: [ohio]
+  ok: [oklahoma, okay]
+  or: [oregon]
+  pa: [pennsylvania, personal assistant, public address, physician assistant]
+  ri: [rhode island]
+  sc: [south carolina]
+  sd: [south dakota]
+  tn: [tennessee]
+  tx: [texas]
+  ut: [utah]
+  vt: [vermont]
+  va: [virginia, veterans affairs, department of veterans affairs]
+  wa: [washington]
+  wv: [west virginia]
+  wi: [wisconsin]
+  wy: [wyoming]
+  dc: [washington, district of columbia, washington dc]
+  pr: [public relations, puerto rico, press release, pull request]
+  sf: [san francisco]
+  # provinces and territories
+  ab: [alberta]
+  bc: [british columbia]
+  mb: [manitoba]
+  nb: [new brunswick]
+  nl: [newfoundland and labrador, newfoundland]
+  ns: [nova scotia]
+  nt: [northwest territories]
+  nu: [nunavut]
+  "on": [ontario]
+  pe: [prince edward island, private equity, physical education]
+  qc: [quebec, quality control]
+  sk: [saskatchewan]
+  yt: [yukon, youtube]
+  # countries and regions
+  usa: [united states of america, united states]
+  uk: [united kingdom]
+  uae: [united arab emirates]
+  eu: [european union]
+  us: [united states, united states of america]
+  # job titles and departments
+  ceo: [chief executive officer, chief executive]
+  cfo: [chief financial officer]
+  coo: [chief operating officer]
+  cto: [chief technology officer, chief technical officer]
+  cio: [chief information officer]
+  cmo: [chief marketing officer]
+  vp: [vice president]
+  svp: [senior vice president]
+  evp: [executive vice president]
+  avp: [assistant vice president]
+  gm: [general manager, general motors]
+  pm: [project manager, product manager, prime minister, afternoon, post meridiem]
+  ea: [executive assistant]
+  hr: [human resources]
+  it: [information technology]
+  qa: [quality assurance]
+  rd: [research and development]
+  cpa: [certified public accountant]
+  rn: [registered nurse]
+  phd: [doctor of philosophy, doctorate]
+  mba: [master of business administration]
+  esq: [esquire, attorney, lawyer]
+  # kinds of company
+  llc: [limited liability company]
+  llp: [limited liability partnership]
+  lp: [limited partnership]
+  ltd: [limited, limited company]
+  inc: [incorporated]
+  corp: [corporation]
+  plc: [public limited company]
+  pbc: [public benefit corporation]
+  gmbh: [limited liability company, limited company]
+  pllc: [professional limited liability company]
+  ein: [employer identification number, federal tax id]
+  hoa: [homeowners association, homeowners' association, home owners association]
+  ngo: [nongovernmental organization, non-governmental organization]
+  # everyday abbreviations
+  api: [application programming interface]
+  app: [application]
+  atm: [automated teller machine, at the moment, cash machine]
+  avg: [average]
+  b2b: [business to business]
+  b2c: [business to consumer]
+  crm: [customer relationship management]
+  cta: [call to action]
+  cv: [curriculum vitae, resume]
+  diy: [do it yourself]
+  dob: [date of birth]
+  dui: [driving under the influence]
+  eft: [electronic funds transfer]
+  erp: [enterprise resource planning]
+  faq: [frequently asked questions]
+  fyi: [for your information]
+  gdpr: [general data protection regulation]
+  gps: [global positioning system]
+  hdmi: [high definition multimedia interface, high-definition multimedia interface]
+  hipaa: [health insurance portability and accountability act]
+  hvac: [heating ventilation and air conditioning, heating ventilation air conditioning, heating and cooling, heating and air conditioning]
+  iban: [international bank account number]
+  ip: [intellectual property, internet protocol]
+  ira: [individual retirement account]
+  isbn: [international standard book number]
+  kpi: [key performance indicator, key performance indicators]
+  led: [light emitting diode, light-emitting diode]
+  mfa: [multi-factor authentication, multifactor authentication, master of fine arts]
+  mri: [magnetic resonance imaging]
+  nda: [nondisclosure agreement, non-disclosure agreement]
+  okr: [objectives and key results]
+  otp: [one-time password, one-time passcode, one time password]
+  pin: [personal identification number]
+  po: [purchase order, post office]
+  pos: [point of sale]
+  ppt: [powerpoint]
+  pto: [paid time off]
+  qr: [quick response]
+  rfp: [request for proposal, request for proposals]
+  roi: [return on investment]
+  rsvp: [please reply, reply to an invitation, please respond]
+  rv: [recreational vehicle]
+  saas: [software as a service]
+  seo: [search engine optimization]
+  sku: [stock keeping unit]
+  sla: [service level agreement]
+  sms: [text message, short message service]
+  sow: [statement of work]
+  ssn: [social security number]
+  sso: [single sign-on, single sign on]
+  suv: [sport utility vehicle]
+  tv: [television]
+  ui: [user interface]
+  url: [web address, uniform resource locator]
+  usb: [universal serial bus]
+  ux: [user experience]
+  vat: [value added tax, value-added tax]
+  vin: [vehicle identification number]
+  vip: [very important person]
+  vpn: [virtual private network]
+  wfh: [working from home, work from home]
+  2fa: [two-factor authentication, two factor authentication]
+  401k: [retirement account, retirement savings plan, retirement plan]
+  # names that are everyday words too
+  apple: [technology company, tech company, computer company, phone maker, maker of the iphone]
+  box: [file storage service, file sharing service, cloud storage, cloud storage service]
+  chase: [bank]
+  chime: [bank, banking app]
+  chrome: [web browser, browser]
+  delta: [airline]
+  discord: [chat app, messaging app]
+  discover: [credit card company, credit card, bank]
+  edge: [web browser, browser]
+  excel: [spreadsheet program, spreadsheet software, spreadsheet app]
+  gap: [clothing store, clothing retailer]
+  indeed: [job site, job board, job search site]
+  messenger: [chat app, messaging app]
+  michaels: [craft store, crafts store]
+  notion: [note-taking app, workspace app, notes app, productivity app]
+  office: [software suite, office software]
+  outlook: [mail program, email program, email service, email app]
+  ring: [doorbell company, doorbell camera company, video doorbell company]
+  safari: [web browser, browser]
+  skype: [video calling service, calling app]
+  slack: [chat app, messaging app, team chat app, messaging service, work chat]
+  southwest: [airline]
+  spectrum: [internet provider, cable company, internet service provider]
+  sprint: [phone company, mobile carrier]
+  square: [payment service, payment processor, payments company, payment company]
+  staples: [office supply store, office supplies store]
+  steam: [game store, game platform, gaming platform]
+  stripe: [payment processor, payment service, payments company, payment company]
+  subway: [sandwich chain, restaurant chain, sandwich shop]
+  target: [store, retailer, department store, retail store, shop]
+  teams: [chat app, meeting app, video meeting app]
+  united: [airline]
+  visa: [credit card company, payment network, card network, credit card network]
+  windows: [operating system]
+  word: [word processor]
+  zoom: [video call service, video calling service, video meeting service, video conferencing service, video meeting app, video call app]
+# Words that may stand around such a meaning and add nothing of the person's own.
+around_a_meaning: [
+  a, an, the, abbreviation, abbreviated, short, for, stands, standing, means, meaning, acronym, state, province, city, country, code, postal,
+  us, american, canadian, british, big, large, major, popular, well-known, known, national, international, global, online,
+  chain, company, service, common, standard, usual, job, title, role, type, kind, business, entity, legal, department,
+]
+# Words that join more to a meaning that is complete without it ("vice president of sales").
+joins_a_meaning: [
+  also, and, as, at, by, for, from, in, into, is, of, "on", or, than, that, to, used, using, when, where, which, who,
+  whose, with,
+]
+# What a company's name may open or end with and still be that name.
+around_a_name: [the, inc, llc, corp, corporation, co, ltd, com]
+# What is said of a name under `places` or `countries` when it is the place everybody knows.
+place_kinds: [state, province, city, country, territory, region, continent, capital, area, county, town, nation]
 # Everyday English words, by hand, for two uses only: a word in capitals that is one of them (four letters or more) is
 # shouting, not a term, and a name joined from words that are all among them (a capital at each joint) is ordinary
 # words run together, not the name of a system. Short and ambiguous abbreviations never belong here.

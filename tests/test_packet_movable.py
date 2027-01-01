@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from engine import area_offers, follow_on, guess_fit, learn, packet, person_look, week_goals, week_plan
+from engine import area_offers, facts_tidy, follow_on, guess_fit, learn, packet, person_look, week_goals, week_plan
 from engine.ai.adapters.stub import set_responder
 from engine.applier import apply_as_person
 from engine.config import load_config
@@ -146,6 +146,9 @@ def _requests(env) -> dict[str, str]:
     waiting_entry(store, cfg, store.read().get("project", project), person=other)
     make(store, "action", text="Send the proof to the printer", owners=[{"person": me}], project=project)
     made["guess-fit"] = guess_fit.queue_open(store, cfg, NOW.isoformat())
+    for text in ("Maud Orrin teaches cello at the music school.", "Maud Orrin teaches the cello at the music school."):
+        make(store, "fact", text=text, project=project, trust="untrusted", basis="said")
+    (made["tidy-facts"],) = facts_tidy.queue(store, cfg, NOW)
     made["learn-correction"] = _learning(env)
     undated_entry = undated(ws, cfg, store)
     made["read-arrival"] = queued(

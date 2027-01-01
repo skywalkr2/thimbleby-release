@@ -11,15 +11,15 @@ const AT = "2026-10-18T19:00:00Z";
 const mail = (tab: "set_aside" | "read", n: number) => ({
   id: `SNAP-${tab}-${n}`, item: "mail", rule: null, change: null, version: 1, tab, kind: "sales", title: n ? `Offer ${n}` : SENTENCE, sender: "Sender <sender@example.com>", source: "Inbox", received: AT, reason: null, link: null, saved: `SRC-${n}`, address: "sender@example.com", domain: null, section: "sales", request: null,
 });
-const handled = (tab: "set_aside" | "read") => ({ tab, group: "kind", query: "", item: null, kept_days: 30, page_rows: 25, more_groups: 0, counts: { work: 1, set_aside: 2, read: 2 }, kinds: [{ item: "mail", count: 2 }], groups: [{ key: "kind:sales", label: null, count: 2, items: [mail(tab, 0), mail(tab, 1)] }] });
+const handled = (tab: "set_aside" | "read") => ({ tab, group: "kind", query: "", item: null, kept_days: 30, more_groups: 0, counts: { work: 1, set_aside: 2, read: 2 }, kinds: [{ item: "mail", count: 2 }], groups: [{ key: "kind:sales", label: null, count: 2, items: [mail(tab, 0), mail(tab, 1)] }] });
 const since = [SENTENCE, "Book the hall"].map((title, n) => ({ ref: `changeset:CS-${n}:0`, act: "closed", title, when: AT, because: "said", seen: false, undo: "changeset", quote: "it went out this morning", said_by: null, said_by_name: "Robin Sample", by_you: false, record: { kind: "action", id: `ACT-${n}` }, changeset: `CS-${n}`, op: 0 }));
 const rules = [SENTENCE, "Close nothing without an owner."].map((text, n) => ({ id: `RULE-${n}`, version: 1, name: `rule-${n}`, text, applies_to: { scope: "workspace", task_kinds: [], records: [], filter: {}, projects: [], people: [], except: [] }, present: 5, applied: 0 }));
 const unread = Array.from({ length: 3 }, (_, n) => ({ id: `REQ-u${n}`, title: `Welcome mail ${n + 1}`, source: "Inbox", source_id: "m", side: null, at: AT, reading: "not_read" }));
 
 async function serve(page: Page) {
   await page.route(/\/api\/handled\?/, (route) => route.fulfill({ json: handled(new URL(route.request().url()).searchParams.get("tab") === "read" ? "read" : "set_aside") }));
-  await page.route(/\/api\/handled\/work\?/, (route) => route.fulfill({ json: { query: "", kept_days: 30, page_rows: 25, counts: { work: 0, set_aside: 2, read: 2, today: 0 }, days: [], unread } }));
-  await page.route(/\/api\/since-yesterday(\?.*)?$/, (route) => route.fulfill({ json: { as_of: AT, since: "2026-10-17T00:00:00Z", unseen: 2, rows_shown: 25, entries: since } }));
+  await page.route(/\/api\/handled\/work\?/, (route) => route.fulfill({ json: { query: "", kept_days: 30, counts: { work: 0, set_aside: 2, read: 2, today: 0 }, days: [], unread } }));
+  await page.route(/\/api\/since-yesterday(\?.*)?$/, (route) => route.fulfill({ json: { as_of: AT, since: "2026-10-17T00:00:00Z", unseen: 2, entries: since } }));
   await page.route(/\/api\/knowledge\/rules\/review(\?.*)?$/, (route) => route.fulfill({ json: { days: 30, flagged: rules, stable_chars: 5900, stable_budget: 6000, moved: 2, due: true } }));
 }
 

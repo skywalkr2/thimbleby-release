@@ -66,7 +66,7 @@ export function LookBack(props: { source: Source; onClose: () => void }) {
             : found && found.count === 0
               ? t("coverage.look_back.none")
               : found
-                ? tn(found.capped ? "coverage.look_back.found_capped" : found.estimate ? "coverage.look_back.found_about" : "coverage.look_back.found", found.count, { from: day(found.from_date), cost })
+                ? tn(found.capped ? "coverage.look_back.found_capped" : found.estimate ? "coverage.look_back.found_about" : "coverage.look_back.found", found.count, { from: day(readFrom(found)), cost })
                 : ""}
         {found && !found.reaches && found.available_from ? ` ${t("coverage.look_back.only_from", { date: day(found.available_from) })}` : ""}
       </p>
@@ -83,6 +83,11 @@ export function LookBack(props: { source: Source; onClose: () => void }) {
 }
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
+
+/** The day the older items start: the one asked for, or the oldest the source has when it holds none that far back. */
+function readFrom(found: Pick<S["LookBackView"], "from_date" | "reaches" | "available_from">): string {
+  return !found.reaches && found.available_from && found.available_from > found.from_date ? found.available_from : found.from_date;
+}
 
 /** The ceiling beside an estimate: "at most $5.20", only when it is more than the estimate at the cent and the count is
  * not itself "at least". Null when there is nothing to add. */
@@ -108,7 +113,9 @@ export function costWords(
   dayStop?: number,
   flat = false,
 ): string {
-  const amount = estimate(found.estimate_usd);
+  // "At least" and "About" are two claims about one number: a count that stops short gives the least alone.
+  const least = !!found.capped && !!money && found.estimate_usd != null && found.estimate_usd >= 0.005;
+  const amount = least ? money(found.estimate_usd!) : estimate(found.estimate_usd);
   if (amount === null) return t(flat ? "coverage.look_back.cost.unpriced" : "coverage.look_back.cost.unknown");
   const kind = found.unpriced > 0 ? (flat ? "mixed" : "partly") : "priced";
   const most = atMost(found, money);
@@ -116,7 +123,7 @@ export function costWords(
     return t(`coverage.look_back.cost.${kind}_max_day`, { cost: amount, most, stop: money(dayStop) });
   }
   if (most !== null) return t(`coverage.look_back.cost.${kind}_max`, { cost: amount, most });
-  return t(`coverage.look_back.cost.${kind}${found.capped ? "_capped" : ""}`, { cost: amount });
+  return t(`coverage.look_back.cost.${kind}${least ? "_capped" : ""}`, { cost: amount });
 }
 
 /** What the look did: how many older items are being taken in, or that they wait for the go, and where the mail starts when

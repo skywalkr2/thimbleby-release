@@ -28,7 +28,7 @@ export function useDropAction(action: { id: string; drop_notes?: S["DropNotesVie
     setReason("");
     onClosed?.();
   };
-  const entry: MenuAction = { id: "drop-action", danger: true, label: t("action.drop"), note: t("action.drop_note"), run: () => setAsking(true) };
+  const entry: MenuAction = { id: "drop-action", danger: true, label: t("action.drop"), note: t("todo.drop_note"), run: () => setAsking(true) };
   const form = asking ? (
     <form
       className="answer-form"

@@ -1919,6 +1919,14 @@ class KnowledgeSettings(ConfigModel):
         le=365,
         description="How many days must pass after you open the review of standing rules before Today offers it again.",
     )
+    unused_days: int = Field(
+        60,
+        ge=0,
+        le=3650,
+        description="A word learned from a message is taken out after this many days when the assistant never used it "
+        "and no later message said it. It is one line in Handled for you, with Undo. Your own words, and the ones you "
+        "kept or corrected, always stay. 0 takes none out.",
+    )
     discards_hold_days: int = Field(
         90,
         ge=0,
@@ -2260,6 +2268,8 @@ def _default_lints() -> dict[str, Severity]:
         "ending-reading": "return",
         "reply-not-needed": "return",
         "fact-from-notice": "return",
+        "fact-repeated": "return",
+        "sender-not-confirmed": "return",
         "stale-fact": "return",
         "project-unfiled": "return",
         "evidence-fit": "return",
@@ -3022,6 +3032,10 @@ class SecretWords(ConfigModel):
         "How the keys services give out begin, in their exact capitals. One of them and a long run of letters and "
         "digits is a key, with no word beside it."
     )
+    named_key_labels: list[str] | None = word_list(
+        "Words for a service's key that people give a name ('the API key Release Test'). Plain words after one of them "
+        "that the message shows as its name are kept; the key itself never is."
+    )
     link_names: list[str] | None = word_list(
         "The names of the parts of a link that carry a token or a password ('?token=...'). The value counts from "
         "sixteen characters on, and from four when the name is a password's."
@@ -3258,6 +3272,11 @@ class LanguageFile(FileModel):
         "units hours, days and working days are the date phrases' own. Up to five other words may stand inside a "
         "phrase of a direction. Case is ignored."
     )
+    yes_words: list[str] | None = word_list(
+        'The words in your answer about a message that plainly say yes, it is from them ("yes", "that\'s my"). With '
+        "none of them, or with a no, the assistant is asked once more before anything is recorded from that message. "
+        "Case is ignored."
+    )
     clearing_words: list[str] | None = word_list(
         'The words that ask for a value to be taken away ("remove", "no longer"). Up to five other '
         'words may stand inside a phrase ("take the date off"). Case is ignored.'
@@ -3416,6 +3435,10 @@ class LanguageFile(FileModel):
         "keep their words and have no date, whatever date the assistant gave. Other due words the reader can't read "
         "keep the assistant's own date, marked for you to check. Case is ignored."
     )
+    due_vague_words: list[str] | None = word_list(
+        'Due words that name no day at all ("shortly", "when you can"), each the whole of what was said. A to-do keeps '
+        "them as its words and gets no date, whatever date the assistant gave. Case is ignored."
+    )
     due_hold_words: list[str] | None = word_list(
         'The condition words that wait for something to happen ("once the keys arrive", "after the '
         'workshop", "until you publish it"). A promise whose due words hold one, and that the date reader can\'t read '
@@ -3471,6 +3494,14 @@ class LanguageFile(FileModel):
     case_lead_words: list[str] | None = word_list(
         "The words that lead the number a company gives a request or a case of yours (Service Request 40871262), so a "
         "carrier's or a bank's own number is not taken for another order's. Case is ignored."
+    )
+    second_number_words: list[str] | None = word_list(
+        "The words that lead a second number a message about one order may give beside the order's own (\"Your refund "
+        "reference is 55108842\"), so it is not taken for another order's. Case is ignored."
+    )
+    other_number_words: list[str] | None = word_list(
+        'The words that lead a number that names no order ("account 40021877", "call 555-010-4477"), so a bill or a '
+        "phone number on a to-do is never taken for another order's. Case is ignored."
     )
     message_request_alone: list[str] | None = word_list(
         'The words that ask for a message on their own when a sentence of yours starts with them ("Email the printer", '
@@ -3544,8 +3575,10 @@ class LanguageFile(FileModel):
         "The words that may stand around those in an answer that only puts a question off, by where they stand: "
         'sentence (the words the sentence is made of: "let\'s", "on", "this"), meeting (what may follow the day '
         'after "after": "after Thursday\'s meeting"), polite ("please", "thanks") and not_yet ("not yet", which with a '
-        'day alone is a put-off too: "not yet, Friday"). An answer with any other word in it is an answer, not a '
-        "put-off. Case is ignored.",
+        'day alone is a put-off too: "not yet, Friday"), cannot_say ("can\'t answer yet": with "not yet", an answer '
+        "that can't be given yet, so the question is asked again a few days later) and cannot_say_beside (the words "
+        'that may stand by those: "I", "sorry"). An answer with any other word in it is an answer, not a put-off. '
+        "Case is ignored.",
         meaning=True,
     )
     not_known_words: dict[str, list[str]] | None = word_list(
@@ -3563,7 +3596,8 @@ class LanguageFile(FileModel):
         'day_after_tomorrow, later_today, tonight, noon, midnight, first_thing ("first thing Monday"), '
         "end_of_month, end_of_next_month, end_of_year, this_weekend, this_week and next_week (after a weekday, "
         '"Monday next week"), within ("within 48 hours"), the units hours, days, working_days and weeks, one (the '
-        'words for a single one, "in a week") and time_leads (the words before a time, "Friday at 5"). Each is a '
+        'words for a single one, "in a week") and time_leads (the words before a time, "Friday at 5") and '
+        'emphasis (words that only add force and are read past, "by the very end of the week"). Each is a '
         "list of whole phrases; a meaning left out keeps its default, and an empty list turns "
         "it off. Case is ignored.",
         meaning=True,
@@ -3650,6 +3684,19 @@ class LanguageFile(FileModel):
         "line with a word that is neither one of these nor in what it says of the payment is about something else, "
         "and keeps its day. Matched as whole words, ignoring case."
     )
+    dated_end_words: list[str] | None = word_list(
+        "Words that say something ends, closes or begins on a day ('ends', 'closes'). With the renewal, expiry and "
+        "deadline words they are what a saved day's short title may end on. Matched as whole words, ignoring case."
+    )
+    payment_words: list[str] | None = word_list(
+        "Words that say a line is a payment ('pay', 'autopay') and never which one. Two lines of the schedule on one "
+        "day for one amount are compared without them, and a line with one stands before other things in a busy week. "
+        "Matched as whole words, ignoring case."
+    )
+    money_back_words: list[str] | None = word_list(
+        "Words that say money is coming back ('refund'), so a line with one is never taken for a payment of the same "
+        "amount. Matched as whole words, ignoring case."
+    )
     closed_words: list[str] | None = word_list(
         'The words that only say something is closed ("close", "closed", "mark it closed"). Closed with '
         'neither delivery words nor called-off words is neither done nor called off: you are asked "Done by the owner, '
@@ -3662,6 +3709,10 @@ class LanguageFile(FileModel):
     not_yet_words: list[str] | None = word_list(
         "Words that speak of something still to come ('will', 'once', 'need'). A sentence with one doesn't say a to-do "
         "is done, so you are asked. Matched as whole words, ignoring case."
+    )
+    answer_put_off_words: list[str] | None = word_list(
+        "Words that put an answer off ('get back to you', 'looking into'). A reply to what you asked that holds one "
+        "doesn't close your to-do by itself: you are asked. Matched as whole words, ignoring case."
     )
     part_words: list[str] | None = word_list(
         "Words that speak of a part of something, or of the rest of it ('some of', 'the last one'). When a message "
@@ -4033,6 +4084,13 @@ class TodaySettings(ConfigModel):
         le=100,
         description="When this many people or more have messages ready to send, Today shows one line, 'Send to 5 "
         "people', that opens the Follow-ups to send, in place of a line for each person. Zero never folds them.",
+    )
+    due_lines: int = Field(
+        3,
+        ge=1,
+        le=50,
+        description="How many of your own to-dos that are due today, or that somebody says can't wait, each have a "
+        "line of their own on Today. What they leave over is one line, '2 more due today', that opens to list them.",
     )
     top_priorities_lines: int = Field(
         5,
@@ -4455,17 +4513,12 @@ class UiFile(FileModel):
         "mail's kind, such as bills or orders, or the kind of file, page or entry), by the reason it was handled "
         "(a rule's own words), by sender or by the account it came in on. The other groupings are one click away.",
     )
-    handled_rows_shown: int = Field(
+    list_rows: int = Field(
         25,
         ge=5,
         le=500,
-        description="How many rows a group on the Handled for you screen shows before Show more.",
-    )
-    handled_groups_shown: int = Field(
-        20,
-        ge=5,
-        le=200,
-        description="How many groups the Handled for you screen lists before Show more groups.",
+        description="How many rows a page of a long list shows, on every screen that has one (to-dos, follow-ups, "
+        "people, files, notes, what the assistant did). Previous and Next at its foot turn the pages.",
     )
     handled_preview_lines: int = Field(
         3,
@@ -4473,12 +4526,6 @@ class UiFile(FileModel):
         le=10,
         description="How many lines of a message a row on the Handled for you screen shows, taken from the copy kept "
         "on this computer, before Show the message opens it whole.",
-    )
-    since_rows_shown: int = Field(
-        25,
-        ge=5,
-        le=500,
-        description="How many rows a day on the Since yesterday screen shows before Show more.",
     )
     twin_window_minutes: int = Field(
         10,
@@ -4495,12 +4542,6 @@ class UiFile(FileModel):
         "in review or stopped is always listed, however old. Older finished work is kept, and is found where it is "
         "named (a to-do's history, the record page); only this list leaves it out, so it stays quick with years of "
         "mail.",
-    )
-    open_rows_shown: int = Field(
-        15,
-        ge=5,
-        le=200,
-        description="How many to-dos a group on the To-dos screen (Overdue, Today, Coming up) shows before Show more.",
     )
     done_days: int = Field(
         30,
@@ -6158,9 +6199,9 @@ class ConversationSettings(ConfigModel):
         5,
         ge=0,
         le=20,
-        description="How many older things the workspace already holds (facts, past inputs, records and what the "
-        "assistant has learned) that match what you say in a conversation on a record are found for each message and "
-        "sent as evidence, only at the privacy level the accounts that answer may see. Zero sends none.",
+        description="How many older things the workspace already holds (facts, past messages and notes, records and "
+        "what the assistant has learned) that match what you say in a conversation on a record are found for each "
+        "message and sent as evidence, only at the privacy level the accounts that answer may see. Zero sends none.",
     )
     pointed_parts: int = Field(
         3,
@@ -6218,6 +6259,13 @@ class AttentionSettings(ConfigModel):
         le=30,
         description="After Not now on a question, how many days it stays off Today before it comes back. Nothing it "
         "asks about changes meanwhile.",
+    )
+    answer_waits_days: int = Field(
+        4,
+        ge=1,
+        le=60,
+        description="When you answer a question with what has to happen first (the parcel hasn't come yet), how many "
+        "days it waits before it is asked again. News of that thing brings it back sooner.",
     )
     learn_days: int = Field(
         30,

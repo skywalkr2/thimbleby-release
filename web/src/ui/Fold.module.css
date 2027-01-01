@@ -1,2 +1,5 @@
 .fold { display: grid; gap: var(--space-2); justify-items: start; min-width: 0; max-width: 100%; }
+.fold > button svg { transition: transform 120ms ease; }
+.fold > button[aria-expanded="true"] svg { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .fold > button svg { transition: none; } }
 .body { min-width: 0; width: 100%; }

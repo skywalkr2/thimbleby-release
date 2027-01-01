@@ -18,6 +18,8 @@ import { useWords } from "../lib/wording";
 import { useAddedWords, useSeen } from "./AddedBy";
 import { AnswerOnToday } from "./AnswerOnToday";
 import { useChangeThis, useNotMineToTrack, useQuestionMenu, type ChangeKind } from "./ChangeThis";
+import { AskedWhoLine } from "./AskedWhoLine";
+import { WaitsForAnswer } from "./WaitsForAnswer";
 import { FactSource } from "./FactSource";
 import { FiledLine } from "./Filed";
 import { TieLine } from "./TieLine";
@@ -40,6 +42,7 @@ import { Attendees } from "./Attendees";
 import { DAYS_OFF_FIELDS, DaysOff } from "./DaysOff";
 import { MeetingPrep } from "./MeetingPrep";
 import { useInvitationActs } from "./InvitationActs";
+import { DoneButton } from "./DoneWays";
 import { useEventActs } from "./EventActs";
 import { useMessageActs } from "./MessageActs";
 import { useVersionActs } from "./SameDocument";
@@ -52,7 +55,7 @@ import { recordView, toHash, viewHref, type View } from "../lib/views";
 import { backNameKey, wayBack } from "../lib/view-names";
 import { NotFound } from "../ui/NotFound";
 import { PersonSidesRow } from "./PersonSidesRow";
-import { ChangeTodoDue, ChangeTodoOwner } from "./TodoInPlace";
+import { ChangeTodoDue, ChangeTodoOwner, ChangeTodoPlace } from "./TodoInPlace";
 import { OwedReply } from "./ReplyLine";
 import { PromiseWhy } from "./PromiseWhy";
 import { useNoted } from "./NoteBox";
@@ -66,6 +69,8 @@ import { RowMenu, type MenuAction } from "./RowMenu";
 import { PICKED_FROM, textsOf, useRememberPassword } from "./RememberPassword";
 import { SafeLink, domainOf } from "./SafeText";
 import { PersonSides } from "./PersonSides";
+import { NotOnASide } from "./NotOnASide";
+import { OrgAddresses } from "./OrgAddresses";
 import { Unfiled } from "./Unfiled";
 import { TextSection } from "./TextSection";
 import { useTextReview } from "./TextReview";
@@ -123,7 +128,8 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   const fields = useQuery({ queryKey: ["kind", kind], queryFn: () => api.kindView(kind) });
   const people = useQuery({ queryKey: ["people"], queryFn: api.people });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projects });
-  const organizations = useQuery({ queryKey: ["organizations"], queryFn: api.organizations });
+  // Only an organization's own page and a side's say something of an organization, so no other record's page reads the list.
+  const organizations = useQuery({ queryKey: ["organizations"], queryFn: api.organizations, enabled: kind === "organization" || kind === "project" });
   const teams = useQuery({ queryKey: ["teams"], queryFn: api.teams, enabled: kind === "person" });
   // What is open with the record, what was finished and what happened to it; a record the page can't be read for shows none.
   const page = useQuery({ queryKey: ["record-page", kind, id], queryFn: () => api.recordPage(kind, id) });
@@ -140,8 +146,9 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   const ownSide = kind === "organization" ? sides.find((s) => s.organization === id) : undefined;
   const { open, dialog } = useTextReview();
   // A job or business is one thing with one page: the organization it made opens that page, in place of its own, so the two can
-  // never say different things about it.
-  const sidePage = ownSide ? viewHref(recordView("project", ownSide.project)) : null;
+  // never say different things about it. A company the assistant keeps among the people for its mail is its organization too.
+  const company = kind === "person" ? (people.data ?? []).find((p) => p.id === id)?.stands_for : undefined;
+  const sidePage = ownSide ? viewHref(recordView("project", ownSide.project)) : company ? viewHref(recordView("organization", company)) : null;
   useEffect(() => {
     if (sidePage) window.location.replace(sidePage);
   }, [sidePage]);
@@ -334,7 +341,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
           // An organization's note is the line under its title.
           .filter((row) => !(kind === "organization" && row.name === "notes"))
           .map((row) =>
-            kind === "event" && row.name === "delivery" && !(data.fields.delivery as DeliveryFields | null)?.tracking && data.fields.cancelled !== true && !forgottenOn
+            kind === "event" && row.name === "delivery" && data.fields.delivery && !(data.fields.delivery as DeliveryFields).tracking && data.fields.cancelled !== true && !forgottenOn
               ? { ...row, after: <AddTracking record={data} /> }
               : row,
           )
@@ -349,8 +356,12 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
     // Someone with only their own life is not told who does their own to-do.
     const mine = justMe && owners.length > 0 && owners.every((o) => o.person === me.data?.person);
     const todo = { id, text: String(data.fields.text ?? data.fields.title ?? name), version: data.version };
+    // Its side or project is changed in its own row too, and what moving it teaches is the same as ever (`usePlaceItem`).
+    const place = typeof data.fields.project === "string" ? data.fields.project : "";
+    const placeRow = generic.find((row) => row.name === "project");
+    if (placeRow && place && data.fields.status === "open") placeRow.after = <ChangeTodoPlace todo={{ ...todo, project: place }} projects={projects.data ?? []} filed={page.data?.filed ?? null} />;
     generic.unshift(
-      ...(mine ? [] : [{ name: "todo_owner", lines: [named.length > 0 ? named.join(", ") : t("open.nobody")], after: data.fields.status !== "open" ? undefined : <ChangeTodoOwner todo={todo} owners={owners as Array<{ person: string; team?: string }>} people={people.data ?? []} /> }]),
+      ...(mine ? [] : [{ name: "todo_owner", lines: [named.length > 0 ? named.join(", ") : (page.data?.asked_who?.name ?? t("open.nobody"))], after: data.fields.status !== "open" ? undefined : <ChangeTodoOwner todo={todo} owners={owners as Array<{ person: string; team?: string }>} people={people.data ?? []} /> }]),
       { name: "todo_due", lines: [dueText], after: data.fields.status !== "open" ? undefined : <ChangeTodoDue todo={{ ...todo, due: typeof data.fields.due === "string" ? data.fields.due : null }} /> },
     );
   }
@@ -416,7 +427,10 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
     if (isSelf && !justMe && sides.length > 0) {
       // The person's own page lists every job and business they keep, not only the one their record names.
       personRows.push({ name: "org", label: t("person.row.own_orgs"), lines: sides.map((x) => x.name) });
-    } else if (org && !sides.some((x) => x.name === org)) personRows.push({ name: "org", label: labelOf("org"), lines: [org] });
+    } else if (org && !(sides.some((x) => x.name === org) && (isSelf || who.includes(org)))) {
+      // Someone who works for the person's own business says so here, unless the line under their name does ("Editor at ...").
+      personRows.push({ name: "org", label: labelOf("org"), lines: [org] });
+    }
     // The teams they are on, each a link: a team's page is where its people and days off are kept.
     const ownTeam = String(data.fields.team ?? "");
     const onTeams = (teams.data ?? []).filter((x) => x.people.includes(id));
@@ -528,7 +542,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   if (kind === "person" && memory.data && !isSelf) {
     const first = person?.first_name || (page.data?.name ?? "").split(" ")[0] || "";
     for (const k of ["promised_to", "promised_by", "asked_by", "asked_of"] as const) {
-      for (const item of memory.data[k]) how.set(item.id, t(item.unsent ? "person.rel.to_ask" : `person.rel.${k}`, { name: first }));
+      for (const item of memory.data[k]) how.set(item.id, t(item.unsent ? "person.rel.to_ask" : item.promised || !k.startsWith("promised") ? `person.rel.${k}` : k === "promised_to" ? "person.rel.for" : "person.rel.theirs", { name: first }));
     }
     for (const a of page.data?.open_actions ?? []) {
       if (!how.has(a.id) && (a.owners ?? []).some((o) => o.includes(page.data?.name ?? "\u0000"))) how.set(a.id, t("person.rel.theirs", { name: first }));
@@ -538,6 +552,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
   // An organization's note is said once, under its title, and changed there.
   const notesInPlace = kind === "organization" && !forgottenOn ? factsInPlace.find((f) => f.name === "notes") : undefined;
   const staff = kind === "organization" ? (people.data ?? []).filter((p) => p.org === id) : [];
+  const dealings = kind === "organization" ? (organizations.data ?? []).find((o) => o.id === id) : undefined;
   const heading = isSelf && name ? t("record.you_named", { name }) : name;
   const openCount = (page.data?.open_actions.length ?? 0) + (isSelf ? 0 : (page.data?.open_questions.length ?? 0));
   const forgetting = useForgetPerson({ id, name: name || "", version: data?.version });
@@ -712,7 +727,12 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
                   {String(data.fields.notes ?? "").trim() && <br />}
                 </>
               )}
-              <span>{[tn("orgs.people", staff.length), tn("orgs.open_items", openCount)].join(" \u00b7 ")}</span>
+              <span>
+                {[tn("orgs.people", staff.length), tn("orgs.open_items", openCount), dealings?.last_contact ? t("orgs.last_contact", { when: day(dealings.last_contact) }) : ""]
+                  .filter(Boolean)
+                  .join(" \u00b7 ")}
+              </span>
+              {dealings && <OrgAddresses addresses={dealings.addresses} />}
             </>
           ) : kind === "project" && projectSeen && statusDisagrees(projectSeen) ? (
             <ProjectStatusMark project={projectSeen} />
@@ -721,13 +741,14 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
         back={props.embedded ? undefined : { label: backLabel, name: t("record.back_named", { where: backLabel }), href: viewHref(backView), onClick: props.onBack }}
         primary={
           data && message.options && !message.options.from_automated ? (
-            <Button variant="primary" onClick={() => message.ask("reply")}>
+            // While a form is open under the heading, its own button is the filled one.
+            <Button variant={message.form ? "secondary" : "primary"} onClick={() => message.ask("reply")}>
               {t("acts.reply")}
             </Button>
           ) : kind === "action" && data && data.fields.status === "open" ? (
-            <Button variant="primary" onClick={markDone}>
+            <DoneButton variant="primary" onClick={markDone}>
               {t("followups.mark_done")}
-            </Button>
+            </DoneButton>
           ) : asCard && data && person && !forgottenOn ? (
             hasEmail ? (
               <Button ref={draftButton} variant={writing ? "secondary" : "primary"} onClick={() => setWriting(true)}>
@@ -832,10 +853,12 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
           }}
         />
       )}
-      {data && page.data?.filed && <FiledLine kind={kind} id={id} filed={page.data.filed} />}
+      {data && page.data?.filed && <FiledLine kind={kind} id={id} filed={page.data.filed} placed={kind === "action" && data.fields.status === "open" && (projects.data ?? []).length > 1} />}
+      {data && kind === "action" && <WaitsForAnswer record={id} />}
+      {data && kind === "action" && page.data?.asked_who && <AskedWhoLine asked={page.data.asked_who} />}
       {data && kind === "action" && page.data?.tie && <TieLine action={id} text={plainTitle(page.data.name || "", due)} tie={page.data.tie} />}
       {data && kind === "fact" && page.data?.fact_source && <FactSource source={page.data.fact_source} fact={id} version={data.version} />}
-      {data && <LearnedLines records={[id]} />}
+      {data && <LearnedLines records={[id]} page />}
       {record.isPending && !failure.failed && <Skeleton />}
       {record.isError && gone && isPerson && removal.data?.state === "removed" && (
         <EmptyState
@@ -881,6 +904,7 @@ export function RecordPage(props: { kind: string; id: string; /** The date of a 
                 )}
               </section>
             )}
+            <NotOnASide kind={kind} id={id} />
             {kind === "action" && data.fields.status === "open" && <OwedReply action={id} />}
             {kind === "team" && <TeamMembers team={id} />}
             {kind === "source" && <SourceBody id={id} />}

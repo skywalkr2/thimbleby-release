@@ -57,6 +57,35 @@ export function olderWaiting(found: Coverage): { key: string; name: string; sour
   return [...accounts.values()];
 }
 
+/** Mail from before a day that was not read, and how that stands: `offer` can be read now, from the source given (`source`); `reading`
+ * is being read; `held` waits, and why is said where reading is told; `cannot` is a source that can't be asked for older mail. */
+export interface NotReadBack {
+  key: string;
+  account: string | null;
+  from: string;
+  state: "offer" | "reading" | "held" | "cannot";
+  source?: string;
+}
+
+/** One for each account, with the latest day any of its sources has read back to, so it is true for every one of them; a source
+ * with no account is one for each day. Mail left out by the person's choice, or that waits for one, is not among them. */
+export function notReadBack(found: Coverage): NotReadBack[] {
+  const groups = new Map<string, Source[]>();
+  for (const source of found.read) {
+    if (source.from_now_on || source.older_waits || !source.looked_back_to) continue;
+    const key = source.account || source.looked_back_to;
+    groups.set(key, [...(groups.get(key) ?? []), source]);
+  }
+  return [...groups].map(([key, sources]) => {
+    const latest = [...sources].sort((a, b) => (b.looked_back_to ?? "").localeCompare(a.looked_back_to ?? ""));
+    const phases = sources.map((s) => s.reading?.phase ?? "");
+    const under = sources.some((s) => s.older_read && !s.older_read.gave_up) || sources.some((s) => ["queued", "discovering", "reading"].includes(s.reading?.phase ?? "") && (s.reading?.window ?? "partial") === "partial");
+    const able = latest.find((s) => (s.look_back_choices ?? []).length > 0);
+    const state = phases.includes("held") ? "held" : under ? "reading" : able ? "offer" : "cannot";
+    return { key, account: sources[0]?.account || null, from: latest[0]?.looked_back_to ?? "", state, source: state === "offer" ? able?.id : undefined };
+  });
+}
+
 export function coverage(sources: Source[]): Coverage {
   const on = sources.filter((s) => s.enabled);
   const unread: Unread[] = [];

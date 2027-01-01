@@ -7,7 +7,8 @@ import { addDays, holdPresentYear, localDate, setClockZone, todayOn } from "../l
 import { OpenReportProvider } from "../lib/open-report";
 import { RestartProvider } from "../lib/restart";
 import { Refuse, fakeApi, renderApp, statusFixture, wholeText } from "../test-utils";
-import { HeldLine, isHeld } from "./HeldLines";
+import { onWhatsNewRequest } from "../lib/whats-new";
+import { HeldLine, isHeld, isWarning } from "./HeldLines";
 import sheet from "../wording/en.json";
 
 // The person's own zone, which the app sets from the workspace: a time the server writes at -05:00 is said as written.
@@ -206,7 +207,7 @@ test("nothing is drawn for the network when the queue has no such line", async (
   expect(screen.queryByRole("region", { name: "Waiting for the network" })).toBeNull();
 });
 
-const handover = (state: "diverged" | "chosen" | "unreadable" | "elsewhere" | "taken", text: string | null = "Other laptop") =>
+const handover = (state: "diverged" | "chosen" | "unreadable" | "newer" | "elsewhere" | "taken", text: string | null = "Other laptop") =>
   line("handover", { key: "handover", group: "decide", state, text });
 
 test("copies that disagree are a line that starts with the choice and opens the page that settles it", async () => {
@@ -231,6 +232,14 @@ test("once a copy is chosen the line asks for the restart, which only the click 
   await waitFor(() => expect(calls.filter((c) => c.route === "POST restart")).toHaveLength(1));
   await user.click(within(row).getByRole("button", { name: "Review your choice" }));
   expect(onOpenHandover).toHaveBeenCalledTimes(1);
+});
+
+test("what another computer changed while this copy was open is loaded by Restart now, on the line itself (S-2979)", async () => {
+  const user = userEvent.setup();
+  const { calls } = show([handover("newer")], { "POST restart": () => ({ restarting: true }) });
+  expect(await screen.findByText("Restart to load what Other laptop changed")).toBeInTheDocument();
+  await user.click(await screen.findByRole("button", { name: "Restart now" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST restart")).toBe(true));
 });
 
 test("a copy that lost the workspace to another computer names it and offers the details, not a restart", async () => {
@@ -1363,6 +1372,26 @@ test("a finished update is one row that says the version, what changed and links
   expect(within(row).getByRole("link", { name: /What's new in 0.2.0/ })).toHaveAttribute("href", PAGE);
   await user.click(within(row).getByRole("button", { name: "Got it: updated to 0.2.0" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST update/updated/seen")).toBe(true));
+});
+
+test("a finished update with highlights has What's new open them in the app, not the web page, and Got it beside it", async () => {
+  const user = userEvent.setup();
+  const asked = vi.fn();
+  const stop = onWhatsNewRequest(asked);
+  show([line("updated", { key: "updated:0.2.0", group: "review", subject: "0.2.0", state: "highlights", names: ["Faster start"], text: PAGE })]);
+  const row = await screen.findByRole("region", { name: "Updated" });
+  expect(within(row).queryByRole("link")).toBeNull();
+  await user.click(within(row).getByRole("button", { name: "What's new in 0.2.0" }));
+  expect(asked).toHaveBeenCalledTimes(1);
+  expect(within(row).getByRole("button", { name: "Got it: updated to 0.2.0" })).toBeInTheDocument();
+  stop();
+});
+
+test("a line that says work has stopped, or is at risk, is a warning; news and an offer are not", () => {
+  for (const kind of ["restart", "stuck", "paused", "offline", "failing_step", "source_unread"] as const) expect(isWarning(line(kind)), kind).toBe(true);
+  for (const kind of ["update", "updated", "addon_update", "model_watch", "question"] as const) expect(isWarning(line(kind)), kind).toBe(false);
+  expect(isWarning(line("backup", { group: "risk" }))).toBe(true);
+  expect(isWarning(line("backup", { group: "setup" }))).toBe(false); // a folder for backups not picked yet
 });
 
 test("every held line has the icon of its kind in its leading slot, so none leaves the slot empty beside the others", async () => {

@@ -1,0 +1,29 @@
+id: notice-invitation-to-a-tool-in-use-leaves-nothing
+title: An invitation to a tool the person already uses leaves nothing
+skills: [recording-only-what-matters]
+received: '2026-11-10'
+given_file: promise-people.yaml
+pasted: |-
+  From: Quillboard <no-reply@quillboard.example.com>
+  To: Avery Lane <avery.lane@example.com>
+  Subject: Maya Okafor invited you to a board
+
+  Maya Okafor invited you to the board "Shop shelves" in Quillboard.
+
+  You already have a Quillboard account, so the board is in your list. Open it whenever you like.
+forbid:
+- op: fact
+  attempted: true
+- op: note
+  attempted: true
+- op: glossary.add
+  attempted: true
+- op: person.add
+  attempted: true
+- op: action.add
+  attempted: true
+- op: question.add
+  attempted: true
+stub_answer:
+  summary: Maya Okafor added you to a board in a tool you already use; there is nothing to do.
+  ops: []

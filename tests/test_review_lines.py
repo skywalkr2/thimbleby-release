@@ -124,8 +124,8 @@ def test_a_row_that_was_not_recorded_carries_the_message_to_open_and_the_to_do_i
         first,
         [
             ("action.add", "refused", {"text": "Pay the hall deposit", "evidence": quote}),
-            ("action.close", "refused", {"id": known}),
-            ("action.close", "refused", {"id": "ACT-none"}),
+            ("action.move", "refused", {"id": known, "due": "2027-03-04"}),
+            ("action.move", "refused", {"id": "ACT-none", "due": "2027-03-04"}),
         ],
     )
     finish(store, rest)

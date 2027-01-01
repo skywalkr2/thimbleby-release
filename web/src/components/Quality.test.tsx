@@ -251,7 +251,7 @@ test("each measure is a number out of its denominator in words, never a bare per
   expect(within(section("quality-closes")).getByText("2 of 41 closes weren't seen by you.")).toBeInTheDocument();
   expect(within(section("quality-closes")).getByText("Oct 18: 1 of 30 closes weren't seen by you.")).toBeInTheDocument();
   expect(within(section("quality-endings")).getByText("3 of 12 endings were wrong.")).toBeInTheDocument();
-  expect(within(section("quality-endings")).getByText(/You kept 1 as they were, undid 1 and reopened 1 that a nudge had recorded as done\./)).toBeInTheDocument();
+  expect(within(section("quality-endings")).getByText(/You kept 1 as they were, undid 1 and reopened 1 that a reminder had recorded as done\./)).toBeInTheDocument();
   expect(within(section("quality-counts")).getByText("The app missed 4 of the 30 promises you counted.")).toBeInTheDocument();
   expect(within(section("quality-counts")).getByText("Oct 19: missed 1 of 10 promises.")).toBeInTheDocument();
   expect(within(section("quality-missed")).getByText("Oct 12 to Oct 18: said 3 times.")).toBeInTheDocument();

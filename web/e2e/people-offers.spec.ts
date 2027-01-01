@@ -81,8 +81,8 @@ test("a later look's people arrive on Today the same way, and taking three is on
   for (const n of [1, 2, 3]) await expect(page.getByRole("button", { name: `Your change · Added Offered Person ${n}`, exact: true })).toHaveCount(1, LOADED);
   await expect(page.getByRole("button", { name: /^Added Offered Person|^Your change · Added Offered/ })).toHaveCount(3);
   await expect(page.locator("main")).not.toContainText(/did \d things?/);
-  // No row says nothing: there is no bare "Changed on screen" beside them, and the fourth person was not taken.
-  await expect(page.getByText("Changed on screen")).toHaveCount(0);
+  // No row says nothing: there is no bare "Changed" beside them, and the fourth person was not taken.
+  await expect(page.getByText("Changed", { exact: true })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("what-changed-people-added.png"), fullPage: true });
   // The one left on Today is the fourth person.
   await page.evaluate(() => {

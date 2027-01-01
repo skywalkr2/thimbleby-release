@@ -143,7 +143,8 @@ test("the side picked stands on one line in its box at every width and text size
   expect(wrong).toEqual([]);
 });
 
-/** Each row of a record's page with a button after its value: how tall the row is, and how tall its words and button need it to be. */
+/** Each row of a record's page with a button after its value: how tall the row is, how tall its words and button need it to be, and how
+ * far the button's words end from the row's right edge. */
 const buttonRows = (page: Page) =>
   page.evaluate(() =>
     [...document.querySelectorAll<HTMLElement>("[data-value-line]")]
@@ -154,39 +155,51 @@ const buttonRows = (page: Page) =>
         const [value, button] = [line.firstElementChild!.getBoundingClientRect(), line.querySelector("button")!.getBoundingClientRect()];
         const style = getComputedStyle(row);
         const room = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+        const words = document.createRange();
+        words.selectNodeContents(line.querySelector("button")!);
         return {
           height: Math.round(row.getBoundingClientRect().height),
-          needs: Math.ceil(Math.max(parseFloat(style.minHeight) || 0, Math.max(label.height, value.height, button.height) + room)),
+          needs: Math.ceil(Math.max(parseFloat(style.minHeight) || 0, Math.max(label.height, value.height) + room, button.height)),
           sameLine: button.top < value.bottom && value.top < button.bottom,
-          gap: Math.round(button.left - value.right),
+          overlaps: button.left < value.right - 1,
+          fromEdge: Math.round(row.getBoundingClientRect().right - parseFloat(style.paddingRight) - words.getBoundingClientRect().right),
+          weight: getComputedStyle(line.querySelector("button")!).fontWeight,
         };
       }),
   );
+type ButtonRow = Awaited<ReturnType<typeof buttonRows>>[number];
 
-test("a to-do's owner and day are each on one line with Change beside the value, with the menu open, as icons, and just after changing from one to the other", async ({ page }) => {
+/** "Change" stands at the right edge of every row, on the value's first line, in one weight (S-3147). */
+const atTheEdge = (rows: ButtonRow[], at: string) => {
+  for (const row of rows) {
+    expect(row.sameLine, `${at}: ${JSON.stringify(row)}`).toBe(true);
+    expect(row.overlaps, at).toBe(false);
+    expect(Math.abs(row.fromEdge), `${at}: ${JSON.stringify(row)}`).toBeLessThanOrEqual(1);
+    expect(row.height, at).toBeLessThanOrEqual(row.needs + 1);
+  }
+  expect(new Set(rows.map((r) => r.weight)).size, at).toBe(1);
+};
+
+test("a to-do's owner, day and side are each on one line with Change at the right edge and one height, with the menu open, as icons, and just after changing from one to the other", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openScreen(page, "work/open");
-  // A to-do with one owner, whose owner and day both have Change.
-  const both = page.getByRole("complementary").locator("[data-value-line] button");
-  await expect(both.first()).toBeVisible();
+  // A to-do with one owner, whose owner, day and side all have Change.
+  const every = page.getByRole("complementary").locator("[data-value-line] button");
+  await expect(every.first()).toBeVisible();
   for (const row of await page.locator("[data-cursor-row]").all()) {
     await row.locator("[data-row-title] a").first().click();
     const title = await row.locator("[data-row-title] a").first().innerText();
     await expect(page.getByRole("complementary", { name: title })).toBeVisible();
-    await expect(both.first()).toBeVisible();
-    if ((await both.count()) === 2) break;
+    await expect(every.first()).toBeVisible();
+    if ((await every.count()) === 3) break;
   }
-  await expect(both).toHaveCount(2);
+  await expect(every).toHaveCount(3);
   const held = async (when: string) => {
     const rows = await buttonRows(page);
-    expect(rows).toHaveLength(2);
-    for (const row of rows) {
-      // The two stand on one baseline, so their heights overlap by a pixel or two less than the taller of them.
-      expect(row.height, `${when}: ${JSON.stringify(row)}`).toBeLessThanOrEqual(row.needs + 4);
-      expect(row.sameLine, when).toBe(true);
-      expect(row.gap, when).toBeGreaterThanOrEqual(0);
-      expect(row.gap, when).toBeLessThanOrEqual(16);
-    }
+    expect(rows).toHaveLength(3);
+    atTheEdge(rows, when);
+    const heights = rows.map((r) => r.height);
+    expect(Math.max(...heights) - Math.min(...heights), `${when}: ${heights}`).toBeLessThanOrEqual(1);
   };
   await held("with the menu open");
   const open = shot("todo-pane-menu-open");
@@ -216,7 +229,7 @@ const bars = (page: Page) =>
     return { page: root.scrollHeight > root.clientHeight + 1, parts, sideways: root.scrollWidth - window.innerWidth };
   });
 
-test("a to-do whose words are a long sentence is readable open beside its list: its title is three lines at most and one link, its owner and day keep Change by the value, and only the page and that panel scroll", async ({ page, baseURL }) => {
+test("a to-do whose words are a long sentence is readable open beside its list: its title is three lines at most and one link, its owner, day and side keep Change at the right edge, and only the page and that panel scroll", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   const headers = { Authorization: "Bearer e2e-token" };
   const items = await (await page.request.get(new URL("api/open-items", baseURL).href, { headers })).json();
@@ -231,7 +244,7 @@ test("a to-do whose words are a long sentence is readable open beside its list: 
   await openScreen(page, "work/open");
   const pane = page.getByRole("complementary", { name: long });
   await page.locator("[data-row-title] a", { hasText: "Tell the bindery" }).first().click();
-  await expect(pane.locator("[data-value-line] button")).toHaveCount(2);
+  await expect(pane.locator("[data-value-line] button")).toHaveCount(3);
   const toggle = page.locator("[data-sidebar-toggle]");
   const menu = page.getByRole("navigation", { name: "Views" });
   for (const size of [{ width: 1440, height: 900 }, { width: 1280, height: 870 }, { width: 1024, height: 670 }]) {
@@ -244,10 +257,7 @@ test("a to-do whose words are a long sentence is readable open beside its list: 
       // With the menu open in a narrow window the details lie over the list, from the next draw on.
       await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       await expect(pane, at).toBeVisible();
-      for (const row of await buttonRows(page)) {
-        expect(row.sameLine, `${at}: ${JSON.stringify(row)}`).toBe(true);
-        expect(row.height, at).toBeLessThanOrEqual(row.needs + 4);
-      }
+      atTheEdge(await buttonRows(page), at);
       const title = await pane.getByRole("heading", { level: 2 }).first().evaluate((h) => {
         const link = h.querySelector("a")!;
         const clamp = h.querySelector<HTMLElement>("[data-clamp]")!;
@@ -255,7 +265,7 @@ test("a to-do whose words are a long sentence is readable open beside its list: 
       });
       expect(title, at).toEqual({ lines: expect.any(Number), line: "none", links: 1, words: long });
       expect(title.lines, at).toBeLessThanOrEqual(3);
-      await expect(page.getByText("Couldn't learn from this; it applies to this to-do only."), at).toHaveCount(1);
+      await expect(page.getByText("Nothing in it to learn for future to-dos."), at).toHaveCount(1);
       const seen = await bars(page);
       expect(seen.parts, at).toEqual([]);
       expect(seen.sideways, at).toBeLessThanOrEqual(0);
@@ -267,28 +277,22 @@ test("a to-do whose words are a long sentence is readable open beside its list: 
   const link = pane.getByRole("heading", { level: 2 }).first().getByRole("link");
   await link.hover();
   expect(await link.evaluate((a) => getComputedStyle(a).textDecorationLine)).toBe("underline");
-  // A value too long for Change beside it: Change goes under it, its words at the value's own edge.
-  const under = await pane.locator("[data-value-line]").first().evaluate((line) => {
+  // A value too long for one line goes on under itself, and Change keeps its place on the first line at the edge.
+  await pane.locator("[data-value-line]").first().evaluate((line) => {
     line.firstElementChild!.textContent = "The people at the bindery, the courier and the porter at the side gate together";
-    const button = line.querySelector("button")!;
-    const left = (el: Element) => {
-      const words = document.createRange();
-      words.selectNodeContents(el);
-      return words.getBoundingClientRect().left;
-    };
-    return { below: button.getBoundingClientRect().top >= line.firstElementChild!.getBoundingClientRect().bottom - 4, off: Math.round(Math.abs(left(button) - left(line.firstElementChild!))) };
   });
-  expect(under).toEqual({ below: true, off: expect.any(Number) });
-  expect(under.off).toBeLessThanOrEqual(2);
+  const grown = await buttonRows(page);
+  expect(grown[0].height).toBeGreaterThan(grown[1].height + 10);
+  atTheEdge(grown, "a long value");
   // Under 1024px there is no pane: the to-do's own page holds the same rows, and scrolls by the page alone.
   await page.setViewportSize({ width: 1000, height: 670 });
   await openScreen(page, `records/action/${chosen.id}`);
-  await expect(page.locator("[data-value-line] button")).toHaveCount(2);
+  await expect(page.locator("[data-value-line] button")).toHaveCount(3);
   for (const pressed of [false, true]) {
     if (pressed && (await toggle.isVisible())) await toggle.click();
     const rows = await buttonRows(page);
-    expect(rows).toHaveLength(2);
-    for (const row of rows) expect(row.sameLine, `1000px: ${JSON.stringify(row)}`).toBe(true);
+    expect(rows).toHaveLength(3);
+    atTheEdge(rows, "1000px");
     expect((await bars(page)).parts).toEqual([]);
     const path = shot(`todo-page-1000-${pressed ? "menu" : "first"}`);
     if (path) await page.screenshot({ path });

@@ -11,7 +11,7 @@ import { entryFoldKey } from "../lib/entry-fold";
 import { useWords } from "../lib/wording";
 import { offWords, type DayEntries } from "./ScheduleGrid";
 import { groupKey, type GroupRef } from "./ScheduleGroupCard";
-import { calendarsOf, EntryButton, entryKey, heldWords, type Calendars, type Entry } from "./ScheduleEntry";
+import { calendarsOf, EntryButton, entryKey, heldWords, ofNoCalendar, type Calendars, type Entry } from "./ScheduleEntry";
 import styles from "./Schedule.module.css";
 
 /** What makes two days' all-day entries the same one. */
@@ -211,7 +211,7 @@ export function MonthGrid(props: {
                 {all.length > 0 && (
                   <span className={styles.dots} aria-hidden="true">
                     {all.slice(0, DOTS).map((e, i) => (
-                      <span key={i} className={styles.dot} data-color={e.own || e.kind === "due" ? undefined : props.calendars.color(e.source)} data-own={e.own || e.kind === "due" ? "" : undefined} />
+                      <span key={i} className={styles.dot} data-color={e.own || ofNoCalendar(e) ? undefined : props.calendars.color(e.source)} data-own={e.own || ofNoCalendar(e) ? "" : undefined} />
                     ))}
                   </span>
                 )}

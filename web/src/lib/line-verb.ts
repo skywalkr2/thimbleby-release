@@ -13,8 +13,8 @@ type Settled = LineVerb | null | ((line: Line) => LineVerb | null);
 
 /** The held questions that ask whether something is so ("Is 'X' still open?"): the person decides. Every other asks to do one
  * thing, and starts with it ("Drop 'X'?"). */
-const ASKS_WHETHER: ReadonlySet<string> = new Set(["ending", "effort", "fact_date", "organization", "sender"]);
-const STEP_ASKS_WHETHER: ReadonlySet<string> = new Set(["guests", "series_add", "series_link", "still_open", "mark_sent", "away", "away_gone", "role_run", "role_design", "role_watch", "fact"]);
+const ASKS_WHETHER: ReadonlySet<string> = new Set(["ending", "effort", "fact_date", "organization", "sender", "project_side"]);
+const STEP_ASKS_WHETHER: ReadonlySet<string> = new Set(["guests", "series_add", "series_link", "still_open", "mark_sent", "away", "away_gone", "role_run", "role_design", "role_watch", "fact", "works_for"]);
 const HELD_ASKS: ReadonlySet<string> = new Set(["close", "date", "owner", "routing", "drop", "move", "part", "remind", "contradiction", "contact", "relation", "person", "typed_rule"]);
 
 /** The verb before a held question, by what it asks. One whose title is the item's own words is the person's to decide. */
@@ -39,6 +39,13 @@ const asks = (line: Line) => ((line.outcome ?? {}).held ?? 0) > 0;
 /** Whether a review line's title is what one thing was, or what couldn't be added, rather than "Look over" and a count. */
 const saysWhatWasDone = (line: Line) => reviewParts(line).refusedOnly || (line.count === 1 && !!line.subject);
 
+/** Whether the title of a line about a day says what to do by it ("Meet the deadline: ..."): the day asks it of the person, by the
+ * assistant's reading. A bill and a warranty are only ever checked, which holds also when nobody said. */
+export function dayAsks(line: Pick<Line, "state" | "asks">): boolean {
+  if (!["deadline", "renewal", "expiry", "warranty", "bill"].includes(line.state ?? "")) return false;
+  return line.asks === "act" || (!line.asks && (line.state === "bill" || line.state === "warranty"));
+}
+
 /** What each kind's title is: null when it starts with its own verb (a to-do's own words say what to do, so they count), else the
  * verb before it. Every kind is here; the type check fails while one is missing. */
 const VERBS: Record<Line["kind"], Settled> = {
@@ -48,12 +55,14 @@ const VERBS: Record<Line["kind"], Settled> = {
   who_is: null,
   owner: null,
   held: (line) => heldVerb(line.held),
+  endings: null,
   draft_offer: (line) => (line.state === "drafted" ? "look_over" : null),
   same_person: "decide",
   whose: "decide",
   side_needed: null, // what was asked for, in the words of a thing to do
   person_side: "decide",
   tie: null,
+  todo_now: null, // the to-do's own words say what to do
   same: "decide",
   guests: "decide",
   attention: "decide",
@@ -92,7 +101,7 @@ const VERBS: Record<Line["kind"], Settled> = {
   overdue: null,
   reminder: null,
   reminder_digest: "look_over",
-  date_reminder: null,
+  date_reminder: (line) => (line.plain || dayAsks(line) ? null : "check"),
   promise: (line) => ((line.replies ?? 0) > 0 ? "decide" : line.person && line.stance === "report_to" ? "check" : null),
   quiet_promise: null,
   capacity: null,

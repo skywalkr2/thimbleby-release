@@ -54,13 +54,21 @@ def _named_sender(words: str) -> dict[str, str]:
 _CLOCKS_APART = timedelta(days=1)
 
 
-def _mail_times(sent: str | None, now: datetime) -> dict[str, str]:
+def mail_times(sent: str | None, now: datetime) -> dict[str, str]:
     """When a mail was received and sent, by its own Date line, as a watched mail's source keeps them; nothing for
     anything else, or for a day still to come, which can't be true."""
     when = datetime.fromisoformat(sent) if sent else None
+    when = when.replace(tzinfo=UTC) if when is not None and when.tzinfo is None else when
     if when is None or when > now + _CLOCKS_APART:
         return {}
     return {"received_at": min(when, now).isoformat(), "sent_at": when.isoformat()}
+
+
+def _words_met(tx: Any, text: str, now: datetime, cfg: Config | None = None) -> None:
+    """Note which learned words this input says, as it is saved."""
+    from engine import learned_words
+
+    learned_words.met(tx, text, now, cfg)
 
 
 def save_pasted(
@@ -81,18 +89,19 @@ def save_pasted(
     """Save outside text as an input inside a transaction: its words are kept by their hash and the input is marked
     untrusted, unless `own` (`own_source`) says it is the person's own. `kind` is the kind of input it is, and `by` who
     it is reported about, for text pasted into a note. `sent` is when a mail handed in on its own says it was sent: its
-    days count from then (`_mail_times`). Returns the input's id."""
+    days count from then (`mail_times`). Returns the input's id."""
     digest = hashlib.sha256(pasted.encode("utf-8")).hexdigest()
     ws.sources_dir.mkdir(parents=True, exist_ok=True)
     path = ws.sources_dir / f"{digest}.txt"
     if not path.exists():
         write_whole(path, pasted)
     name = title or next((line.strip() for line in pasted.splitlines() if line.strip()), "Pasted content")[:120]
+    _words_met(tx, pasted, now)
     return tx.create(
         "source",
         {
             "received_at": now.isoformat(),
-            **_mail_times(sent, now),
+            **mail_times(sent, now),
             "kind": kind,
             "title": name,
             "content_hash": digest,
@@ -153,6 +162,8 @@ def hand_in(
         )
         pointed = found.as_record() if found.any else None
     with store.transaction() as tx:
+        if note:
+            _words_met(tx, note, now, cfg)
         if pasted:
             source_id = save_pasted(
                 ws,
@@ -509,6 +520,7 @@ def _note_in(
         if pasted:
             source = save_pasted(ws, tx, pasted, now=now, limit=limit, projects=projects, kind=kind, by=by)
         else:
+            _words_met(tx, note, now, cfg)
             source = tx.create(
                 "source",
                 {
@@ -650,6 +662,7 @@ def _captured(
         write_whole(path, words)
     ctx = WriteContext(actor="pm", trust="trusted", op=f"capture.{kind}")
     with store.transaction() as tx:
+        _words_met(tx, words, now, cfg)
         source = tx.create(
             "source",
             {

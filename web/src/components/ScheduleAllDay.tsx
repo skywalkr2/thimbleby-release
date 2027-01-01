@@ -26,6 +26,8 @@ export function AllDayStrip(props: {
   selected: string | null;
   onOpen: (entry: Entry, date: string | null) => void;
   onMore: (group: GroupRef) => void;
+  /** An empty place in the band was pressed; left out where a press there does nothing. */
+  onAdd?: () => void;
 }) {
   const { t } = useWords();
   const box = useRef<HTMLUListElement>(null);
@@ -59,7 +61,7 @@ export function AllDayStrip(props: {
     setMore(rows.length - shown);
   }, [names, tick]);
   return (
-    <ul ref={box} className={styles.strip} data-strip="" aria-label={props.label} data-today={props.today ? "" : undefined}>
+    <ul ref={box} className={styles.strip} data-strip="" aria-label={props.label} data-strip-day={props.date} data-today={props.today ? "" : undefined} data-off={props.off ? "" : undefined} data-add-slot={props.onAdd ? "" : undefined} onClick={props.onAdd && ((event) => event.target === event.currentTarget && props.onAdd?.())}>
       {props.off && (
         <li className={styles.offLabel} data-day-off="">
           {props.off}

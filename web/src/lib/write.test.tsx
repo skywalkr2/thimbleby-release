@@ -488,6 +488,7 @@ const SCREENS_OF: Record<keyof typeof NO_RECORD_ACTS, string[]> = {
   readSource: ["watch", "sign-ins", "mail-services", "status", "today", "waiting"],
   checkAccount: ["ai-accounts", "ai-endpoints", "status", "today", "setup"],
   readWeek: ["week-ahead", "brief", "today"],
+  sawWhatsNew: ["whats-new", "today"],
 };
 
 for (const family of Object.keys(NO_RECORD_ACTS) as Array<keyof typeof NO_RECORD_ACTS>) {

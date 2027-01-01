@@ -77,7 +77,6 @@ test.describe("the timeline", () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await seed(page);
     await open(page);
-    // A lane with many items (the shared server has gathered some) is its items by week; each is a row with the same name, then its day.
     const proofs = page.getByRole("button", { name: /^Calendar entry: Walk through the proofs[.\s]/ }).first();
     await proofs.focus();
     await expect(page.locator("main [data-timeline-details]")).toContainText("Walk through the proofs");
@@ -149,7 +148,7 @@ test.describe("the timeline", () => {
       for (const [title, from, to] of [["Build week for the fair", at(2), at(8)], ["Fitting days", at(3), at(4)]] as const) {
         const button = page.getByRole("button", { name: new RegExp(title) }).first();
         await button.scrollIntoViewIfNeeded();
-        // A lane too busy for its dates is drawn as its items by week even in a window that fits the weeks, so each item is measured in the form it is drawn in.
+        // Each item is measured in the form it is drawn in: a mark on a lane, or a row of the list.
         await expect(button.locator("[data-range-label], [class*='rowTitle']").first()).toBeVisible();
         const onLane = mode === "wide" && (await button.locator("[data-range-label]").count()) > 0;
         const text = onLane ? button.locator("[data-range-label] [class*='pointTitle']") : button.locator("[class*='rowTitle']");
@@ -215,7 +214,7 @@ test.describe("the timeline", () => {
       await open(page);
       const lanes = page.locator("main [data-timeline] [data-axis]");
       await expect(lanes, `the weeks at ${width}`).toBeVisible();
-      await expect(page.locator("main [data-lane-by-week]")).toHaveCount(0);
+      await expect(page.locator("main [data-week-counts]")).toHaveCount(0);
       const titles = page.locator("main [data-timeline] [data-lane] [class*='pointTitle']");
       await expect(titles).toHaveCount(12);
       const boxes = await titles.evaluateAll((all) => all.map((el) => el.getBoundingClientRect()).map((b) => ({ x: b.x, right: b.right, y: b.y, bottom: b.bottom })));
@@ -227,6 +226,216 @@ test.describe("the timeline", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
       await page.screenshot({ path: info.outputPath(`one-side-${width}.png`) });
     }
+  });
+
+  // One side with 41 things between two ordinary ones, all made up: payments and deadlines, lunches, parcels that have arrived, work that is
+  // done. Most of them stand in two weeks, so no lane has the rows for them.
+  async function busySide(page: Page) {
+    await page.route("**/api/schedule/timeline*", async (route) => {
+      const url = new URL(route.request().url());
+      url.searchParams.set("range", "ten_weeks");
+      const body = await (await route.fetch({ url: url.toString() })).json();
+      const at = (n: number) => new Date(Date.parse(`${body.today}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+      const held = body.lanes.flatMap((l: { items: { entry: { own?: boolean } | null }[] }) => l.items).find((i: { entry: { own?: boolean } | null }) => i.entry?.own)!.entry;
+      type Made = { title: string; short?: string; kind: string; n: number; must?: boolean; state?: string; entry?: object };
+      const thing = (m: Made, i: number) => {
+        const day = at(m.n);
+        const entry = m.kind === "entry" ? { ...held, title: m.title, entry: `made-${i}`, snapshot: `made-${i}`, start: day, begins: day, ends: day, all_day: true, ...m.entry } : null;
+        return { kind: m.kind, id: `made-${i}`, title: m.title, short: m.short ?? m.title, must: m.must ?? false, start: day, end: day, state: m.state ?? "open", owners: [], detail: m.kind === "fact" ? "deadline" : null, entry };
+      };
+      const parcel = { kind: "delivery", delivery: { status: "arrived", dated: true, carrier: null, track_url: null } };
+      const everyday: Made[] = [
+        { title: "Glass Orchard $42.50", kind: "entry", n: 3, must: true },
+        { title: "The refund for Glass Orchard ends on that Friday.", short: "Glass Orchard refund ends", kind: "fact", n: 5, must: true },
+        { title: "Pay the cabin maintenance", kind: "todo", n: 9, must: true },
+        { title: "Send the lantern pictures", kind: "promise", n: 2 },
+        { title: "Fair opens", kind: "target", n: 24 },
+        { title: "Pay the deposit", kind: "todo", n: 0, must: true, state: "overdue" },
+        ...["Seeds", "Winter coat", "Two signed novels", "Lamp parts", "Tea tins", "Garden gloves", "Frame for the map", "Paper"].map((title, k) => ({ title, kind: "entry", n: k % 4, entry: parcel })),
+        ...["Booked the hall", "Returned the ladder", "Wrote to the printer"].map((title, k) => ({ title, kind: "todo", n: k, state: "done" })),
+        ...["Lunch with the choir", "Swim", "Ferry to the island", "Book club", "Dentist", "Market stall", "Piano lesson", "Walk the ridge"].map((title, k) => ({ title, kind: "entry", n: k })),
+        ...["Oil the gate", "Order the lamp oil", "Call the framer", "Sort the seed drawer", "Return the library books", "Pack for the coast", "Water the ferns", "Mend the blue kite"].map((title, k) => ({ title, kind: "todo", n: k })),
+        ...["Autumn fair planning", "Chimney sweep", "Choir practice", "Boat inspection", "Family lunch", "Repair class", "Concert", "Garden visit"].map((title, k) => ({ title, kind: "entry", n: 15 + k * 5 })),
+      ];
+      expect(everyday).toHaveLength(41);
+      const lane = (name: string, made: Made[], from: number) => ({ ...body.lanes[0], project: `PRJ-made-${from}`, name, parent: null, parent_name: null, depth: 0, items: made.map((m, i) => thing(m, from + i)) });
+      const work: Made[] = [{ title: "Review the draft plan", kind: "todo", n: 4 }, { title: "Quarter plan is due", kind: "target", n: 18, must: true }];
+      const club: Made[] = [{ title: "Garden club meets", kind: "entry", n: 6 }, { title: "Plant swap", kind: "entry", n: 33 }];
+      await route.fulfill({ json: { ...body, clashes: [], lanes: [lane("Lighthouse studio", work, 100), lane("Everyday", everyday, 200), lane("Garden club", club, 300)] } });
+    });
+  }
+
+  for (const width of [1280, 1440]) {
+    test(`S-3102: a side with 41 things keeps its lane between two others, a week's count opens that week there, and the details stay inside the window, at ${width}px`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 800 });
+      await seed(page);
+      await busySide(page);
+      await open(page);
+      const lanes = page.locator("main [data-timeline] [data-lane]");
+      // The lane is where its side stands, on the weeks, and nothing of it is drawn anywhere else.
+      await expect(lanes.locator("h3")).toHaveText(["Lighthouse studio", "Everyday", "Garden club"]);
+      const busy = lanes.nth(1);
+      const tops = await lanes.evaluateAll((all) => all.map((l) => l.getBoundingClientRect().top));
+      expect([...tops].sort((a, b) => a - b)).toEqual(tops);
+      const counts = busy.locator("[data-week-count]");
+      const total = await counts.evaluateAll((all) => all.reduce((n, b) => n + parseInt(b.textContent ?? "0", 10), 0));
+      expect(total).toBe(41);
+      // Each count stands under its own week's date.
+      const axis = await page.locator("main [data-axis] [class*='weekCell']").evaluateAll((all) => all.map((c) => c.getBoundingClientRect().left));
+      const first = await counts.first().boundingBox();
+      expect(Math.abs(first!.x - axis[0])).toBeLessThanOrEqual(6);
+      // No words of a count are cut inside a word or leave its button.
+      const out = await counts.evaluateAll((all) => all.filter((b) => b.scrollWidth > b.clientWidth + 1 || [...b.children].some((c) => c.getBoundingClientRect().right > b.getBoundingClientRect().right + 0.5)).map((b) => b.textContent));
+      expect(out).toEqual([]);
+      await page.screenshot({ path: info.outputPath(`busy-closed-${width}.png`) });
+      // No week's date is cut off by the next one's.
+      expect(await page.locator("main [data-axis] [class*='weekCell']").evaluateAll((all) => all.filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => c.textContent))).toEqual([]);
+
+      // The week opens there by the keyboard, under its count and above the next lane, with what matters most first.
+      const count = counts.first();
+      await count.focus();
+      await page.keyboard.press("Enter");
+      const opened = busy.locator("[data-week-open]");
+      await expect(opened).toBeVisible();
+      await expect(count).toHaveAttribute("aria-expanded", "true");
+      const places = await page.evaluate(() => {
+        const box = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
+        const next = document.querySelectorAll("main [data-timeline] [data-lane]")[2].getBoundingClientRect();
+        return { count: box("[data-week-count]").bottom, opened: box("[data-week-open]"), next: next.top };
+      });
+      expect(places.opened.top).toBeGreaterThanOrEqual(places.count);
+      expect(places.opened.bottom).toBeLessThanOrEqual(places.next);
+      const rows = opened.locator("[data-item-key]");
+      await expect(rows).toHaveCount(parseInt((await count.textContent())!, 10));
+      await expect(rows.first()).toContainText("Pay the deposit");
+      await expect(rows.last()).toContainText(/Booked the hall|Returned the ladder|Wrote to the printer|Seeds|Winter coat|Two signed novels|Lamp parts|Tea tins|Garden gloves|Frame for the map|Paper/);
+      await page.keyboard.press("Tab");
+      await expect(rows.first()).toBeFocused();
+      const panel = page.locator("main [data-timeline-panel]");
+      await expect(panel).toContainText("Pay the deposit");
+      await page.screenshot({ path: info.outputPath(`busy-open-${width}.png`) });
+
+      // The last lane pointed at, with the page scrolled to it: the details are beside it and whole inside the window.
+      const last = lanes.nth(2).locator("[data-item-key]").first();
+      await last.scrollIntoViewIfNeeded();
+      await last.hover();
+      await expect(panel).toContainText("Garden club meets");
+      const seen = await panel.evaluate((el) => {
+        const details = el.querySelector("[data-timeline-details]")!.getBoundingClientRect();
+        const lane = document.querySelectorAll("main [data-timeline] [data-lane]")[2].getBoundingClientRect();
+        return { top: details.top, bottom: details.bottom, left: details.left, right: details.right, laneRight: lane.right, height: window.innerHeight, width: window.innerWidth };
+      });
+      expect(seen.top).toBeGreaterThanOrEqual(0);
+      expect(seen.bottom).toBeLessThanOrEqual(seen.height);
+      expect(seen.right).toBeLessThanOrEqual(seen.width);
+      expect(seen.left, "beside the lanes, never under them").toBeGreaterThanOrEqual(seen.laneRight);
+      await page.screenshot({ path: info.outputPath(`busy-last-lane-${width}.png`) });
+
+      // An entry pressed shows all of its own in that same panel, and Escape gives the cursor back to it.
+      await last.click();
+      await expect(page.getByRole("complementary", { name: "Garden club meets" })).toBeVisible();
+      await expect(page.getByRole("complementary", { name: "Garden club meets" })).toBeInViewport({ ratio: 0.99 });
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await page.screenshot({ path: info.outputPath(`busy-chosen-${width}.png`) });
+      await page.keyboard.press("Escape");
+      await expect(last).toBeFocused();
+      await expect(opened).toBeVisible();
+
+      // Read from the page's top, where the header is over no row.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      const results = await new AxeBuilder({ page }).include("main").withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+      expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
+      expect(await page.evaluate(() => [document.documentElement, document.body, document.querySelector("main")!].map((el) => el.scrollWidth - window.innerWidth).every((over) => over <= 0))).toBe(true);
+
+      // Escape in the week closes it and the cursor is back on its count; a second press of a count does the same.
+      await rows.nth(3).focus();
+      await page.keyboard.press("Escape");
+      await expect(opened).toHaveCount(0);
+      await expect(count).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(opened).toBeVisible();
+      await page.keyboard.press("Enter");
+      await expect(opened).toHaveCount(0);
+      await expect(count).toBeFocused();
+
+      // The same in the dark.
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Tab");
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: info.outputPath(`busy-open-dark-${width}.png`) });
+      await page.screenshot({ path: info.outputPath(`busy-open-dark-full-${width}.png`), fullPage: true });
+    });
+  }
+
+  test("S-3102: in a window too narrow for the panel an item's details are a card by it, inside the window, and the narrowest keeps the list by week", async ({ page }, info) => {
+    await seed(page);
+    await page.setViewportSize({ width: 900, height: 800 });
+    await open(page);
+    const frame = page.locator("main [data-timeline]");
+    await expect(frame).toHaveAttribute("data-mode", "wide");
+    await expect(page.locator("main [data-timeline-panel]")).toHaveCount(0);
+    const item = page.getByRole("button", { name: /^Calendar entry: Walk through the index[.\s]/ }).first();
+    await item.scrollIntoViewIfNeeded();
+    await item.hover();
+    const card = page.locator("main [data-timeline-card]");
+    await expect(card).toContainText("Walk through the index");
+    await expect(card).toBeInViewport({ ratio: 0.99 });
+    const [a, b] = [await item.boundingBox(), await card.boundingBox()];
+    expect(a!.x + a!.width <= b!.x || b!.x + b!.width <= a!.x || a!.y + a!.height <= b!.y || b!.y + b!.height <= a!.y, "the card covers its item").toBe(true);
+    await page.screenshot({ path: info.outputPath("card-900.png") });
+    // The pointer can cross to the card, which goes with Escape.
+    await card.hover();
+    await expect(card).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+
+    await busySide(page);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await open(page);
+    await expect(frame).toHaveAttribute("data-mode", "list");
+    await expect(page.locator("main [data-week-list] [data-item-key]")).toHaveCount(45);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: info.outputPath("busy-390.png") });
+    await page.locator("main [data-week-list]").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("busy-390-full.png"), fullPage: true });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: info.outputPath("busy-390-dark.png"), fullPage: true });
+  });
+
+  test("S-3208: each kind has its own shape, no two alike without their color, and a saved day's short title is what its lane shows", async ({ page }, info) => {
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await seed(page);
+    await page.route("**/api/schedule/timeline*", async (route) => {
+      const body = await (await route.fetch()).json();
+      const at = (n: number) => new Date(Date.parse(`${body.today}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+      const held = body.lanes.flatMap((l: { items: { entry: { own?: boolean } | null }[] }) => l.items).find((i: { entry: { own?: boolean } | null }) => i.entry?.own)!.entry;
+      const made = (["entry", "todo", "promise", "target", "fact", "todo", "todo"] as const).map((kind, i) => ({
+        kind, id: `made-${i}`, title: kind === "fact" ? "The refund for Glass Orchard ends on that Friday." : `Thing ${i}`, short: kind === "fact" ? "Glass Orchard refund ends" : `Thing ${i}`, must: false,
+        start: at(i), end: at(i), state: i === 5 ? "overdue" : i === 6 ? "done" : "open", owners: [], detail: kind === "fact" ? "deadline" : i === 5 ? at(-3) : null, entry: kind === "entry" ? held : null,
+      }));
+      await route.fulfill({ json: { ...body, clashes: [], lanes: [{ ...body.lanes[0], items: made }] } });
+    });
+    await open(page);
+    const marks = page.locator("main [data-item-key] [data-shape]");
+    await expect(marks).toHaveCount(7);
+    const shapes = await marks.evaluateAll((all) => all.map((m) => m.getAttribute("data-shape")!));
+    expect([...shapes].sort()).toEqual(["done", "entry", "late", "promise", "saved", "target", "todo"]);
+    // What is drawn, with every color taken away: its corners, its turn, what is filled and the drawing inside it.
+    const looks = await marks.evaluateAll((all) =>
+      all.map((m) => {
+        const c = getComputedStyle(m);
+        return [c.borderRadius, c.transform, c.borderTopWidth, c.backgroundColor === "rgba(0, 0, 0, 0)", m.innerHTML].join("|");
+      }),
+    );
+    expect(new Set(looks).size).toBe(7);
+    const key = await page.locator("main [data-timeline] ul[aria-label='Key'] [data-shape]").evaluateAll((all) => all.map((m) => m.getAttribute("data-shape")!));
+    expect(new Set(key.filter((k) => k !== "off"))).toEqual(new Set(shapes));
+    await expect(page.locator("main [data-item-key][data-kind='fact'] [class*='pointTitle']")).toHaveText("Glass Orchard refund ends");
+    await expect(page.getByRole("button", { name: /The refund for Glass Orchard ends on that Friday\./ })).toBeVisible();
+    await page.locator("main [data-timeline]").screenshot({ path: info.outputPath("marks-light.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.locator("main [data-timeline]").screenshot({ path: info.outputPath("marks-dark.png") });
   });
 
   test("every lane's name is shown whole beside its lane, and the key says what is drawn in plain words", async ({ page }) => {
@@ -246,10 +455,12 @@ test.describe("the timeline", () => {
 
   test("S-1650: a to-do's mark is an open ring with nothing inside it, on the lanes and in the key, since the mark is no box to tick", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await seed(page);
+    const today = await seed(page);
+    const me = ((await (await page.request.get("api/me")).json()) as { person: string }).person;
+    expect((await page.request.post("api/todos", { data: { text: "Send the lantern list", when: today, owners: [me] } })).ok()).toBe(true);
     await open(page);
-    await expect(page.locator('main [data-timeline] [data-shape="square"]').first()).toBeAttached();
-    const inside = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('main [data-timeline] [data-shape="square"]')).map((m) => getComputedStyle(m, "::after").content));
+    await expect(page.locator('main [data-timeline] [data-shape="todo"]').first()).toBeAttached();
+    const inside = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('main [data-timeline] [data-shape="todo"]')).map((m) => getComputedStyle(m, "::after").content));
     expect(inside.length).toBeGreaterThan(0);
     for (const content of inside) expect(content, "nothing drawn inside the ring").toBe("none");
   });

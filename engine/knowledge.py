@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from engine import addresses, learning_effects
+from engine.language_words import language_words
 from engine.plain_errors import reason_of
 from engine.records import REGISTRY, KnowledgeRecord, Person, kind_label, path_field, ref_fields, values_at
 from engine.references import join_scope
@@ -306,7 +307,8 @@ def apply(tx: Any, op: Any, w: WriteContext, st: Standing) -> list[dict[str, Any
         data["guess_until_kept"] = True
     twin = proposals.duplicate_of(tx, kind, data, alike=st.alike, cfg=st.cfg)
     if twin is None:
-        return [{"kind": kind, "id": tx.create(kind, data, w).id}]
+        other = None if own or st.corrected else _under_its_other_name(tx, kind, data, st, w)
+        return [{"kind": kind, "id": other or tx.create(kind, data, w).id}]
     # It says what an entry already says: one stays, with this evidence linked.
     if own or st.corrected:
         if twin.data.get("kept_by") is None and disagrees(kind, data, twin.data):
@@ -432,7 +434,7 @@ def _would_wait(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str
             return None
         if not corrected or twin.data.get("kept_by") is not None:
             return KNOWN_OTHERWISE
-    if st.pasted and learning_effects.puts_in_charge(kind, data, names_of_people(view)):
+    if st.pasted and learning_effects.puts_in_charge(kind, data, names_of_people(view), everyday_names(st.cfg)):
         return IN_CHARGE
     reads = {"assistant": _assistant(st.cfg), "postal": postal_patterns(st.cfg)}
     if st.app_worded or not learning_effects.needs_yes(
@@ -443,12 +445,18 @@ def _would_wait(view: Any, kind: str, data: dict[str, Any], st: Standing) -> str
 
 
 def names_of_people(view: Any) -> set[str]:
-    """What the people on file are called: each one's whole name, first name and other names."""
+    """What the people on file are called: each one's whole name, first and last name and other names."""
     found: set[str] = set()
     for person in view.shared_list("person"):
-        full = str(person.data.get("full_name") or "")
-        found |= {full, full.split(" ")[0], *(person.data.get("aliases") or [])}
+        full = str(person.data.get("full_name") or "").strip()
+        found |= {full, full.split(" ")[0], full.split(" ")[-1], *(person.data.get("aliases") or [])}
     return {name for name in found if name.strip()}
+
+
+def everyday_names(cfg: Any) -> frozenset[str]:
+    """First names that are everyday words too ("will", "may"), which only a capital tells apart from the word."""
+    words = language_words(cfg.language.to_you, "everyday_names") if cfg is not None else []
+    return frozenset(str(word).casefold() for word in words)
 
 
 def from_outside(kind: str, st: Standing) -> bool:
@@ -507,7 +515,7 @@ def set_aside_reason(view: Any, kind: str, data: dict[str, Any], st: Standing) -
     if why is None:
         # Asked about once and declined: the same meaning from another message doesn't come into use instead.
         return proposals.ASKED_REASON if from_outside(kind, st) and declined(view, kind, data) else None
-    if kind == "routing_entry" and st.origin == "input" and not st.corrected:
+    if kind == "routing_entry" and st.origin == "input" and not st.corrected and not st.pasted:
         return proposals.MENTIONED_REASON
     if asked_before(view, kind, data):
         return proposals.ASKED_REASON
@@ -608,6 +616,30 @@ def _word_in_use(tx: Any, kind: str, data: dict[str, Any], st: Standing) -> Any 
         return None
     twin = proposals.duplicate_of(tx, kind, data, cfg=st.cfg)
     return twin if twin is not None and twin.data.get("status") == "active" else None
+
+
+def _under_its_other_name(tx: Any, kind: str, data: dict[str, Any], st: Standing, w: WriteContext) -> str | None:
+    """Join a word from a message to the entry in use that is the same thing by its full name or its initials, and
+    give that entry's id; None when there is none. The longer name stays. An entry that isn't from messages alone is
+    never changed: it takes the evidence when it goes by this name already, and the word is its own entry otherwise."""
+    from engine import term_names
+
+    if kind != "glossary_entry" or (other := term_names.other_of(tx, st.cfg, data)) is None:
+        return None
+    if data["term"] in term_names.names_of(other.data):
+        merge_into(tx, kind, other, data.get("evidence"), w)
+        return other.id
+    if not term_names.learned_alone(other.data) or _came_from(data) != _came_from(other.data):
+        return None
+    if term_names.longer_first(other.data["term"], data["term"]):
+        fields = term_names.with_initials(st.cfg, other.data, data["term"])
+        more = [*(other.data.get("more_evidence") or []), *([data["evidence"]] if data.get("evidence") else [])]
+        tx.update(kind, other.id, {**fields, "more_evidence": more}, w, read_version=other.version)
+    else:
+        fields = term_names.with_initials(st.cfg, data, other.data["term"])
+        take_over(tx, kind, other, {**data, **fields}, w)
+        tx.update(kind, other.id, {"term": fields["term"]}, w, read_version=tx.get(kind, other.id).version)
+    return other.id
 
 
 def take_over(tx: Any, kind: str, twin: Any, data: dict[str, Any], w: WriteContext) -> list[dict[str, Any]]:

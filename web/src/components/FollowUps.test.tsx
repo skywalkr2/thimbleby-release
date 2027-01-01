@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { forgetHeld } from "../lib/address";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import type { S } from "../lib/api";
@@ -890,7 +891,7 @@ test("Drop on an action row asks why with the cursor in the field, acts at once 
   await user.type(field, "The printer did it already");
   await user.click(within(row).getByRole("button", { name: "Drop it" }));
   await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/drop")?.body).toEqual({ reason: "The printer did it already" }));
-  expect(await screen.findByText("Dropped.")).toBeInTheDocument();
+  expect(await screen.findByText("Dropped as no longer needed.")).toBeInTheDocument();
   await user.click(await screen.findByRole("button", { name: "Undo" }));
   await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-9/undo")).toBe(true));
 });
@@ -951,8 +952,8 @@ const tableSections: S["FollowupSection"][] = [
   sections[2],
 ].map((s) => ({
   ...s,
-  questions: s.questions.map((q) => ({ ...q, outgoing: { text: q.title, project_name: q.project_name ?? "", links: q.links } })),
-  actions: s.actions.map((a) => ({ ...a, outgoing: { text: a.text, project_name: a.project_name, links: a.links ?? [] } })),
+  questions: s.questions.map((q) => ({ ...q, outgoing: { text: q.title, project_name: q.project_name ?? "", side_name: (q as { side_name?: string | null }).side_name ?? null, links: q.links } })),
+  actions: s.actions.map((a) => ({ ...a, outgoing: { text: a.text, project_name: a.project_name, side_name: (a as { side_name?: string | null }).side_name ?? null, links: a.links ?? [] } })),
 })) as S["FollowupSection"][];
 
 const tableRoutes = { ...markSentRoutes, "GET followups": () => tableSections };
@@ -1172,7 +1173,7 @@ test("a person who hasn't answered gets a drafted nudge: the items, the box with
   const calls = fakeApi(nudgeRoutes);
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   // The cursor is in the message, and what it lists is above it.
   const box = screen.getByRole("textbox", { name: /Message to Quinn Sample/ });
   expect(box).toHaveFocus();
@@ -1213,7 +1214,7 @@ test("a nudge edited after Copy goes back to Copy and records nothing, and sayin
   const calls = fakeApi(nudgeRoutes);
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   const box = screen.getByRole("textbox", { name: /Message to Quinn Sample/ });
   const card = box.closest("[data-nudge]") as HTMLElement;
   await user.click(within(card).getByRole("button", { name: "Copy" }));
@@ -1256,7 +1257,7 @@ test("a nudge whose question changed since it was allowed is withheld until the 
   });
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   expect(await screen.findByText(reason)).toBeInTheDocument();
   const card = screen.getByRole("button", { name: "I've sent it" }).closest("[data-nudge]") as HTMLElement;
   expect(within(card).getByRole("button", { name: "I've sent it" })).toBeDisabled();
@@ -1279,7 +1280,7 @@ test("a second nudge says which follow-up it is, and an item chased before shows
   });
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   expect(screen.getByText("2nd follow-up")).toBeInTheDocument();
   expect(screen.getByText(/first asked/)).toBeInTheDocument();
 });
@@ -1290,7 +1291,7 @@ test("nothing is offered to draft while nothing has waited long enough", async (
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await screen.findByRole("heading", { name: "Quinn Sample" });
-  expect(screen.queryByRole("button", { name: "Draft a nudge" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Write a reminder" })).toBeNull();
 });
 
 // ---- Later: a question held for a meeting or a day ---------------------------------------------------------------------
@@ -1920,7 +1921,9 @@ test("a to-do already listed on the open tab is not repeated in the band, and wi
   await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
   await findInPlace();
   expect(screen.queryByRole("heading", { name: /due soon/ })).toBeNull();
+  // Opened afresh, on its first tab.
   cleanup();
+  forgetHeld();
   fakeApi({ "GET followups": () => [{ ...dueElsewhere()[0], actions: dueElsewhere()[0].actions.map((a) => ({ ...a, due_soon: false })) }], "GET people": () => [] });
   renderApp(<FollowUps />);
   await screen.findByRole("button", { name: "Copy message" });
@@ -2210,7 +2213,7 @@ describe("the exact-send check on a Follow-ups message", () => {
     const plain = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     renderApp(<FollowUps />);
     await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
-    await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+    await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
     const card = screen.getByRole("textbox", { name: /Message to Quinn Sample/ }).closest("[data-nudge]") as HTMLElement;
     const copy = () => within(card).getByRole("button", { name: "Copy" });
     expect(within(card).queryByRole("checkbox", { name: "I checked every recipient and address" })).toBeNull();
@@ -2234,7 +2237,7 @@ test("a nudge needs no tick: Copy works at once, Mark sent follows it, and the r
   });
   renderApp(<FollowUps />);
   await user.click(await screen.findByRole("button", { name: /^Waiting on them/ }));
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   const card = screen.getByRole("textbox", { name: /Message to Quinn Sample/ }).closest("[data-nudge]") as HTMLElement;
   expect(within(card).getByText("To Quinn Sample · quinn@example.com · About: Example Works")).toBeInTheDocument();
   expect(within(card).queryByRole("checkbox", { name: "I checked every recipient and address" })).toBeNull();

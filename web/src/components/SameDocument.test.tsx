@@ -40,7 +40,6 @@ const CLOSED = (row: S["HandledRow"]): S["HandledView"] => ({
   query: "",
   item: null,
   kept_days: 30,
-  page_rows: 25,
   more_groups: 0,
   counts: { set_aside: 1, read: 0, work: 0 },
   kinds: [{ item: "file", count: 1 }],

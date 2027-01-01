@@ -85,15 +85,21 @@ export function useSendOptions(enabled = true) {
 }
 
 /** The person drafts an act and it opens in Waiting to go out for their yes, with Undo taking the draft back. A refusal says
- * why (the account can't do it, the message has no one to reply to). `writes` names the press, for one that must never be sent twice. Returns the act, or nothing when it was refused. */
+ * why (the account can't do it, the message has no one to reply to). The server says when one like it already waits: that one opens, and when its words are the person's own it keeps them, with the new ones a press away. `writes` names the press, for one that must never be sent twice. Returns the act, or nothing when it was refused. */
 export function useDraftAct() {
   const { t } = useWords();
   const run = useAct();
   return useCallback(
-    async (body: S["ActDraftIn"], writes?: ActWrites): Promise<Act | undefined> => {
+    async function draft(body: S["ActDraftIn"], writes?: ActWrites): Promise<Act | undefined> {
       const made = await run(
         () => api.draftAct(body),
-        (a) => ({
+        // Asked for again, the one that already waits is the answer: Undo then only takes back what this press changed.
+        (a) => (a.waits ? {
+          key: `act:${a.id}`,
+          message: t(`acts.waits_${a.waits}`, { what: actPhrase(a, t) }),
+          ...(a.changeset ? { undo: () => api.undo(a.changeset ?? "") } : {}),
+          ...(a.waits === "yours" ? { action: { label: t("acts.waits_yours.replace"), run: () => draft({ ...body, over: true }) } } : {}),
+        } : {
           key: `act:${a.id}`,
           message: t(a.copied_because ? "acts.drafted_copy" : "acts.drafted", { what: actPhrase(a, t) }),
           undo: () => undone(api.withdrawAct(a.id)),
@@ -230,6 +236,7 @@ export function readersOf(a: Act, t: T): string {
   if (names.length > 0) return list(names);
   if (a.kind === "file") return t("outgoing.code.file", { folder: a.folder_name ?? a.folder ?? "" });
   if (a.kind === "calendar") return t(a.action === "answer" ? "outgoing.code.answer" : "outgoing.code.calendar");
+  if (a.kind === "mailbox") return t("outgoing.code.mailbox");
   return t("outgoing.code.anyone");
 }
 
@@ -282,31 +289,39 @@ export function useActToday() {
 /** What each choice does, with its toast: say yes and send, copy, mark sent, answer for one the app can't confirm, take back.
  * Each is the person's own click on that act; the server checks what the screen showed against what is there now. */
 export function useOutgoing() {
-  const { t } = useWords();
+  const { t, tn } = useWords();
   const run = useAct();
   const { push } = useToasts();
   const client = useQueryClient();
 
+  /** What came of a send. A reply says what became of the to-dos that asked for it: done once it has gone, there until then. */
   const said = useCallback(
     (a: Act, r: S["ActResultView"]): string => {
       const what = actPhrase(a, t);
+      const owed = r.replies?.count ?? 0;
       switch (r.status) {
         case "sent":
-          return t("outgoing.toast.sent", { what });
+          return owed ? tn("outgoing.toast.sent.replies", owed, { what }) : t("outgoing.toast.sent", { what });
         case "failed":
           return t("outgoing.toast.failed", { reason: r.reason ?? t("outgoing.toast.no_reason") });
         case "stale":
           return t("outgoing.toast.stale", { what });
         case "sending":
-          return t("outgoing.toast.sending", { what });
+          return owed ? tn("outgoing.toast.sending.replies", owed, { what }) : t("outgoing.toast.sending", { what });
         case "uncertain":
-          return t("outgoing.toast.uncertain", { what });
+          return owed ? tn("outgoing.toast.uncertain.replies", owed, { what }) : t("outgoing.toast.uncertain", { what });
         default:
           return t("outgoing.toast.approved", { what });
       }
     },
-    [t],
+    [t, tn],
   );
+
+  /** Undo for the to-dos a sent reply ended: they are open again, and the message stays sent. */
+  const repliesBack = (r: S["ActResultView"]) => {
+    const cs = r.status === "sent" ? r.replies?.changeset : null;
+    return cs ? () => api.undo(cs) : undefined;
+  };
 
   /** Ask the channel to take a sent act back, and say what came of it: the server's own state of the act decides, never that it answered. */
   const takenBack = useCallback(
@@ -347,7 +362,8 @@ export function useOutgoing() {
   );
 
   /** Approve and send: the yes on the fingerprint the screen showed with the recipients acknowledged, then the send. An act
-   * that already has the yes is only sent. A send that went out and can be taken back says so, with Undo in its toast. */
+   * that already has the yes is only sent. A send that went out and can be taken back says so, with Undo in its toast; a
+   * reply's Undo opens the to-dos it ended, and its line still offers to take the message itself back. */
   const send = useCallback(
     (a: Act, acknowledged: string[]) =>
       run(
@@ -357,7 +373,7 @@ export function useOutgoing() {
           const fresh = result.status === "sent" ? await api.readAct(a.id).catch(() => null) : null;
           return { result, undoable: !!fresh?.undoable };
         },
-        ({ result, undoable }) => ({ key: `act:${a.id}`, message: said(a, result), undo: undoable ? () => takenBack(a) : undefined }),
+        ({ result, undoable }) => ({ key: `act:${a.id}`, message: said(a, result), undo: repliesBack(result) ?? (undoable ? () => takenBack(a) : undefined) }),
         undefined,
         { also: ["acts"] },
       ),
@@ -367,10 +383,10 @@ export function useOutgoing() {
   /** An Archive its mailbox had no folder for, filed in the folder the person picked, which the mailbox keeps for the next one.
    * What went wrong with the pick is told to `failed`, beside the list it was picked from. */
   const archiveTo = useCallback(
-    (a: Act, folder: string, failed: (err: unknown) => void) =>
+    (a: Act, folder: string, acknowledged: string[], failed: (err: unknown) => void) =>
       run(
         async () => {
-          const result = await api.archiveActTo(a.id, { folder, fingerprint: a.fingerprint });
+          const result = await api.archiveActTo(a.id, { folder, fingerprint: a.fingerprint, acknowledged });
           const fresh = result.status === "sent" ? await api.readAct(a.id).catch(() => null) : null;
           return { result, undoable: !!fresh?.undoable };
         },
@@ -424,10 +440,11 @@ export function useOutgoing() {
         () => api.settleAct(a.id, "sent"),
         (r) => {
           const cs = r.changeset;
-          return { message: t("outgoing.toast.marked_sent", { what: actPhrase(a, t) }), undo: cs ? () => api.undo(cs) : undefined };
+          const [what, owed] = [actPhrase(a, t), r.replies?.count ?? 0];
+          return { message: owed ? tn("outgoing.toast.marked_sent.replies", owed, { what }) : t("outgoing.toast.marked_sent", { what }), undo: cs ? () => api.undo(cs) : undefined };
         },
       ),
-    [run, t],
+    [run, t, tn],
   );
 
   /** "Send it again": approves it again as it is and sends it; what changed since makes it stale instead. */
@@ -435,7 +452,7 @@ export function useOutgoing() {
     (a: Act) =>
       run(
         () => api.settleAct(a.id, "again"),
-        (r) => ({ message: said(a, r) }),
+        (r) => ({ message: said(a, r), undo: repliesBack(r) }),
         undefined,
         { also: ["acts"] },
       ),

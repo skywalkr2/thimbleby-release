@@ -40,19 +40,29 @@ export function changed(before: Marked, next: string, kind?: string): Marked {
 /** The most pasted words of one line that go with what the person typed around them: a name, a number, a link, an address. */
 export const FEW_PASTED_WORDS = 6;
 
-const wordsIn = (box: Marked, mark: string): number =>
-  Array.from(box.text, (char, i) => (box.marks[i] === mark ? char : " ")).join("").split(/\s+/).filter(Boolean).length;
+/** How many words a text has: a number is one word however it is spaced ("+44 20 7946 0958"), and so is a run of marks. */
+const wordsOf = (text: string): number => text.split(/\s+/).filter(Boolean).filter((word, i, all) => /\p{L}/u.test(word) || i === 0 || /\p{L}/u.test(all[i - 1])).length;
+
+const wordsIn = (box: Marked, mark: string): number => wordsOf(Array.from(box.text, (char, i) => (box.marks[i] === mark ? char : " ")).join(""));
 
 /** The fewest words that can say something on their own ("Osric approves invoices"); fewer are a name, a number or a link. */
 const SAYS_SOMETHING = 3;
+
+/** Whether words brought in after what introduces them ("Ship it to:") are an address or a short list and say nothing themselves: two parts or
+ * more between commas, each no longer than a street's name. */
+const onlyLists = (words: string): boolean => {
+  const parts = words.trim().replace(/[.!?…]+$/, "").split(",").map((p) => p.split(/\s+/).filter((w) => /\p{L}/u.test(w)).length);
+  return parts.length > 1 && !/[.!?…;:]/.test(words.trim().slice(0, -1)) && parts.every((n) => n < SAYS_SOMETHING);
+};
 
 /** Whether words brought into a line are a sentence of their own there, however few: they end as one, or they begin one that they fill
  * or that is longer than a name. Such words say something themselves, so the typed ones around them never make them the person's. */
 function ownSentence(line: Marked): boolean {
   for (const run of line.marks.matchAll(new RegExp(`${BROUGHT}+`, "g"))) {
     const words = line.text.slice(run.index, run.index + run[0].length);
-    const many = words.split(/\s+/).filter(Boolean).length;
+    const many = words.split(/\s+/).filter((word) => /\p{L}/u.test(word)).length;
     if (many < SAYS_SOMETHING) continue;
+    if (/\p{L}.*[:–—-]\s*$/u.test(line.text.slice(0, run.index)) && onlyLists(words)) continue;
     // Quote marks and brackets the person typed around the words don't make them part of the sentence they typed.
     const begins = /(^|[.!?…:;–—-]["'”’)]*)\s*["'“‘«([]*\s*$/.test(line.text.slice(0, run.index));
     const ends = /[.!?…]["'”’)]*\s*$/.test(words);
@@ -187,6 +197,8 @@ export interface Kept {
 
 export const opened = (box: Marked): Kept => ({ box, steps: [], cut: [] });
 
+/** The fewest characters a paste must hold to be told as a copy of what stands in the box: fewer could stand there by chance. */
+const LEAST_COPIED = 4;
 /** The most places a cut and a paste are compared at; a text that repeats itself more than that counts as brought in. */
 const MOST_PLACES = 500;
 
@@ -220,6 +232,24 @@ function cutFrom(before: Marked, next: string): Marked[] {
   return start - from >= MOST_PLACES ? [] : Array.from({ length: start - from + 1 }, (_, i) => part(before, from + i, from + i + size));
 }
 
+/** The box after words that stand in it already were pasted into it again: a copy of what the person typed there is as much theirs. Only a
+ * whole word or more counts, and only when every place that reads so was typed; none for any other paste. */
+function copiedWithin({ box, cut }: Kept, next: string): Marked | null {
+  const { start, end } = alike(box.text, next);
+  const put = next.slice(start, next.length - end);
+  const words = put.trim();
+  if (words.length < LEAST_COPIED) return null;
+  let places = 0;
+  for (let at = box.text.indexOf(words); at >= 0; at = box.text.indexOf(words, at + 1)) {
+    places += 1;
+    if (places > MOST_PLACES || box.marks.slice(at, at + words.length).includes(BROUGHT)) return null;
+  }
+  // What was just taken out of it counts as standing in it, whatever the browser did to the space around it.
+  const taken = cut.length > 0 && cut.every((c) => c.text.trim() === words && !c.marks.includes(BROUGHT));
+  if (places === 0 && !taken) return null;
+  return joined(part(box, 0, start), typedText(put), part(box, box.text.length - end));
+}
+
 /** The box after what was cut from it was pasted back unchanged, in the place of a selection or not; none when `next` is no such paste. */
 function pastedBack(kept: Kept, next: string): Marked | null {
   const { box, cut } = kept;
@@ -242,16 +272,20 @@ function pastedBack(kept: Kept, next: string): Marked | null {
   return agreed(found);
 }
 
+/** What takes words out of a box to put them somewhere, and what puts words in from somewhere: by the keys or menu, or by dragging. */
+const TAKEN_OUT = new Set(["deleteByCut", "deleteByDrag"]);
+const PUT_IN = new Set(["insertFromPaste", "insertFromDrop"]);
+
 /** The box after a change, with what it held before in mind. An undo or a redo that returns it to an earlier state brings back that
- * state's marks, and words cut from it and pasted back unchanged keep theirs. Anything else is as `changed` says, so whatever else is
+ * state's marks, and words cut or copied from it and pasted back unchanged, or dragged to another place in it, keep theirs. Anything else is as `changed` says, so whatever else is
  * brought in counts as brought in, a paste put back by an undo among it; where it can't be told, it is brought in. */
 export function after(kept: Kept, next: string, kind?: string): Kept {
   const before = kept.box;
-  const known = kind === "historyUndo" || kind === "historyRedo" ? heldBefore(kept, next) : kind === "insertFromPaste" ? pastedBack(kept, next) : null;
+  const known = kind === "historyUndo" || kind === "historyRedo" ? heldBefore(kept, next) : PUT_IN.has(kind ?? "") ? (pastedBack(kept, next) ?? copiedWithin(kept, next)) : null;
   const box = known ?? changed(before, next, kind);
   const { start, end } = known ? { start: 0, end: 0 } : alike(before.text, next);
   const step = { start, added: next.length - start - end, removed: part(before, start, before.text.length - end) };
-  return { box, steps: [...kept.steps, step], cut: kind === "deleteByCut" ? cutFrom(before, next) : kept.cut };
+  return { box, steps: [...kept.steps, step], cut: TAKEN_OUT.has(kind ?? "") ? cutFrom(before, next) : kept.cut };
 }
 
 export interface OwnWords {

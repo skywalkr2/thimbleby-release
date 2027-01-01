@@ -130,15 +130,22 @@ test("the mark of a paused to-do wraps inside its row at every width, with a spa
       await page.locator("main").getByRole("button", { name: new RegExp(`^${made.waits_on}`) }).first().click();
       await expect(page.locator("[data-detail-pane]")).toContainText(made.waits_on);
     } else await expect(page.locator("main :is([data-row], [data-cursor-row], [data-line-key], [data-definition]):visible").first(), view).toBeVisible();
-    // The paused are among what waits on others, which opens as a list of its own.
-    if (view === "work/open") await page.getByRole("button", { name: /^Show \d+ more waiting on others/ }).click();
     let most = 0;
-    for (const width of WIDTHS) {
-      await page.setViewportSize({ width, height: 860 });
-      await settled(page);
-      const { faults, n } = await marks(`${view} at ${width}px`);
-      found.push(...faults);
-      most = Math.max(most, n);
+    // The paused are among what waits on others, which is past the first page of To-dos: every page of a list is measured.
+    const next = page.getByRole("button", { name: "Next page" });
+    for (let at = 1; ; at++) {
+      for (const width of WIDTHS) {
+        await page.setViewportSize({ width, height: 860 });
+        await settled(page);
+        const { faults, n } = await marks(`${view}, page ${at}, at ${width}px`);
+        found.push(...faults);
+        most = Math.max(most, n);
+      }
+      if (view !== "work/open" || (await next.count()) === 0 || !(await next.isEnabled())) break;
+      // The details a narrow window drew over the list stand beside it again in a wide one.
+      await page.setViewportSize({ width: 1440, height: 860 });
+      await page.waitForFunction(() => !(history.state as { backCloses?: number } | null)?.backCloses);
+      await next.click();
     }
     seen.push(`${view}: ${most}`);
   }
@@ -203,7 +210,11 @@ test("a week of ten deliveries says how many it holds and what is in each before
   await expect(summary).toContainText(/\d+ deliver(y|ies)/);
   await page.getByRole("tab", { name: "Timeline" }).click();
   await screenReady(page);
-  await expect(page.getByRole("list", { name: "Key" })).toContainText("Arrived");
+  // The parcels' lane is busy, so its week is a count; open, it lists them, and the key names the mark of those that have arrived.
+  const thisWeek = page.getByRole("button", { name: /things in the week of .*delivery/ }).first();
+  await thisWeek.click();
+  await expect(page.locator("main [data-week-open] [data-item-key] [data-shape='done']").first()).toBeVisible();
+  await expect(page.getByRole("list", { name: "Key" })).toContainText(/arrived/i);
   expect((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))).toBeLessThanOrEqual(0);
 });
 

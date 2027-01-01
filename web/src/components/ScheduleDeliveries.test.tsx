@@ -106,6 +106,8 @@ test("the schedule screen shows a delivery's range, carrier, Track link and Arri
     slot: "all_day",
     days: [date],
     kind: "delivery",
+    state: "open",
+    in_project: false,
   });
   fakeApi({
     "GET schedule": (_body, query) => ({

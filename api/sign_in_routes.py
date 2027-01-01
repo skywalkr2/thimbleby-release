@@ -4,6 +4,8 @@ signing out."""
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
 import os
 import secrets
@@ -38,6 +40,19 @@ from engine.sign_in_sources import not_read, refused_accounts, sign_in_of, start
 from engine.storage import Store
 from engine.worker import Worker
 from engine.workspace import Workspace
+
+#: How the page that ends a sign-in in the person's own browser looks: the app's paper, ink and card, in light and dark,
+#: in type every computer has, since that page loads nothing.
+AWAY_STYLE = (
+    ":root{color-scheme:light dark;--canvas:#f6f0e6;--card:#fffcf7;--line:#e8dfd0;--ink:#171717;--soft:#57534e}"
+    "@media(prefers-color-scheme:dark){:root{--canvas:#120f0e;--card:#1a1716;--line:#322c29;--ink:#f4f4f2;--soft:#aaaead}}"
+    "body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--canvas);color:var(--ink);"
+    "font:16px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif}"
+    "main{box-sizing:border-box;width:min(440px,calc(100% - 32px));padding:32px;background:var(--card);"
+    "border:1px solid var(--line);border-radius:12px}"
+    "h1{margin:0 0 8px;font:600 28px/1.2 Georgia,'Times New Roman',serif}p{margin:0;color:var(--soft)}"
+    ".app{margin:0 0 20px;font:600 18px/1.3 Georgia,'Times New Roman',serif;color:var(--ink)}"
+)
 
 log = logging.getLogger(__name__)
 
@@ -324,11 +339,21 @@ def build_sign_in_router(ws: Workspace, cfg: Config, store: Store, worker: Worke
         outcomes[ticket] = (time.monotonic(), result)
         key = "sign_in.away.done" if result.outcome == "done" else "sign_in.away.not_done"
         heading, rest = escape(word(cfg, key), quote=False), escape(word(cfg, "sign_in.away.back"), quote=False)
+        app_name = escape(word(cfg, "sign_in.away.app"), quote=False)
         page = (
             '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-            f"<title>{heading}</title></head><body><h1>{heading}</h1><p>{rest}</p></body></html>"
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f"<title>{heading}</title><style>{AWAY_STYLE}</style></head>"
+            f'<body><main><p class="app">{app_name}</p><h1>{heading}</h1><p>{rest}</p></main></body></html>'
         )
-        return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        # The one style on the page is allowed by its hash; nothing else can load or run there.
+        digest = base64.b64encode(hashlib.sha256(AWAY_STYLE.encode()).digest()).decode()
+        headers = {
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": f"default-src 'none'; style-src 'sha256-{digest}'; frame-ancestors 'none'",
+        }
+        return HTMLResponse(page, headers=headers)
 
     def go_back(query: str) -> HTMLResponse:
         """A page that takes the person back into the app. The page it gives is the app's own address, where the

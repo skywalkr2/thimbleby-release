@@ -24,9 +24,12 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from engine import act_run, acts, answer_hold, asked_again, document_author, provenance, sides, todo_changes
+from engine import act_run, acts, answer_hold, asked_again, document_author, promises, provenance, sides, todo_changes
+from engine.action_reads import STILL_TO_DO
+from engine.clock import is_clock_12, on_their_clock
 from engine.config.schema import WEEKDAYS
-from engine.local_day import asked_at
+from engine.firm_due import firm_due
+from engine.local_day import asked_at, maybe_day, zone_of
 from engine.names import PacketPeople, People
 from engine.scope import stance_of
 from engine.storage import ConflictError, StoreError, WriteContext
@@ -88,12 +91,11 @@ def goals_on_sides(
     if not strict and len(sides.side_ids(view, cfg)) < 2:
         return goals
     found = plan_of(view, person, week)
-    offer = (found.data.get("goals_offer") or []) if found is not None else []  # no plan yet: nothing was offered
-    from_record = {_words_key(o["words"]): o.get("source") for o in offer}
+    from_record = _from_record(view, cfg, found)
     kept = []
     for goal in goals:
         record_id = from_record.get(_words_key(goal))
-        record = _record_by_id(view, record_id) if record_id else None
+        record = record_of(view, record_id)
         if record is None or sides.side_of_item(view, cfg, record) not in wanted:
             continue
         kept.append(goal)
@@ -107,12 +109,114 @@ def unplaced_goals(view: Any, cfg: Any, person: str | None, week: date) -> int:
     if len(sides.side_ids(view, cfg)) < 2:
         return 0
     found = plan_of(view, person, week)
-    from_record = {_words_key(o["words"]): o.get("source") for o in (found.data.get("goals_offer") or [])}
+    from_record = _from_record(view, cfg, found)
     return sum(1 for goal in goals if not from_record.get(_words_key(goal)))
 
 
-def _record_by_id(view: Any, record_id: str) -> Any | None:
+def _from_record(view: Any, cfg: Any, plan: Any | None) -> dict[str, str | None]:
+    """The record each offered goal was built from, by the words it was offered in and those it is shown in now."""
+    found: dict[str, str | None] = {}
+    for goal in (plan.data.get("goals_offer") or []) if plan is not None else []:  # no plan yet: nothing was offered
+        for words in (_offer_words(view, cfg, goal), goal["words"]):
+            found[_words_key(words)] = goal.get("source")
+    return found
+
+
+def _offer_words(view: Any, cfg: Any, goal: dict[str, Any]) -> str:
+    """An offered goal's words as they stand now: the record's own once it was reworded since, with any time in them on
+    the person's clock."""
+    record = record_of(view, goal.get("source"))
+    before, words = goal.get("source_words"), str(goal["words"])
+    if record is not None and before:
+        now = named(record)
+        # One whose day moved is said in the record's own words too: the offer's may name the day it had.
+        if now and (now != before or _moved_to(record, goal, cfg) is not None):
+            words = now[:GOAL_LIMIT]
+    return on_their_clock(words, is_clock_12(cfg))
+
+
+def named(record: Any) -> str:
+    """What a to-do, promise or calendar entry is called, on one line."""
+    return " ".join(str(record.data.get("text") or record.data.get("title") or "").replace("|", "/").split())
+
+
+def offered_now(view: Any, cfg: Any, plan: Any, last: date) -> list[tuple[str, str | None]]:
+    """The goals offered for a week that still stand, each as its words and the record it was built from. One whose
+    record is finished, dropped or called off, or that was moved past the week's `last` day, is no longer
+    offered."""
+    kept = []
+    for goal in plan.data.get("goals_offer") or []:
+        source = goal.get("source")
+        record = record_of(view, source)
+        if record is not None and _over(record, last):
+            continue
+        kept.append((_offer_words(view, cfg, goal), source))
+    return kept
+
+
+@dataclass(frozen=True)
+class Change:
+    """What became of the to-do or calendar entry a goal came from: it was finished, is no longer needed, or moved to
+    another day (`day`)."""
+
+    state: str
+    day: date | None = None
+
+
+def changes(view: Any, cfg: Any, plan: Any | None, goals: list[str]) -> dict[str, Change]:
+    """For each of these goals whose to-do or entry changed since it was offered, what changed, by the goal's words."""
+    found: dict[str, Change] = {}
+    offered = {}
+    for goal in (plan.data.get("goals_offer") or []) if plan is not None else []:
+        for words in (
+            goal["words"],
+            on_their_clock(str(goal["words"]), is_clock_12(cfg)),
+            _offer_words(view, cfg, goal),
+        ):
+            offered[_words_key(words)] = goal
+    for words in goals:
+        goal = offered.get(_words_key(words))
+        record = record_of(view, goal.get("source")) if goal is not None else None
+        if record is None:
+            continue
+        status = record.data.get("status") if record.kind == "action" else None
+        if status == "done":
+            found[words] = Change("done")
+        elif (status is not None and status not in STILL_TO_DO) or _called_off(record):
+            found[words] = Change("dropped")
+        elif (day := _moved_to(record, goal, cfg)) is not None:
+            found[words] = Change("moved", day)
+    return found
+
+
+def day_of(record: Any, cfg: Any) -> date | None:
+    """The day a to-do is due or a calendar entry starts, where the person is."""
+    if record.kind == "action":
+        return firm_due(record.data)
+    return maybe_day(record.data.get("start"), zone_of(cfg))
+
+
+def _moved_to(record: Any, goal: dict[str, Any], cfg: Any) -> date | None:
+    """The day a goal's record has now, when that isn't the day it had as the goal was offered."""
+    before, now = goal.get("source_day"), day_of(record, cfg)
+    return now if before and now is not None and now.isoformat() != str(before) else None
+
+
+def _called_off(record: Any) -> bool:
+    return bool(record.data.get("cancelled") or record.data.get("dropped"))
+
+
+def _over(record: Any, last: date) -> bool:
+    if record.kind == "action":
+        day = firm_due(record.data)
+        return record.data["status"] not in STILL_TO_DO or (day is not None and day > last)
+    return _called_off(record)
+
+
+def record_of(view: Any, record_id: str | None) -> Any | None:
     """A record of any kind from its id (`ACT-3`), or None."""
+    if not record_id:
+        return None
     from engine.learn import kind_of_id
     from engine.records import REGISTRY
 
@@ -502,7 +606,8 @@ def facts(store: Any, cfg: Any, now: datetime) -> str:
             ahead.append(f"{_marked(d['text'])} (due {day.isoformat()})")
         if not mine and pm in (d.get("promised_to") or []):
             owner = ", ".join(people.name(o["person"]) for o in d.get("owners") or [] if o.get("person"))
-            waiting.append(f"{owner}: {_marked(d['text'])}" + (f" (due {day.isoformat()})" if day else ""))
+            said = "" if promises.promised(d) else " (asked for, not promised)"
+            waiting.append(f"{owner}: {_marked(d['text'])}" + (f" (due {day.isoformat()})" if day else "") + said)
     deciding = [
         _marked(q.data["title"])
         for q in view.list("question")
@@ -521,7 +626,7 @@ def facts(store: Any, cfg: Any, now: datetime) -> str:
         "Finished in the last seven days:\n" + "\n".join(f"- {x}" for x in done) if done else "",
         "Dates that moved in the last seven days:\n" + "\n".join(f"- {x}" for x in moved) if moved else "",
         "Promised for this week:\n" + "\n".join(f"- {x}" for x in ahead) if ahead else "",
-        "Promised to the person by others:\n" + "\n".join(f"- {x}" for x in waiting) if waiting else "",
+        "What others have to do for the person:\n" + "\n".join(f"- {x}" for x in waiting) if waiting else "",
         "Decisions waiting on the person:\n" + "\n".join(f"- {x}" for x in deciding) if deciding else "",
         "Goals the person confirmed for the week:\n" + "\n".join(f"- {_marked(x)}" for x in goals) if goals else "",
     ]

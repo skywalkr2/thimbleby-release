@@ -195,10 +195,10 @@ test("a lane's name is shown whole: it wraps, and no rule cuts it to a number of
   expect(name).not.toMatch(/line-clamp|text-overflow|nowrap/);
 });
 
-test("a to-do or promise on the Timeline and in its key is an open round ring, never a square and never a check", () => {
+test("a to-do on the Timeline and in its key is an open round ring, never a square and never a check", () => {
   const rules = readFileSync(join(__dirname, "ScheduleTimeline.module.css"), "utf8");
-  const square = rules.split("\n").filter((line) => /data-shape="square"\]/.test(line)).join("\n");
-  expect(square).toMatch(/border-radius: var\(--radius-full\)/);
+  const ring = rules.split("\n").filter((line) => /data-shape="todo"\]/.test(line)).join("\n");
+  expect(ring).toMatch(/border-radius: var\(--radius-full\)/);
   // An open ring reads as a thing to do, not as already ticked (S-1650).
-  expect(square).not.toMatch(/::after/);
+  expect(ring).not.toMatch(/::after/);
 });

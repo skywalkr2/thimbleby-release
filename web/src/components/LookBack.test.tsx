@@ -98,8 +98,47 @@ test("a mail source taken in quietly says the day before which it was not looked
   const note = await screen.findByText(`Mail from before ${day("2026-10-05")} has not been read yet`);
   expect(note.getAttribute("data-coverage")).toBe("looked");
   expect(note.closest("[data-coverage-line]")).not.toBeNull();
-  // Today's header only says it; the way to look further back is on the source's own page.
-  expect(screen.queryByRole("button", { name: /Look further back/ })).toBeNull();
+  // Beside it stands the way to read it (S-3237), which goes to the source's own look further back.
+  expect(screen.getByRole("link", { name: "Read older mail" })).toHaveAttribute("href", expect.stringContaining("connections"));
+});
+
+test("Read older mail opens that source's look further back on Connections, with the cursor on its list, and reads nothing by itself (S-3237)", async () => {
+  const user = userEvent.setup();
+  const sources = [mail({ id: "a", label: "Inbox", account: "ana@example.com" }), mail({ id: "b", label: "Sent mail", account: "gideon@example.com", looked_back_to: "2026-10-12" })];
+  const calls = routes(sources);
+  renderApp(
+    <>
+      <CoverageLine />
+      <Sources onAsk={() => {}} />
+    </>,
+  );
+  expect(await screen.findAllByRole("link", { name: /^Read older mail of/ })).toHaveLength(2);
+  await waitFor(() => expect(document.querySelectorAll("[data-source-row]")).toHaveLength(2));
+  await user.click(screen.getByRole("link", { name: "Read older mail of gideon@example.com" }));
+  const form = await screen.findByRole("group", { name: "Look further back in Sent mail" });
+  await waitFor(() => expect(within(form).getByLabelText("How much further")).toHaveFocus());
+  expect(form.closest("[hidden]")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Look further back in Inbox" })).toBeNull();
+  expect(calls.filter((c) => c.route.startsWith("POST"))).toEqual([]);
+});
+
+test("older mail that is being read, or can't be, says so and has no button; one that is held has only its words (S-3237)", async () => {
+  const from = day("2026-10-05");
+  header([mail({ older_read: { kind: "reading", at: null, gave_up: false, taken: 40, tries: 0, about: null } })]);
+  expect(await screen.findByText(`Mail from before ${from} is being read now`)).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /Read older mail/ })).toBeNull();
+  cleanup();
+  header([mail({ look_back_choices: [] })]);
+  expect(await screen.findByText(`Mail is read from ${from} on; this connection has no way to ask for older mail`)).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /Read older mail/ })).toBeNull();
+  cleanup();
+  header([mail({ reading: { phase: "held", why: "limit" } as never })]);
+  expect(await screen.findByText(`Mail from before ${from} has not been read yet`)).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /Read older mail/ })).toBeNull();
+  cleanup();
+  // A read that ran out of tries is not being read: it can be asked for again.
+  header([mail({ older_read: { kind: "outage", at: null, gave_up: true, taken: 40, tries: 9, about: null } })]);
+  expect(await screen.findByRole("link", { name: "Read older mail" })).toBeInTheDocument();
 });
 
 test("two mailboxes that were not looked at before the same day say it once, and ones with different days say each day once", async () => {
@@ -221,6 +260,8 @@ test("when the source doesn't reach that far back the answer says where its mail
   await lookFurtherBack(user);
   await user.selectOptions(await screen.findByRole("combobox", { name: "How much further" }), "365");
   expect(await screen.findByText(new RegExp(`Only mail from ${day("2026-09-29")} is available to read\\.`))).toBeInTheDocument();
+  // The items start on the oldest day there is, never on a day that has no mail (S-3122).
+  expect(screen.getByText(new RegExp(`items from ${day("2026-09-29")} on`))).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Look back" }));
   expect(await screen.findByText(new RegExp(`Taking in 2 older items from Work mail\\. Only mail from ${day("2026-09-29")} is available to read\\.`))).toBeInTheDocument();
 });
@@ -243,7 +284,7 @@ test("a cost is written 'about X, at most Y', and 'at most' is left out when the
   expect(costWords({ estimate_usd: 1.4, estimate_max_usd: 5.2, unpriced: 3 }, estimate, t, money, undefined, true)).toBe("About $1.40 for the priced work, at most $5.20 for that work. The rest uses your plan's allowance.");
   expect(costWords({ estimate_usd: 5.2, estimate_max_usd: 5.2, unpriced: 0 }, estimate, t, money)).toBe("About $5.20 in all.");
   expect(costWords({ estimate_usd: 5.201, estimate_max_usd: 5.204, unpriced: 0 }, estimate, t, money)).toBe("About $5.20 in all.");
-  expect(costWords({ estimate_usd: 1.4, estimate_max_usd: 5.2, unpriced: 0, capped: true }, estimate, t, money)).not.toContain("at most");
+  expect(costWords({ estimate_usd: 1.4, estimate_max_usd: 5.2, unpriced: 0, capped: true }, estimate, t, money)).toBe("At least $1.40 in all.");
 });
 
 test("a most above the day's stop names the stop, and a most under it does not", () => {

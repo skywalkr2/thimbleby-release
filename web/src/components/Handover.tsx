@@ -53,6 +53,17 @@ export function Handover(props: { onBack?: () => void }) {
   const check = useMutation({ mutationFn: () => api.checkSyncNow(), onSuccess: refresh });
   const failure = choose.error ?? changeMind.error ?? check.error;
   const busy = choose.isPending || changeMind.isPending;
+  const restartNow = (variant?: "primary") =>
+    status.data?.can_restart && (
+      <Button variant={variant} disabled={restart.busy || restart.waiting} onClick={() => void restart.now()}>
+        {t("restart.now")}
+      </Button>
+    );
+  const unchoose = (
+    <Button disabled={busy} onClick={() => changeMind.mutate()}>
+      {t("handover.change_mind")}
+    </Button>
+  );
   return (
     <section className="panel-section" aria-labelledby="handover-title">
       <PageHeader
@@ -98,17 +109,32 @@ export function Handover(props: { onBack?: () => void }) {
           <p className="problem-note" role="alert">
             {t("handover.unreadable_why", { problem: view.problem })}
           </p>
-          <p className="hint">{t("handover.unreadable_next")}</p>
-          <Actions align="start">
-            <ButtonLink variant="primary" href={viewHref("settings/backups")}>
-              {t("handover.unreadable_settings")}
-            </ButtonLink>
-            {status.data?.can_restart && (
-              <Button disabled={restart.busy || restart.waiting} onClick={() => void restart.now()}>
-                {t("restart.now")}
-              </Button>
-            )}
-          </Actions>
+          {view.chosen === "here" ? (
+            <div className={styles.chosen} role="status" data-handover-keep="chosen">
+              <p>{t("handover.chosen_here")}</p>
+              <p className="hint">{t(status.data && !status.data.can_restart ? "handover.chosen_manual" : "handover.chosen_note")}</p>
+              <Actions align="end">{restartNow("primary")}{unchoose}</Actions>
+            </div>
+          ) : (
+            <>
+              <p className="hint">{t("handover.unreadable_next")}</p>
+              <Actions align="start">
+                <ButtonLink variant="primary" href={viewHref("settings/backups")}>
+                  {t("handover.unreadable_settings")}
+                </ButtonLink>
+                {restartNow()}
+              </Actions>
+              <ul className={styles.choices} data-handover-keep="">
+                <Choice label={t("handover.keep_here_copy")} what={t("handover.unreadable_keep")} disabled={busy} onChoose={() => choose.mutate("here")} />
+              </ul>
+            </>
+          )}
+        </div>
+      ) : view.state === "newer" ? (
+        <div className={styles.elsewhere} data-handover-newer="">
+          <p>{view.computer ? t("handover.came", { computer: view.computer }) : t("handover.came_unknown")}</p>
+          <p className="hint">{t(status.data && !status.data.can_restart ? "handover.came_manual" : "handover.came_next")}</p>
+          <Actions align="start">{restartNow("primary")}</Actions>
         </div>
       ) : view.state === "elsewhere" ? (
         <Elsewhere view={view} />
@@ -128,16 +154,7 @@ export function Handover(props: { onBack?: () => void }) {
             <div className={styles.chosen} role="status">
               <p>{t(view.chosen === "folder" ? "handover.chosen_folder" : "handover.chosen_here")}</p>
               <p className="hint">{t(status.data && !status.data.can_restart ? "handover.chosen_manual" : "handover.chosen_note")}</p>
-              <Actions align="end">
-                {status.data?.can_restart && (
-                  <Button variant="primary" disabled={restart.busy || restart.waiting} onClick={() => void restart.now()}>
-                    {t("restart.now")}
-                  </Button>
-                )}
-                <Button disabled={busy} onClick={() => changeMind.mutate()}>
-                  {t("handover.change_mind")}
-                </Button>
-              </Actions>
+              <Actions align="end">{restartNow("primary")}{unchoose}</Actions>
             </div>
           ) : (
             <ul className={styles.choices}>

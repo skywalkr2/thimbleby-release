@@ -47,11 +47,13 @@ from tests import e2e_costs, e2e_monday
 from tests.conftest import DEMO_B, fixture_records
 from tests.e2e_brief_scope import seed_brief_scope
 from tests.e2e_brief_scope import sources as brief_scope_sources
+from tests.e2e_companies import seed_companies
 from tests.e2e_deliveries import seed_delivery
 from tests.e2e_drop_note import ACCOUNT as DROP_NOTE_ACCOUNT
 from tests.e2e_drop_note import SOURCE as DROP_NOTE_SOURCE
 from tests.e2e_drop_note import seed_drop_note
 from tests.e2e_evidence import seed_evidence
+from tests.e2e_for_today import set_for_today
 from tests.e2e_home import use_home
 from tests.e2e_just_me import seed_first_go, seed_just_me, seed_personal_evening, the_person
 from tests.e2e_mac_screens import seed_mac_screens
@@ -59,6 +61,7 @@ from tests.e2e_many_mails import seed_many_mails
 from tests.e2e_many_sides import seed_many_sides
 from tests.e2e_meetings import seed_meetings
 from tests.e2e_one_name import seed_one_name
+from tests.e2e_one_schedule import seed_one_schedule
 from tests.e2e_quality import seed_found_promises
 from tests.e2e_repeating import seed_repeating
 from tests.e2e_repeating import sources as repeating_sources
@@ -66,6 +69,7 @@ from tests.e2e_review_r3 import seed_review_r3
 from tests.e2e_review_r4 import seed_review_r4
 from tests.e2e_sides import calendar_sources, seed_more_clashes, seed_sides, seed_views
 from tests.e2e_sides import names as side_names
+from tests.e2e_upgraded import upgrade
 from tests.e2e_waiting import news_arrives, seed_waiting
 from tests.e2e_worst_case import ACCOUNTS, seed_worst_case, sign_in_in_background, start_services
 from tests.e2e_worst_case import seed_sides as seed_worst_sides
@@ -746,6 +750,12 @@ def main() -> None:
         "/__e2e/repeating says what was seeded",
     )
     parser.add_argument(
+        "--for-today",
+        action="store_true",
+        help="make the workspace as --just-me does; POST /__e2e/for-today puts the to-dos it is given on Today in "
+        "place of the ones it put there before, for the check of the person's own to-dos for today",
+    )
+    parser.add_argument(
         "--one-name",
         action="store_true",
         help="make the workspace as --just-me does, add a business as setup adds it, and seed one first name in a mail "
@@ -753,11 +763,29 @@ def main() -> None:
         "/__e2e/one-name says what was seeded",
     )
     parser.add_argument(
+        "--one-schedule",
+        action="store_true",
+        help="make the workspace as --just-me does, add a business as setup adds it, and seed a week with nothing at a "
+        "set time, an empty week and a full one; /__e2e/one-schedule says which days they start on",
+    )
+    parser.add_argument(
+        "--companies",
+        action="store_true",
+        help="make the workspace as --just-me does, add a business as setup adds it, and seed a company the person "
+        "wrote to, somebody who works there, and work on no side; /__e2e/companies says what was seeded",
+    )
+    parser.add_argument(
         "--mac-screens",
         action="store_true",
         help="with --worst-case: projects inside a side (one with nothing but a name), to-dos paused on a person with "
         "a long reason and a week of ten deliveries, for the walk of the screens in the engine of the Mac app's "
         "window; /__e2e/mac-screens says what was seeded",
+    )
+    parser.add_argument(
+        "--upgraded",
+        action="store_true",
+        help="make the workspace as --just-me does, as a version before this one left it, with the app just updated to "
+        "the newest version that has highlights; POST /__e2e/upgraded updates it again, so nobody has looked yet",
     )
     args = parser.parse_args()
     if args.clock_at:
@@ -792,7 +820,11 @@ def main() -> None:
         or args.sides
         or args.brief_scope
         or args.one_name
+        or args.companies
+        or args.one_schedule
         or args.repeating
+        or args.for_today
+        or args.upgraded
         or args.many_sides
         or args.review_r3
         or args.review_r4
@@ -814,6 +846,8 @@ def main() -> None:
         keep_walkthrough(ws, closed=True)
     else:
         ws = init_workspace(tmp / "ws", template=DEMO_B, git=False, history=True)
+    if args.upgraded:
+        upgrade(ws)
     (tmp / "offsite").mkdir(exist_ok=True)
     keep_secret(ws, "backup-key", "e2e-backup-key-not-a-real-secret", forever=True)
     worst_outcome: dict = {"signed_in": [], "error": "not started"}
@@ -1083,8 +1117,10 @@ def main() -> None:
     mac_screens = None
     monday = None
     one_name = None
-    makes_sides = args.sides or args.brief_scope or args.many_sides or args.monday or args.one_name
-    if makes_sides or args.review_r3 or args.review_r4 or args.worst_case:
+    company = None
+    one_schedule = None
+    makes_sides = args.sides or args.brief_scope or args.many_sides or args.monday or args.one_name or args.companies
+    if makes_sides or args.one_schedule or args.review_r3 or args.review_r4 or args.worst_case:
         from starlette.testclient import TestClient
 
         # The sides are made through the setup route, as setup makes them, so the running app takes them in at once.
@@ -1094,6 +1130,8 @@ def main() -> None:
             sided["more_clashes"] = seed_more_clashes(store)
         scoped = seed_brief_scope(client, store, cfg) if args.brief_scope else None
         one_name = seed_one_name(client, store, cfg) if args.one_name else None
+        company = seed_companies(client, store, cfg) if args.companies else None
+        one_schedule = seed_one_schedule(client, ws, store, cfg) if args.one_schedule else None
         monday = e2e_monday.seed_monday(client, store) if args.monday else None
         many_sided = seed_many_sides(client) if args.many_sides or args.review_r3 or args.review_r4 else None
         if args.worst_case:
@@ -1513,12 +1551,34 @@ def main() -> None:
         """What the first name in two messages is seeded as."""
         return JSONResponse(one_name or {})
 
+    async def with_one_schedule(_request):
+        """The weeks the one schedule is seeded with, and what stands in them."""
+        return JSONResponse(one_schedule or {})
+
+    async def with_companies(_request):
+        """What the company the person deals with and the work on no side are seeded as."""
+        return JSONResponse(company or {})
+
     async def with_monday(_request):
         """What the Monday journey's records are, and what the stand-in channel was handed."""
         sent = (
             [{"parts": a.parts, "to": [r.address for r in a.recipients]} for a, _ in acts[0].delivered] if acts else []
         )
         return JSONResponse({"enabled": monday is not None, **(monday or {}), "delivered": sent})
+
+    for_today: list[str] = []
+
+    async def upgraded_again(_request):
+        """The app was updated once more: what's new hasn't been looked at."""
+        version = upgrade(ws)
+        app.state.events.changed()
+        return JSONResponse({"version": version})
+
+    async def put_for_today(request):
+        """Put these to-dos on Today in place of the ones put there before."""
+        for_today[:] = set_for_today(app.state.store, cfg, await request.json(), for_today)
+        app.state.events.changed()
+        return JSONResponse({"actions": for_today})
 
     async def with_repeating(_request):
         """What the repeating meetings are called."""
@@ -1593,8 +1653,12 @@ def main() -> None:
             Route("/__e2e/sent-to-ai", with_sent_to_ai),
             Route("/__e2e/brief-scope", with_brief_scope),
             Route("/__e2e/one-name", with_one_name),
+            Route("/__e2e/companies", with_companies),
+            Route("/__e2e/one-schedule", with_one_schedule),
             Route("/__e2e/monday", with_monday),
             Route("/__e2e/repeating", with_repeating),
+            Route("/__e2e/upgraded", upgraded_again, methods=["POST"]),
+            Route("/__e2e/for-today", put_for_today, methods=["POST"]),
             Route("/__e2e/many-sides", with_many_sides),
             Route("/__e2e/worst-case", with_worst_case),
             Route("/__e2e/mac-screens", with_mac_screens),

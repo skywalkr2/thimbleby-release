@@ -339,6 +339,10 @@ def resolve(
     def named(concept: str, text: str) -> bool:
         return text in words[concept] or text.removeprefix("the ") in words[concept]
 
+    # Words that only add force ("the very end of the week") are read past, and two common slips are read right.
+    forceful = "|".join(re.escape(w) for w in sorted(words["emphasis"], key=len, reverse=True)) or "(?!)"
+    value = " ".join(re.sub(rf"\b(?:{forceful})\b", " ", value).split())
+    value = re.sub(r"\bend fo\b", "end of", re.sub(r"\bteh\b", "the", value))
     # Common short forms read as their full words.
     value = re.sub(r"\b(?:eod|cob)\b", "end of day", value)
     value = re.sub(
@@ -402,8 +406,18 @@ def resolve(
     markers = sorted({_plain(w) for w in before_words if w.strip()}, key=len, reverse=True)
     lead_before = next((w for w in markers if value.startswith(w + " ")), None)
     named_date = value[len(lead_before) :].lstrip() if lead_before else ""
-    if lead_before and _MONTH_WORD.search(named_date) and _END_OF_MONTH.fullmatch(named_date):
-        value = named_date  # "before the end of January" is January's last day, as "by the end of January" is
+    if lead_before and re.match(r"(?:the )?end of ", named_date):
+        value = named_date  # "before the end of the week" is that week's last working day, as "by the end of" it is
+    elif lead_before and named("next_week", named_date) and today.weekday() > max(weekdays):
+        return single(
+            monday + timedelta(days=6),
+            "The last day before next week, said on a weekend, so the week that follows may be meant.",
+            exact=False,
+        )
+    elif lead_before and (
+        named("next_week", named_date) or named("this_weekend", re.sub(r"^the ", "this ", named_date))
+    ):
+        value = "end of the week"
     elif lead_before and _MONTH_WORD.search(named_date):
         if match := re.fullmatch(r"(?:the )?([a-z]+)\.?(?: (\d{4}))?", named_date):
             month = MONTH_NUMBERS.get(match[1])
@@ -685,8 +699,12 @@ def resolve(
         "end of week",
         "by end of the week",
         "by the end of the week",
+        "end of this week",
         "end of next week",
         "end of the next week",
+        "the end of this week",
+        "the end of next week",
+        "the end of the next week",
     }:
         day = monday + timedelta(days=weekdays[-1] + 7 * int("next" in value))
         if day < today:

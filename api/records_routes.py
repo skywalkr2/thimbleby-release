@@ -109,7 +109,7 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
             )
         try:
             ops = unfiled_module.file_ops(view, [(i.kind, i.id, i.read_version) for i in body.items], body.project)
-            cs_id = apply_as_person(store, cfg, ops, "Filed under a project on screen")
+            cs_id = apply_as_person(store, cfg, ops, "Filed under a project")
         except (StoreError, ValueError) as err:
             raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         events.wrote()
@@ -353,7 +353,7 @@ def build_records_router(ws: Workspace, cfg: Config, store: Store, events: Event
         """Keep an area the assistant offered: start it under the personal project and file its items under it, as the
         person's own edits with Undo (two changes, filing first)."""
         try:
-            kept = areas.keep(store, cfg, body.offer, body.name)
+            kept = areas.keep(store, cfg, body.offer, body.name, body.side)
         except (StoreError, ValueError) as err:
             raise HTTPException(status_code=409, detail=refusal_words(err)) from None
         offer_mail.settle(store, cfg, worker.now())  # the mail that waited with it is read, filed under the area

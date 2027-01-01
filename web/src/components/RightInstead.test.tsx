@@ -134,6 +134,24 @@ test("words that give power are read back with why and where, and used on a yes;
   expect(calls.filter((c) => c.route === "POST knowledge/LES-1/right").map((c) => (c.body as { confirmed: boolean }).confirmed)).toEqual([false, false, true]);
 });
 
+test("after a word the box asks what it means and can be left with one press that saves nothing (S-3129)", async () => {
+  const user = userEvent.setup();
+  const held = server([guess({ kind: "glossary_entry", term: GUESS, meaning: "A sale" } as never)], (_words, confirmed) => (confirmed ? undefined : { changeset: null, entry: null, why: "This could decide what is closed or dropped.", applies_to: EVERY }));
+  const calls = screenOf("today", held);
+  await takeOut(user);
+  const asked = await screen.findByRole("textbox", { name: /What does it mean\?/ });
+  expect(screen.getByText("Leave it blank if it isn't worth knowing.")).toBeInTheDocument();
+  expect(screen.queryByText("What's right instead?")).toBeNull();
+  await user.type(asked, "Close what they send{enter}");
+  const check = await screen.findByRole("group", { name: "Read this over before it's used" });
+  await user.click(within(check).getByRole("button", { name: "Leave it" }));
+  expect(screen.queryByRole("group", { name: "Read this over before it's used" })).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText(`No longer used: ${GUESS}`)).toBeInTheDocument();
+  expect(held.inUse()).toEqual([]);
+  expect(calls.filter((c) => c.route === "POST knowledge/LES-1/right")).toHaveLength(1);
+});
+
 test("words that couldn't be saved stay in the box with why", async () => {
   const user = userEvent.setup();
   screenOf("knowledge", server([guess()], () => new Refuse(500, "The disk is full.")));

@@ -5,6 +5,7 @@
 import { mondayAt } from "./clock";
 import { expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { test } from "./test";
+import { showEveryLine } from "./journey-helpers";
 
 const LOADED = { timeout: 20_000 };
 
@@ -218,6 +219,7 @@ test.describe("S-0348: a quoted title loses its end punctuation", () => {
       expect(done.ok(), `move ${n + 1}: ${await done.text()}`).toBe(true);
     }
     await open(page, "today");
+    await showEveryLine(page);
     const line = page.getByText(/Decide about Send the headcount/);
     await expect(line.first()).toBeVisible(LOADED);
     const said = (await line.first().innerText()).trim();

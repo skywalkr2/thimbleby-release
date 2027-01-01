@@ -22,6 +22,7 @@ from typing import Any
 from engine.intake import part_names
 from engine.mail_addresses import listed, name_and_address
 from engine.names import People
+from engine.origin import read_from_note_alone
 
 # How far into an input its header lines and first meaningful line are looked for.
 _HEAD_CHARS = 4000
@@ -140,7 +141,8 @@ def title_for(
         person, shown = _who(sender, people)
         words = _clean_subject(headers.get("subject", "")) or topic_from()
         return Title("email", person, shown, words, address=_beside(sender, person, shown))
-    return Title("pasted", None, None, topic_from())
+    # Read from the words they typed beside what they pasted, and from nothing else: it is their note.
+    return Title("note" if read_from_note_alone(request, changeset) else "pasted", None, None, topic_from())
 
 
 def went_to(entries: list[str], people: People) -> tuple[str | None, str | None, str | None, int]:

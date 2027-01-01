@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { longDay } from "../lib/dates";
 import type { S } from "../lib/api";
@@ -17,7 +17,7 @@ import { RecordPage } from "./RecordPage";
 const address = (whole: string) => (_: string, el: Element | null) => el?.hasAttribute("data-address") === true && el.textContent === whole;
 const ANA = "Ana Example";
 type Item = S["OpenItemView"];
-const item = (over: Partial<Item> & Pick<Item, "kind" | "id" | "text">): Item => ({ record: "action", quiet: 0, ...over });
+const item = (over: Partial<Item> & Pick<Item, "kind" | "id" | "text">): Item => ({ record: "action", quiet: 0, promised: over.kind.startsWith("promised"), ...over });
 
 const memory = (over: Partial<S["PersonMemoryView"]> = {}): S["PersonMemoryView"] => ({
   person: "PER-2",
@@ -126,6 +126,17 @@ test("the details panel says each fact once: how to reach them, who they are, th
   expect(screen.getAllByText(address("ana@example.com"))).toHaveLength(1);
 });
 
+test("someone who works for the person's own business has it among their details, unless the line under their name says it", async () => {
+  serve({ side: "business", sides: ["PRJ-shop"], org: "ORG-1", org_name: "Shop" });
+  const details = await loaded();
+  expect((await within(details).findByText("Organization")).closest("[data-definition]")!.querySelector("dd")).toHaveTextContent("Shop");
+  cleanup();
+  serve(colleague);
+  const said = await loaded();
+  expect((await screen.findAllByText("customer at Shop")).length).toBeGreaterThan(0);
+  expect(within(said).queryByText("Organization")).toBeNull();
+});
+
 test("Add… lists the kinds of contact detail still missing, and choosing one opens its box in the card, not the form", async () => {
   const user = userEvent.setup();
   serve(friend);
@@ -187,6 +198,18 @@ test("someone from a side of work is asked how you work with them, and can be ma
   expect(await screen.findByText("How you work with them")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: `More actions for ${ANA}` }));
   expect(await screen.findByRole("menuitem", { name: "Mark as left" })).toBeInTheDocument();
+});
+
+test("a to-do only asked for says whom it is for or that they have it to do, never that it was promised (S-3235)", async () => {
+  const user = userEvent.setup();
+  const asked = memory({ promised_to: [item({ kind: "promised_to", id: "ACT-1", text: "Send the cover", promised: false })], promised_by: [item({ kind: "promised_by", id: "ACT-2", text: "Return the contract", promised: false })] });
+  serve(friend, { "GET people/PER-2/memory": () => asked });
+  await loaded();
+  await user.click(await screen.findByRole("button", { name: /^Open items/ }));
+  const open = await screen.findByRole("region", { name: `Open with ${ANA}` });
+  expect(within(open).getByRole("link", { name: "Send the cover" }).closest("li")).toHaveTextContent("for Ana");
+  expect(within(open).getByRole("link", { name: "Return the contract" }).closest("li")).toHaveTextContent("Ana has this to do");
+  expect(open).not.toHaveTextContent(/promised/i);
 });
 
 test("a to-do they were handed says it is theirs to do, and a promise says who promised it; each is listed once", async () => {

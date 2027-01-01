@@ -67,7 +67,7 @@ sources.unreadable.title.one: "Look for the 1 item in {where} that couldn't be r
 sources.unreadable.title.other: "Look for the {count} items in {where} that couldn't be read"
 sources.unreadable.text: "These weren't read, so nothing in them has been looked at: {items}. The rest of {where} was read. Look for them where they are kept, and hand in what matters."
 sources.unreadable.item: "{key} ({reason})"
-sources.unreadable.seen: "one that came up around {seen} ({reason})"
+sources.unreadable.seen: "one without a name, last tried {seen} ({reason})"
 sources.unreadable.named: "{named}, {key} ({reason})"
 sources.unreadable.files.text: "These files weren't read, so nothing in them has been looked at. The rest of {where} was read.\n{groups}"
 sources.unreadable.files.group: "{reason}: {names}."

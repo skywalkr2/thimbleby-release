@@ -52,6 +52,8 @@ export function ConnectionCardView(props: {
   openAtFirst?: boolean;
   /** Grows each time the person is sent here for the choice of how far back to read: the parts open and the choice takes the cursor. */
   older?: number;
+  /** Grows each time the person is sent here for one part of the card, which then has to be seen: the parts open. */
+  shows?: number;
 }) {
   const { t, tn, has } = useWords();
   const act = useAct();
@@ -88,6 +90,11 @@ export function ConnectionCardView(props: {
   const [olderSeen, setOlderSeen] = useState(0);
   if (older !== olderSeen) {
     setOlderSeen(older);
+    setShown(true);
+  }
+  const [showsSeen, setShowsSeen] = useState(0);
+  if ((props.shows ?? 0) !== showsSeen) {
+    setShowsSeen(props.shows ?? 0);
     setShown(true);
   }
   const [confirming, setConfirming] = useState(false);
@@ -211,7 +218,7 @@ export function ConnectionCardView(props: {
             )}
             {menu.length > 0 && (
               <span className={styles.menuHead}>
-                <RowMenu label={accountName} actions={menu} buttonId={menuId} />
+                <RowMenu label={accountName} title={card.sources.length > 0 ? t("connection.menu_whole") : undefined} actions={menu} buttonId={menuId} />
               </span>
             )}
           </div>

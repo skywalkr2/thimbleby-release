@@ -1,5 +1,5 @@
 import { plainTitle, saysDay, setTitleWords, shortTitle, answerTitle, wholeShortTitle, withoutDay } from "./title-dates";
-import { day } from "./dates";
+import { day, holdPresentYear, soonDay } from "./dates";
 
 const DUE = "2026-11-02";
 
@@ -118,6 +118,17 @@ describe("a title that is never left on a cut (S-1262)", () => {
 });
 
 describe("a row that says its day beside its words", () => {
+  beforeEach(() => holdPresentYear(2027));
+  afterEach(() => holdPresentYear(null));
+
+  test("words that leave out the year of a day in another year don't say it (S-3269)", () => {
+    for (const day of ["Jan 2", "Saturday, January 2", "2 January"]) expect(saysDay(`Payment date ${day} at the bank`, "2032-01-02"), day).toBe(false);
+    for (const day of ["Jan 2, 2032", "2032-01-02", "01/02/32"]) expect(saysDay(`Payment date ${day} at the bank`, "2032-01-02"), day).toBe(true);
+    // A row that writes near days without their year takes the same from the words.
+    expect(saysDay("Payment date Jan 2 at the bank", "2032-01-02", () => "Fri, Jan 2")).toBe(true);
+    expect(saysDay("Payment date Jan 2 at the bank", "2032-01-02", soonDay)).toBe(false);
+  });
+
   test("a day at the end of the words is left out, however it is written", () => {
     for (const day of ["2027-01-02", "01/02/2027", "2/1/2027", "Sat, Jan 2, 2027", "Saturday, January 2", "January 2, 2027", "2 January 2027"]) {
       expect(withoutDay(`Payment date ${day}`, "2027-01-02"), day).toBe("Payment date");

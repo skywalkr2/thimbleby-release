@@ -75,7 +75,6 @@ const ASIDE: S["HandledView"] = {
   query: "",
   item: null,
   kept_days: 30,
-  page_rows: 25,
   more_groups: 0,
   counts: { set_aside: 6, read: 2, work: 0 },
   kinds: [
@@ -111,7 +110,6 @@ const READ: S["HandledView"] = {
   query: "",
   item: null,
   kept_days: 30,
-  page_rows: 25,
   more_groups: 0,
   counts: { set_aside: 6, read: 2, work: 0 },
   kinds: [{ item: "mail", count: 2 }],
@@ -134,7 +132,7 @@ const done = (id: string, extra: Partial<S["HandledDone"]> = {}): S["HandledDone
   ...extra,
 });
 
-function open(extra: Routes = {}, banners = false) {
+function open(extra: Routes = {}, banners = false, listRows?: number) {
   const calls = fakeApi({
     "GET handled?tab=set_aside&q=": () => ASIDE,
     "GET handled?tab=read&q=": () => READ,
@@ -147,6 +145,8 @@ function open(extra: Routes = {}, banners = false) {
       {banners && <BannerSlot />}
       <Handled start="set_aside" />
     </>,
+    {},
+    { listRows },
   );
   return calls;
 }
@@ -183,7 +183,7 @@ test("three views with their counts, each saying in one line what it holds, and 
   expect(screen.getByRole("heading", { level: 1, name: "Taken care of" })).toHaveFocus();
   await user.click(screen.getByRole("button", { name: "Read 2" }));
   expect(await screen.findByText("Mail Helper read with nothing for you to do. Listed here for 30 days. Nothing is deleted from your mail.")).toBeInTheDocument();
-  expect(calls.some((c) => c.route === "GET handled?tab=read&q=")).toBe(true);
+  expect(calls.some((c) => c.route.replace(/&(groups|rows)=\d+/g, "") === "GET handled?tab=read&q=")).toBe(true);
   expect(screen.queryByText(/Set aside before/)).not.toBeInTheDocument();
 });
 
@@ -296,8 +296,8 @@ test("the other groupings, by reason and by sender, are one click away and group
   expect(await screen.findByRole("button", { name: "Sender · 2" })).toHaveAttribute("aria-expanded", "false");
   expect(screen.getByRole("button", { name: "No known sender · 1" })).toBeInTheDocument();
   expect(screen.getByRole("radio", { name: "Sender" })).toBeChecked();
-  expect(calls.some((c) => c.route === "GET handled?tab=set_aside&q=&group=sender")).toBe(true);
-  expect(calls.some((c) => c.route === "GET handled?tab=set_aside&q=&group=reason")).toBe(true);
+  expect(calls.some((c) => c.route.replace(/&(groups|rows)=\d+/g, "") === "GET handled?tab=set_aside&q=&group=sender")).toBe(true);
+  expect(calls.some((c) => c.route.replace(/&(groups|rows)=\d+/g, "") === "GET handled?tab=set_aside&q=&group=reason")).toBe(true);
 });
 
 test("a fourth grouping is by account, with a name for rows from no known account", async () => {
@@ -324,7 +324,7 @@ test("a search asks for the words, opens the groups it found, and says when noth
   expect(await screen.findByRole("button", { name: "Sales, promotions and social updates · 1" })).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByText("Offer b")).toBeInTheDocument();
   expect(screen.queryByText("Offer a")).not.toBeInTheDocument();
-  expect(calls.filter((c) => c.route === "GET handled?tab=set_aside&q=offer+b").length).toBeGreaterThan(0);
+  expect(calls.filter((c) => c.route.replace(/&(groups|rows)=\d+/g, "") === "GET handled?tab=set_aside&q=offer+b").length).toBeGreaterThan(0);
   await user.clear(screen.getByRole("searchbox", { name: "Search by sender, subject, kind or reason" }));
   await user.type(screen.getByRole("searchbox", { name: "Search by sender, subject, kind or reason" }), "zzz");
   expect(await screen.findByText("No mail matches your search.")).toBeInTheDocument();
@@ -533,17 +533,20 @@ test("Bring them in when one message is refused: the others are handed in, the t
   expect(calls.filter((c) => c.route === "POST handled/b/work").map((c) => (c.body as { read_version: number }).read_version)).toEqual([3, 4]);
 });
 
-test("a kind shows its five biggest senders and Show N more senders for the rest", async () => {
+test("a kind shows its senders biggest first, one line each, and a page holds as many lines as the setting says", async () => {
   const user = userEvent.setup();
   const one = (n: number, copies: number) => Array.from({ length: copies }, (_, i) => row(`s${n}-${i}`, { sender_group: `shop${n}.example`, sender_name: `Shop ${n}`, title: `Offer s${n}-${i}` }));
   const rows = [...one(1, 1), ...one(2, 1), ...one(3, 1), ...one(4, 1), ...one(5, 1), ...one(6, 1), ...one(7, 3)];
-  open({ "GET handled?tab=set_aside&q=": () => ({ ...ASIDE, groups: [group("kind:sales", rows)] }) });
-  const sales = await open_(user, /^Sales, promotions and social updates · 9$/);
-  const shown = () => within(sales).getAllByRole("listitem").filter((li) => li.parentElement?.hasAttribute("data-senders") && (li.hasAttribute("aria-label") || li.hasAttribute("aria-labelledby")));
-  expect(shown()).toHaveLength(5);
-  expect(within(shown()[0]).getByText("Shop 7")).toBeInTheDocument();
-  await user.click(within(sales).getByRole("button", { name: "Show 2 more senders" }));
-  expect(shown()).toHaveLength(7);
+  open({ "GET handled?tab=set_aside&q=": () => ({ ...ASIDE, groups: [group("kind:sales", rows)] }) }, false, 5);
+  // A sender of three messages is one line, so the nine messages are seven lines: five on the first page and two on the next.
+  const name = /^Sales, promotions and social updates · 9$/;
+  const shown = (sales: HTMLElement) => within(sales).getAllByRole("listitem").filter((li) => li.parentElement?.hasAttribute("data-senders") && (li.hasAttribute("aria-label") || li.hasAttribute("aria-labelledby")));
+  const first = shown(await open_(user, name));
+  expect(first).toHaveLength(5);
+  expect(within(first[0]).getByText("Shop 7")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  // The heading stands again on the next page, with the count of the whole group.
+  expect(shown(await open_(user, name))).toHaveLength(2);
 });
 
 test("Open in your mail is not offered for a message with neither a link nor a saved page", async () => {
@@ -741,55 +744,60 @@ test("a kind filter narrows the list to one kind of item and asks the server for
   expect(await screen.findByRole("button", { name: "Files · 2" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Pages · 1" })).not.toBeInTheDocument();
   expect(within(filter).getByRole("button", { name: "File · 2" })).toHaveAttribute("aria-pressed", "true");
-  expect(calls.some((c) => c.route === "GET handled?tab=set_aside&q=&item=file")).toBe(true);
+  expect(calls.some((c) => c.route.startsWith("GET handled?tab=set_aside&q=&item=file"))).toBe(true);
 });
 
-test("a group of changes a rule closed shows a page of rows and Show more adds the next page, newest first", async () => {
+test("a long list comes in pages, newest first: Next and Previous turn them, the count is the whole group's, and the page asks for the rows it can need", async () => {
   const user = userEvent.setup();
-  const many = Array.from({ length: 7 }, (_, n) => closedRow(`m${n}`));
-  open({ "GET handled?tab=set_aside&q=": () => ({ ...ASIDE, page_rows: 3, groups: [group("item:file", many)] }) });
-  const section = await open_(user, /^Files · 7$/);
-  expect(within(section).getAllByRole("listitem", { name: /^Plan/ })).toHaveLength(3);
-  await user.click(within(section).getByRole("button", { name: "Show more (4 more)" }));
-  expect(within(section).getAllByRole("listitem", { name: /^Plan/ })).toHaveLength(6);
-  await user.click(within(section).getByRole("button", { name: "Show more (1 more)" }));
-  expect(within(section).getAllByRole("listitem", { name: /^Plan/ })).toHaveLength(7);
-  expect(within(section).queryByRole("button", { name: /Show more/ })).not.toBeInTheDocument();
+  const many = Array.from({ length: 17 }, (_, n) => closedRow(`m${n}`));
+  // The server sends the first rows asked for, and the count of them all.
+  const answer = (_: unknown, query = new URLSearchParams()): S["HandledView"] => ({ ...ASIDE, groups: [{ ...group("item:file", many.slice(0, Number(query.get("rows")))), count: 17 }] });
+  const calls = open({ "GET handled?tab=set_aside&q=": answer }, false, 5);
+  const plans = () => screen.getAllByRole("listitem", { name: /^Plan/ }).map((li) => li.getAttribute("aria-label"));
+  await screen.findByRole("button", { name: "Files · 17" });
+  expect(plans()).toHaveLength(5);
+  const top = plans();
+  expect(screen.getByText("Page 1 of 4")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
+  for (const [n, left] of [[2, 5], [3, 5], [4, 2]]) {
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(screen.getByText(`Page ${n} of 4`)).toBeInTheDocument();
+    await waitFor(() => expect(plans()).toHaveLength(left));
+    expect(screen.getByRole("button", { name: "Files · 17" })).toBeInTheDocument();
+  }
+  expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled();
+  for (let n = 0; n < 3; n++) await user.click(screen.getByRole("button", { name: "Previous page" }));
+  expect(plans()).toEqual(top);
+  // Never the whole list: a page asks for its own rows and those of the next one.
+  expect(calls.filter((c) => c.route.includes("rows=")).map((c) => Number(new URLSearchParams(c.route.split("?")[1]).get("rows")))).toEqual(expect.arrayContaining([10, 15, 20]));
 });
 
-test("S-1446: Show more past the rows that came with the page asks for the next page of rows, and says how many are left", async () => {
-  const user = userEvent.setup();
-  const many = Array.from({ length: 7 }, (_, n) => closedRow(`m${n}`));
-  const page = (rows: number): S["HandledView"] => ({ ...ASIDE, page_rows: 3, groups: [{ ...group("item:file", many.slice(0, rows)), count: 7 }] });
-  const calls = open({ "GET handled?tab=set_aside&q=": () => page(3), "GET handled?tab=set_aside&q=&rows=6": () => page(6), "GET handled?tab=set_aside&q=&rows=9": () => page(7) });
-  const section = await open_(user, /^Files · 7$/);
-  const shown = () => within(section).getAllByRole("listitem", { name: /^Plan/ }).length;
-  expect(shown()).toBe(3);
-  await user.click(within(section).getByRole("button", { name: "Show more (4 more)" }));
-  await waitFor(() => expect(shown()).toBe(6));
-  await user.click(within(section).getByRole("button", { name: "Show more (1 more)" }));
-  await waitFor(() => expect(shown()).toBe(7));
-  expect(within(section).queryByRole("button", { name: /Show more/ })).not.toBeInTheDocument();
-  expect(calls.filter((c) => c.route.includes("rows=")).map((c) => c.route)).toEqual(["GET handled?tab=set_aside&q=&rows=6", "GET handled?tab=set_aside&q=&rows=9"]);
-});
-
-test("S-1446: a search opens at most 20 groups, and the groups past the page come when asked for, closed", async () => {
+test("S-1446: a search opens at most 20 groups, a closed group is one line of a page, and a search starts at the first page", async () => {
   const user = userEvent.setup();
   const groups = Array.from({ length: 23 }, (_, n) => group(`reason-${n}`, [closedRow(`g${n}`)], `Reason ${n}`));
-  open({
-    "GET handled?tab=set_aside&q=": () => ASIDE,
-    "GET handled?tab=set_aside&q=plan": () => ({ ...ASIDE, query: "plan", groups: groups.slice(0, 20), more_groups: 3 }),
-    "GET handled?tab=set_aside&q=plan&groups=40": () => ({ ...ASIDE, query: "plan", groups, more_groups: 0 }),
-  });
-  await user.type(await screen.findByRole("searchbox"), "plan");
-  await waitFor(() => expect(screen.getAllByRole("button", { name: /^Reason \d+ · 1$/, expanded: true })).toHaveLength(20));
-  await user.click(screen.getByRole("button", { name: "Show more groups (3 more)" }));
-  await waitFor(() => expect(screen.getAllByRole("button", { name: /^Reason \d+ · 1$/ })).toHaveLength(23));
-  expect(screen.getAllByRole("button", { name: /^Reason \d+ · 1$/, expanded: true })).toHaveLength(20);
-  const last = screen.getByRole("button", { name: "Reason 22 · 1" });
-  await user.click(last);
-  expect(last).toHaveAttribute("aria-expanded", "true");
-  expect(screen.queryByRole("button", { name: /Show more groups/ })).not.toBeInTheDocument();
+  open(
+    {
+      "GET handled?tab=set_aside&q=": () => ({ ...ASIDE, groups }),
+      "GET handled?tab=set_aside&q=plan": (_: unknown, query = new URLSearchParams()) => ({ ...ASIDE, query: "plan", groups: groups.slice(0, Number(query.get("groups"))), more_groups: Math.max(0, 23 - Number(query.get("groups"))) }),
+    },
+    false,
+    10,
+  );
+  const shown = () => screen.getAllByRole("button", { name: /^Reason \d+ · 1$/ });
+  await waitFor(() => expect(shown()).toHaveLength(10));
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  expect(screen.getByText("Page 3 of 3")).toBeInTheDocument();
+  expect(shown()).toHaveLength(3);
+  await user.type(screen.getByRole("searchbox"), "plan");
+  expect(await screen.findByText("Page 1 of 3")).toBeInTheDocument();
+  await waitFor(() => expect(shown().every((b) => b.getAttribute("aria-expanded") === "true")).toBe(true));
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  // The groups past the twentieth come closed, each a press away.
+  await waitFor(() => expect(screen.getByRole("button", { name: "Reason 22 · 1" })).toHaveAttribute("aria-expanded", "false"));
+  await user.click(screen.getByRole("button", { name: "Reason 22 · 1" }));
+  expect(screen.getByRole("button", { name: "Reason 22 · 1" })).toHaveAttribute("aria-expanded", "true");
 });
 
 test("the screen says how long items are kept, in the singular for one day", async () => {

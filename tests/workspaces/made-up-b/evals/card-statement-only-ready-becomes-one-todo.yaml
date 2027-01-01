@@ -1,0 +1,31 @@
+id: card-statement-only-ready-becomes-one-todo
+title: 'A card statement that only says it is ready becomes one to-do to pay it, with no question, project or day'
+skills: [dates, evidence]
+received: '2026-10-26'
+pasted: |-
+  From: Harbor Bank <cards@harborbank.example.com>
+  To: Avery Lane <avery.lane@example.com>
+  Subject: Your credit card statement is ready
+
+  Your statement for the Harbor Bank card is ready. Sign in to see it, or open the app.
+  Please do not reply to this message.
+expect:
+- op: action.add
+  text_has:
+  - pay
+  - Harbor Bank
+  owners: [PER-1]
+forbid:
+# Today asks for the day, or the app takes it from the card's last to-do.
+- op: question.add
+- op: event.add
+- op: project.add
+- op: fact
+stub_answer:
+  summary: The Harbor Bank card statement is ready, so there is a to-do to pay it.
+  ops:
+  - op: action.add
+    text: Pay the Harbor Bank card
+    owners: [PER-1]
+    evidence:
+      quote: Your statement for the Harbor Bank card is ready.

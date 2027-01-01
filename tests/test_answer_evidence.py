@@ -7,13 +7,14 @@ where the person sees the outcome."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
+import time_machine
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from engine import answer_effect, intake, pointed_parts, sides
+from engine import answer_effect, intake, open_items, pointed_parts, sides, today_queue
 from engine import packet as packets
 from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
@@ -514,6 +515,7 @@ def test_the_api_names_the_unread_references_for_the_questions_list_and_for_toda
 
 GOLDEN_CASES = [
     "answer-pointing-at-ticket-comment-keeps-the-question-open",
+    "answer-that-waits-for-a-parcel-puts-the-question-off",
     "complete-answer-mentioning-the-ticket-in-passing-closes",
     "answer-naming-a-saved-file-closes-citing-the-file",
     "answer-naming-a-link-that-was-not-saved-keeps-the-question-open",
@@ -556,3 +558,101 @@ def test_a_stop_right_after_the_change_is_kept_still_leaves_the_question_open(en
     assert request_of(store, request)["state"] == "review"
     if unread:
         assert request_of(store, request)["pointed"]["unread"] == [{"words": GONE, "reason": "unreadable"}]
+
+
+# ---- an answer that waits for something (S-3183) ----
+
+PARCEL = "The parcel hasn't come yet, so I can't say"
+
+
+def wait_for(qid: str, words: str = "The parcel hasn't come yet") -> dict:
+    return {"op": "question.keep_open", "id": qid, "waits_for": words}
+
+
+def note_on(env, todo: str, words: str) -> str:
+    return intake.note_as_input(
+        env[0], env[2], env[1], item=("action", todo), text=words, route="notes_edited", now=NOW
+    )
+
+
+def test_an_answer_that_says_what_it_waits_for_puts_the_question_off_until_when_is_said(env):
+    ws, cfg, store, _, _ = env
+    days = timedelta(days=cfg.steward.attention.answer_waits_days)
+    with time_machine.travel(NOW, tick=True):
+        qid = ask(env)
+        run(env, answer(env, qid, PARCEL), [wait_for(qid)])
+        found = question_of(store, qid)
+        assert (found["status"], found.get("answer"), found.get("kept_open_by")) == ("open", None, None)
+        held = found["held_for"]
+        until = (TODAY + days).isoformat()
+        assert (held["on"], held["words"], held["waits"]) == (until, "The parcel hasn't come yet", True)
+        assert not any(line.question == qid for line in today_queue.queue(ws, store, cfg, NOW))
+        row = next(q for q in open_items.open_questions(store, cfg, TODAY) if q.id == qid)
+        assert (row.state, row.held_until) == ("later", until)
+        # Nothing told of it: it is asked again on that day.
+        assert any(line.question == qid for line in today_queue.queue(ws, store, cfg, NOW + days))
+
+
+def test_news_of_the_to_do_a_waiting_question_is_about_brings_it_back_and_other_news_doesnt(env):
+    _, cfg, store, here, _ = env
+    words = "It has to be done by December 20"
+    with time_machine.travel(NOW, tick=True):
+        with store.transaction() as tx:
+            lamp, desk = (
+                tx.create(
+                    "action",
+                    {"text": t, "status": "open", "owners": [{"person": cfg.workspace.user.person}], "project": here},
+                    PERSON,
+                ).id
+                for t in ("Hang the lamp", "Sand the desk")
+            )
+        qid = ask(env, would_change={"what": "field", "record": lamp, "field": "due"})
+        run(env, answer(env, qid, PARCEL), [wait_for(qid)])
+        for todo, back in ((desk, False), (lamp, True)):
+            due = {"op": "action.move", "id": todo, "due": "2026-12-20", "evidence": {"quote": words}}
+            run(env, note_on(env, todo, words), [due])
+            assert store.read().get("action", todo).data["due"] == "2026-12-20"
+            assert (question_of(store, qid).get("held_for") is None) is back, todo
+        assert question_of(store, qid)["status"] == "open"
+
+
+def test_a_new_message_in_the_same_conversation_brings_a_waiting_question_back(tmp_path):
+    from tests.test_answers_to_my_mail import Box
+
+    box = Box(tmp_path)
+    me = box.cfg.workspace.user.person
+    box.puts("inbox", "p1", "shop@example.com", "Your lamp", "Which door should the lamp go to?", 30)
+    box.read("inbox")
+    first = next(s.id for s in box.store.read().list("source") if (s.data.get("watched") or {}).get("key") == "p1")
+    held = {"on": "2099-01-01", "since": "2026-01-01", "words": "The parcel hasn't come yet", "waits": True}
+    with box.store.transaction() as tx:
+        fields = {
+            "to": me,
+            "title": "Did the lamp arrive whole?",
+            "kind": "question",
+            "status": "open",
+            "source": first,
+        }
+        qid = tx.create("question", {**fields, "held_for": held}, PERSON).id
+    box.puts("inbox", "x1", "hall@example.com", "The hall", "The hall is free in May.", 5)
+    box.read("inbox")
+    assert question_of(box.store, qid)["held_for"]["waits"]
+    box.puts("inbox", "p2", "shop@example.com", "Your lamp", "It is at your door.", 4, references=["<p1@example.com>"])
+    box.read("inbox")
+    assert question_of(box.store, qid).get("held_for") is None
+    box.store.close()
+
+
+def test_words_that_arent_in_the_answer_put_nothing_off(env):
+    _, _, store, _, _ = env
+    qid = ask(env)
+    run(env, answer(env, qid, PARCEL), [wait_for(qid, "until the spring")])
+    assert question_of(store, qid).get("held_for") is None
+
+
+def test_a_question_to_somebody_else_is_never_put_off_by_an_answer_that_waits(env):
+    _, cfg, store, _, _ = env
+    someone = next(p.id for p in store.read().list("person") if p.id != cfg.workspace.user.person)
+    qid = ask(env, to=someone, sent_at=NOW.isoformat())
+    run(env, answer(env, qid, PARCEL), [wait_for(qid)])
+    assert question_of(store, qid).get("held_for") is None

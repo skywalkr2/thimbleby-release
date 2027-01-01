@@ -89,6 +89,12 @@ export function gapIsNoAccount(coverage: Coverage | undefined, noAccount: boolea
   return gaps.length > 0 && gaps.every(waitsForAccount);
 }
 
+/** Whether all a brief waits for is the person's choice of how far back to read, beside mailboxes that were just checked. */
+export const gapIsChoice = (coverage: Coverage | undefined): boolean => {
+  const gaps = gapSources(coverage);
+  return gaps.length > 0 && !coverage?.new_unprocessed && gaps.every((s) => s.status === "needs_action" && s.why === "choice");
+};
+
 /** The names of the sources the brief is waiting for. */
 export const gapNames = (coverage: Coverage | undefined): string[] => gapSources(coverage).map((s) => s.label);
 

@@ -18,7 +18,11 @@ test("many connections not being read are worked out once for the page, not once
   const accounts = connections.accountStates(sources);
   vi.mocked(connections.accountStates).mockClear();
   fakeApi({ "GET sign-ins": () => [], "GET watch/account-health": () => sources });
-  renderApp(<AccountTodayRows accounts={accounts} everySide={false} onOpenConnections={() => undefined} />);
+  renderApp(
+    <ul>
+      <AccountTodayRows accounts={accounts} everySide={false} onOpenConnections={() => undefined} />
+    </ul>,
+  );
   expect(await screen.findByText(/^Folder 59's mail isn't being read/)).toBeInTheDocument();
   expect(document.querySelectorAll("[data-account-line]")).toHaveLength(60);
   // Before the read answers and after it: twice for the page, never once for each of its lines.

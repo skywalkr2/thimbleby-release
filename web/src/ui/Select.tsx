@@ -89,7 +89,7 @@ function choicesOf(children: ReactNode, group: string | null = null, out: Choice
 
 const keepInView = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
 
-const fold = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+export const fold = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** How long a pause in typing ends what is being typed (milliseconds): the next letter then starts afresh. */
 const TYPING_PAUSE = 700;

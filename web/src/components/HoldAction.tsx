@@ -175,7 +175,7 @@ function GoConfirm(props: { line: Line; source?: HoldSource; onClose: () => void
       ? tn("queue.intake_go.mail", line.count, { source, since: tn("queue.intake_go.days", line.days) })
       : tn("queue.intake_go.items", line.count, { source })
     : firstGoText({ count: line.count, estimate: line.estimate_usd ?? null, estimate_max: line.estimate_max_usd, unpriced: line.unpriced });
-  const price = intake ? t("go_cost.then", { cost: goCost(line) }) : t("first_go.sub");
+  const price = intake ? t("go_cost.then", { cost: line.more_coming ? t("go_cost.more", { cost: goCost(line) }) : goCost(line) }) : t("first_go.sub");
   const go = async () => {
     setBusy(true);
     const started = await act(

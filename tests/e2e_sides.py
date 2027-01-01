@@ -165,7 +165,13 @@ def seed_sides(client, store, cfg):
             other = tx.create("person", {"full_name": owed_by[side]}, ctx).id
             tx.create(
                 "action",
-                {"text": PROMISES[side], "owners": [{"person": other}], "promised_to": [me], "project": home},
+                {
+                    "text": PROMISES[side],
+                    "owners": [{"person": other}],
+                    "promised_to": [me],
+                    "basis": "said",
+                    "project": home,
+                },
                 ctx,
             )
         # Tomorrow around midday, whatever zone the person is in: two meetings of the business calendar that overlap,

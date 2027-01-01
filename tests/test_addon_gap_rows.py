@@ -390,7 +390,8 @@ def test_an_add_ons_record_kind_opens_by_id_and_a_missing_one_says_so_and_lookin
             page = opened.json()
             assert made.id in json.dumps(page) and "The ferry" in json.dumps(page)
             missing = client.get("/api/record-pages/PCH-999", params={"kind": "proof-pub/chapter"})
-            assert missing.status_code == 404 and "PCH-999" in missing.json()["detail"]
+            said = missing.json()["detail"]
+            assert missing.status_code == 404 and said.startswith("There is no") and "PCH-999" not in said
             wrong = client.get(f"/api/record-pages/{made.id}", params={"kind": "proof-pub/other"})
             assert wrong.status_code == 404
             assert counts(ws.ws) == before and reached == [], "looking at a record starts none of its task kinds"

@@ -148,7 +148,7 @@ test("red: an account that can't be used beats the amber states, and the popover
   await waitFor(() => expect(lineNow()).toHaveAttribute("data-alive", "failing"));
   const dialog = await open(user);
   expect(within(dialog.querySelector("[data-section='problem']") as HTMLElement).getByText("Can't use its AI account")).toBeInTheDocument();
-  await user.click(within(dialog).getByRole("button", { name: "Open AI account setup" }));
+  await user.click(within(dialog).getByRole("button", { name: "Open AI accounts" }));
   await waitFor(() => expect(onOpenGuide).toHaveBeenCalledWith("ai"));
 });
 

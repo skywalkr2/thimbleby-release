@@ -106,7 +106,7 @@ test("the folder step has no name field, and its hint names the cloud drives fro
   open();
   await folderBox(user);
   expect(screen.queryByLabelText(/Name for this folder/)).toBeNull();
-  expect(await screen.findByText("Pick a folder in your cloud drive (Drive A, Drive B) or on a USB drive.")).toBeInTheDocument();
+  expect(await screen.findByText("Pick a folder in a cloud drive (Drive A, Drive B), on a USB drive or on a network drive.")).toBeInTheDocument();
 });
 
 test("Save sends the path and the fingerprint, and says where backups will go", async () => {
@@ -394,7 +394,7 @@ describe("the cloud drives found on this computer", () => {
     const second = screen.getByRole("radio", { name: /Drive Two/ });
     expect(second).not.toBeChecked();
     expect(second.closest("label")).not.toHaveTextContent("Recommended");
-    expect(screen.getByRole("radio", { name: /Choose another folder/ }).closest("label")).toHaveTextContent("a USB drive or a network folder");
+    expect(screen.getByRole("radio", { name: /Choose another folder/ }).closest("label")).toHaveTextContent("in a cloud drive, on a USB drive or on a network drive");
     // The raw folder box and its buttons wait behind "Choose another folder".
     expect(screen.queryByLabelText("Folder")).toBeNull();
     expect(screen.queryByRole("button", { name: "Choose a folder" })).toBeNull();
@@ -491,7 +491,7 @@ describe("the cloud drives found on this computer", () => {
     expect(await screen.findByText(/No cloud drive found\? Use a USB drive, or skip for now/)).toBeInTheDocument();
     expect(screen.getByLabelText("Folder")).toBeInTheDocument();
     // It never says none was found and then tells the person to pick a folder in their cloud drive.
-    expect(screen.queryByText(/Pick a folder in your cloud drive/)).toBeNull();
+    expect(screen.queryByText(/in a cloud drive/)).toBeNull();
   });
 
   test("a refused drive shows the server's words", async () => {

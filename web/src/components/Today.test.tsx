@@ -229,6 +229,17 @@ test("each other read Today depends on that fails is named, and the empty card s
   expect(screen.queryByText(/Nothing needs you/)).toBeNull();
 });
 
+test("an empty Today whose status can't be read says so with a way to try again, and is never blank (S-3167)", async () => {
+  const user = userEvent.setup();
+  let fails = true;
+  show([], { "GET status": () => (fails ? new Refuse(500, "") : statusFixture()) });
+  const said = await screen.findByText(/^Nothing is listed here, but what .* is doing couldn't be checked\.$/);
+  expect(screen.queryByText(/Nothing needs you/)).toBeNull();
+  fails = false;
+  await user.click(within(said.closest("[class]")!.parentElement as HTMLElement).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByText(/couldn't be checked/)).toBeNull());
+});
+
 test("with no AI service an empty Today says to connect one, and its button goes on with setup", async () => {
   const user = userEvent.setup();
   const { onOpenGuide } = show([], { "GET status": () => statusFixture({}, { ai: { state: "not_set_up", detail: null } }) });
@@ -237,6 +248,19 @@ test("with no AI service an empty Today says to connect one, and its button goes
   expect(screen.queryByRole("button", { name: "Missed something?" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Continue setup" }));
   expect(onOpenGuide).toHaveBeenCalledWith("ai");
+});
+
+test("with setup finished and no AI account nothing says setup: an empty Today offers the account, and a gap is worth doing (S-3251)", async () => {
+  const user = userEvent.setup();
+  const done = { "GET setup": () => setupView([setupStep("workspace", { done: true }), setupStep("ai", { skipped: true })]), "GET status": () => statusFixture({}, { ai: { state: "not_set_up", detail: null } }) };
+  const { onOpenGuide } = show([], done);
+  await user.click(await screen.findByRole("button", { name: "Add an AI account" }));
+  expect(onOpenGuide).toHaveBeenCalledWith("ai");
+  expect(screen.queryByText(/setup|setting up/i)).toBeNull();
+  cleanup();
+  show([line("backup", { key: "backup", group: "setup", state: "never" })], done);
+  await waitFor(() => expect(document.querySelector('[data-queue-line="backup"]')).not.toBeNull());
+  expect(screen.queryByText(/setup|setting up/i)).toBeNull();
 });
 
 test("with setup left out and no AI account, the lines setup lacks are the list, and the account is asked for once (S-3164)", async () => {
@@ -428,6 +452,39 @@ test("a review card whose every item was refused has Correct as its button and D
   expect(card).toBeDefined();
 });
 
+test("a line that only tells what couldn't be added is off Today once it was opened and closed again, with Undo (S-3100)", async () => {
+  const user = userEvent.setup();
+  const only = (over: Partial<Line>) => line("review", { key: "review:REQ-3", count: 1, request: "REQ-3", changeset: "CS-3", changesets: ["CS-3"], outcome: { refused: 1 }, items: [todo(0, "Pay the hall", { what: "refused", changeset: "CS-3", request: "REQ-3", key: "item:CS-3:0" })], ...over });
+  const { calls } = show([only({})], {
+    "POST changesets/dismiss": () => ({ changesets: ["CS-3"], signals: [] }),
+    "POST changesets/bring-back": () => ({ reopened: 1 }),
+  });
+  await user.click(await screen.findByText(/^1 thing .*couldn't be added$/));
+  expect(await within(opened("review")).findByRole("button", { name: "Add as a to-do: Pay the hall" })).toBeInTheDocument();
+  const sent = () => calls.filter((c) => c.route === "POST changesets/dismiss").map((c) => c.body);
+  expect(sent()).toEqual([]);
+  await user.click(within(opened("review")).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(sent()).toEqual([{ changesets: ["CS-3"], only_read: true }]));
+  expect(await screen.findByText(/^You.ve read it, so it.s off Today\./)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/bring-back")).toBe(true));
+});
+
+test("the one late to-do opens under its line, with its day to change, and is ticked off right there (S-3133)", async () => {
+  const user = userEvent.setup();
+  const late = line("overdue", { key: "overdue", group: "risk", count: 1, actions: ["ACT-1"], due: "2026-10-08", waiting_days: 5, subject: "Approve the proof" });
+  const why = { action: "ACT-1", version: 3, text: "Approve the proof", promised: false, owners: [], promised_to: [], due: "2026-10-08", due_words: null, basis: null, quote: null, source: null, news: [] };
+  const { calls, onView } = show([late], { "GET promises/ACT-1": () => why, "POST actions/ACT-1/status": () => ({ request: null, questions_closed: [] }) });
+  const title = await screen.findByText("Approve the proof", { selector: "li *" });
+  expect(screen.getByText(/Was due .*5 days ago/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Open the list" })).toBeNull();
+  await user.click(title);
+  await waitFor(() => expect(calls.some((c) => c.route === "GET promises/ACT-1")).toBe(true));
+  expect(onView).not.toHaveBeenCalled();
+  await user.click(within(row("overdue")).getByRole("button", { name: /Done|Mark done/ }));
+  await waitFor(() => expect(calls.find((c) => c.route === "POST actions/ACT-1/status")?.body).toMatchObject({ status: "done" }));
+});
+
 test("Look over opens the batch in the details, and Dismiss there lets it go with Undo; nothing in it asks to be kept", async () => {
   const user = userEvent.setup();
   const { calls, onView } = show([review], {
@@ -494,6 +551,14 @@ test("an intake with 2 to-dos and 3 held suggestions says 3 to answer, the numbe
   expect(within(opened("intake_review")).getByRole("heading", { name: "3 to answer" })).toBeInTheDocument();
   expect(within(opened("intake_review")).getByRole("heading", { name: "2 added" })).toBeInTheDocument();
   expect(opened("intake_review").querySelectorAll("ul li")).toHaveLength(5);
+});
+
+test("a line that asks one thing is titled by what it asks (S-3134)", async () => {
+  const ask = { ask: "step", step: "event_cancel", item: "Glass Orchard delivery", value: "2030-12-24" } as S["HeldAsk"];
+  const held = line("held", { key: "held:CS-1:0", request: "REQ-1", changeset: "CS-1", op: 0, text: "Glass Orchard delivery", held: ask });
+  show([{ ...intakeReview, count: 1, outcome: { held: 1 }, changesets: ["CS-1"], items: [held] }]);
+  expect(await screen.findByText(/^Mark 'Glass Orchard delivery' on .*24.* as called off\?$/)).toBeInTheDocument();
+  expect(screen.queryByText(/Decide on 1 thing/)).toBeNull();
 });
 
 test("an intake whose panel also lists what could not be recorded says as many items as the panel lists (S-1263)", async () => {
@@ -675,7 +740,7 @@ test("a line that has items opens them under itself, and its button then closes 
   const open = row("decision");
   expect(await within(open).findByRole("textbox", { name: "Your answer" })).toBeInTheDocument();
   // Close puts it away again.
-  await user.click(within(open).getByRole("button", { name: "Close" }));
+  await user.click(within(open).getByRole("button", { name: "Hide details" }));
   expect(within(row("decision")).queryByRole("textbox")).toBeNull();
 });
 
@@ -793,8 +858,8 @@ test("a line opened in place is an inset card under its row, closed by the butto
     return el as HTMLElement;
   });
   // One Close, and it is the row's own button: none inside the card.
-  expect(within(inset).queryByRole("button", { name: "Close" })).toBeNull();
-  await user.click(within(row("decision")).getByRole("button", { name: "Close" }));
+  expect(within(inset).queryByRole("button", { name: "Hide details" })).toBeNull();
+  await user.click(within(row("decision")).getByRole("button", { name: "Hide details" }));
   await waitFor(() => expect(row("decision").querySelector("[data-inset]")).toBeNull());
   expect(within(row("decision")).getByRole("button", { name: "Answer" })).toBeInTheDocument();
 });
@@ -994,6 +1059,26 @@ test("a line settled elsewhere stays in place, struck through and muted, until t
   expect(row("send")).toBeInTheDocument();
 });
 
+test("a list left open overnight starts again in the morning: yesterday's lines are gone and the day's one thing is there (S-3288)", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 20, 17, 5) });
+  try {
+    let lines = [decision, review];
+    const { refresh } = show([], { "GET today/queue": () => lines });
+    await screen.findByText(/Look over 3 to-dos/);
+    await waitFor(() => expect(row("decision")).toHaveFocus());
+    fireEvent.keyDown(row("decision"), { key: "ArrowUp" }); // the person was at work in the list when they left it
+    vi.setSystemTime(new Date(2026, 9, 21, 8, 49));
+    lines = [send];
+    await refresh();
+    await waitFor(() => expect(row("send")).toBeInTheDocument());
+    expect(document.querySelector("[data-ghost]")).toBeNull();
+    expect(screen.queryByText(/Settled elsewhere/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show 1 new item" })).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a side question the assistant's own reading answers is struck through as worked out by it, never as settled elsewhere (S-1258)", async () => {
   const which: Line = line("unfiled", { key: "filing", state: "which_side", count: 4, assistant_settles: true });
   let lines = [decision, which, send];
@@ -1124,7 +1209,7 @@ test("with every add-on line in a group the fallback heading is not drawn", asyn
   expect(within(document.querySelector<HTMLElement>("[data-queue-list]")!).getAllByRole("listitem")).toHaveLength(2);
 });
 
-// ---- Draft a nudge (designer answer 36) ---------------------------------------------------------------------------
+// ---- Write a reminder (designer answer 36) ---------------------------------------------------------------------------
 
 test("a person who hasn't answered gets a nudge line whose button drafts it, open at once in the details", async () => {
   const user = userEvent.setup();
@@ -1138,7 +1223,7 @@ test("a person who hasn't answered gets a nudge line whose button drafts it, ope
   show([line("nudge", { key: "nudge:PER-2", person: "PER-2", person_name: "Robin Sample", count: 1, waiting_days: 6, questions: ["Q-8"] })], {
     "GET followups": () => [pm(), waiting],
   });
-  await user.click(await screen.findByRole("button", { name: "Draft a nudge" }));
+  await user.click(await screen.findByRole("button", { name: "Write a reminder" }));
   const box = await screen.findByRole("textbox", { name: /Message to Robin Sample/ });
   expect(box).toHaveValue("Hi Robin,\n\nFollowing up on one thing.");
   expect(screen.getByText("1st follow-up")).toBeInTheDocument();

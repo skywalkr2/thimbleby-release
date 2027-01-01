@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 import engine.evaluate as ev
+from engine import common_words
 from engine.evaluate import Report, RunResult, evaluate, load_cases, starting_records
 from engine.storage import Store
 from engine.workspace import init_workspace
@@ -377,6 +378,25 @@ def test_a_fact_is_matched_on_the_day_it_is_as_of(monkeypatch):
     left_out = json.loads(json.dumps(case["stub_answer"]))
     del left_out["ops"][0]["as_of"]
     assert not run_edited(monkeypatch, DEMO_A, case["id"], stub_answer=left_out).passed, "it defaults to the typed day"
+
+
+def test_a_to_do_that_repeats_a_misspelling_or_stands_outside_its_project_fails_the_case(monkeypatch):
+    case = next(c for c in LOAD_CASES(DEMO_B) if c["id"] == "own-note-misspelled-project-is-written-right")
+    assert run_edited(monkeypatch, DEMO_B, case["id"]).passed
+    slip = case["expect"][0]["lacks"][0]
+    for wrong in ({"text": f"{case['stub_answer']['ops'][0]['text']} {slip}"}, {"project": None}):
+        answer = json.loads(json.dumps(case["stub_answer"]))
+        answer["ops"][0].update(wrong)
+        assert not run_edited(monkeypatch, DEMO_B, case["id"], stub_answer=answer).passed, wrong
+
+
+def test_a_word_nobody_knows_is_kept_as_it_was_written(monkeypatch):
+    case = next(c for c in LOAD_CASES(DEMO_B) if c["id"] == "own-note-misspelled-word-nobody-knows-is-kept")
+    assert run_edited(monkeypatch, DEMO_B, case["id"]).passed
+    answer = json.loads(json.dumps(case["stub_answer"]))
+    unknown = case["expect"][0]["text_has"][0]
+    answer["ops"][0]["text"] = answer["ops"][0]["text"].replace(unknown, "brambles")
+    assert not run_edited(monkeypatch, DEMO_B, case["id"], stub_answer=answer).passed
 
 
 def test_every_case_that_relaxes_exact_says_why():
@@ -804,3 +824,56 @@ def test_a_picture_case_quotes_what_the_picture_reads_and_a_picture_with_no_read
     monkeypatch.undo()
     with pytest.raises(ValueError, match="pictures is a list"):
         ev._check_case(DEMO_B, {**case, "pictures": [{"name": "plan.png"}]})
+
+
+# ---- news that is over once it is read, and what looks like it ------------------------------------------------------
+
+
+def notices():
+    """The cases of a notice, those that must leave nothing and those that hold something to keep, by their ids."""
+    found = [c for c in load_cases(DEMO_B) if c["id"].startswith("notice-")]
+    return [c for c in found if not c.get("expect")], [c for c in found if c.get("expect")]
+
+
+def test_a_notice_leaves_nothing_and_its_look_alike_is_saved(monkeypatch):
+    empty, kept = notices()
+    assert len(empty) == len(kept) == 5
+    for case in (*empty, *kept):
+        result = run_edited(monkeypatch, DEMO_B, case["id"])
+        assert result.passed, (case["id"], result)
+    # A run that keeps the news of a notice fails its case, and so does one that leaves out what a look-alike holds.
+    for case in empty:
+        words = case["pasted"].strip().splitlines()[-1].strip()
+        news = {"op": "fact", "text": words, "evidence": {"quote": words}}
+        result = run_edited(monkeypatch, DEMO_B, case["id"], stub_answer={**case["stub_answer"], "ops": [news]})
+        assert not result.passed and result.forbidden, case["id"]
+    for case in kept:
+        result = run_edited(monkeypatch, DEMO_B, case["id"], stub_answer={**case["stub_answer"], "ops": []})
+        assert not result.passed and result.missing, case["id"]
+
+
+def test_the_notes_are_told_in_one_rule_which_messages_leave_nothing_and_what_is_still_saved(monkeypatch):
+    """The rule stands once in what the reader is given: the kinds of news, whoever sent it, and what is kept anyway."""
+    seen = []
+    responder = ev.set_responder
+    monkeypatch.setattr(ev, "set_responder", lambda r: responder(r and (lambda task: seen.append(task) or r(task))))
+    assert run_edited(monkeypatch, DEMO_B, notices()[0][0]["id"]).passed
+    given = " ".join(f"{seen[0].instructions} {seen[0].stable}".split())
+    rule = given[given.index("A message whose news is over once it is read") :].split(" - ")[0]
+    assert given.count("whose news is over") == 1 and "whoever sent it" in rule and 'empty "ops" list' in rule
+    for kind in ("already uses", "is ready", "check that failed", "reward", "auction"):
+        assert kind in rule, kind
+    for still in ("a day", "an amount", "a number to quote", "a promise", "has to do"):
+        assert still in rule, still
+
+
+def test_ten_names_everybody_knows_are_left_out_of_an_answer_that_offers_them_all(monkeypatch):
+    case = case_of(DEMO_B, "words-only-the-firms-not-everybody-knows")
+    offered = [op["term"] for op in case["stub_answer"]["ops"]]
+    own = [e["term"] for e in case["expect"]]
+    assert len(offered) == 12 and len(own) == 2
+    assert run_edited(monkeypatch, DEMO_B, case["id"]).passed
+    # With the lists off they would all be learned, and the case says so.
+    monkeypatch.setattr(common_words, "everyone_knows", lambda *a, **k: False)
+    result = run_edited(monkeypatch, DEMO_B, case["id"])
+    assert not result.passed and result.forbidden

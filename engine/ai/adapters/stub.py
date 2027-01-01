@@ -56,6 +56,8 @@ class StubAdapter:
             body = stand_in.offer_draft(task.request)
         elif task.kind == "guess-fit":
             body = stand_in.guess_fit()
+        elif task.kind == "tidy-facts":
+            body = stand_in.tidy_facts()
         elif task.kind == "knowledge-person":
             body = stand_in.knowledge_person(task.request)
         elif task.kind == "week-ahead":

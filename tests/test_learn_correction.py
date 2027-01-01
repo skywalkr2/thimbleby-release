@@ -529,6 +529,66 @@ def test_a_lesson_change_from_learning_that_only_describes_applies_at_once_and_o
     assert store.read().get("lesson", active).data["text"] == describing
 
 
+def _lesson_kept(env, **fields):
+    _, cfg, store = env
+    about = {"origin": "person", "learned_at": NOW.isoformat(), "status": "active"}
+    mine = {"kept_by": cfg.workspace.user.person, "kept_at": NOW.isoformat()}
+    with store.transaction() as tx:
+        return tx.create("lesson", {**about, **mine, **fields}, _TEST).id
+
+
+TRACK = (
+    "Card deductions are work for you to track: when a statement or notice shows a card is paid by automatic payment, "
+    "make a to-do to track the deduction, even if there is nothing to pay by hand."
+)
+NO_TO_DO = (
+    "A card's automatic payment needs no to-do: when a statement or notice gives the date the money comes out, put "
+    "the deduction on your calendar on that date only."
+)
+
+
+def test_what_the_person_said_about_an_automatic_payment_changes_the_lesson_at_once(env):
+    """Telling of a payment that runs by itself pays nothing, so nobody is asked about their own words (S-3255)."""
+    _, _, store = env
+    kept = _lesson_kept(env, text=TRACK, guard="For each automatic payment notice, check that there is a to-do.")
+    cs_id, _, _ = interior(env)
+    send_back(store, cs_id, "An automatic payment needs no to-do, only the calendar.", now=NOW)
+    (queued,) = learning(store)
+    guard = "Before adding anything for a card paid by automatic payment, look for the date the money comes out."
+    change = {"op": "lesson.update", "id": kept, "text": NO_TO_DO, "guard": guard}
+    scripted({"summary": "Fix the lesson.", "ops": [change]})
+    run_learning(env, queued.id)
+    assert [o["status"] for o in ops_of(store, queued.id)] == ["applied"]
+    now = store.read().get("lesson", kept).data
+    assert (now["text"], now["guard"]) == (NO_TO_DO, guard)
+
+
+def test_a_lesson_change_that_waits_is_one_question_with_all_of_it(env):
+    """Its words, its check and its reach are one thing to answer, asked by the new words (S-3255)."""
+    from engine.held_ask import of_outcome
+    from engine.names import People
+
+    _, cfg, store = env
+    kept = _lesson_kept(env, text="Signed books are looked at first.", guard="Look at the book.")
+    cs_id, _, _ = interior(env)
+    send_back(store, cs_id, "Pay for them at once.", now=NOW)
+    (queued,) = learning(store)
+    paying = {"text": "Pay for signed books at once by credit card.", "guard": "Pay before anything else."}
+    scripted({"summary": "Fix it.", "ops": [{"op": "lesson.update", "id": kept, **paying}]})
+    run_learning(env, queued.id)
+    (held,) = ops_of(store, queued.id)
+    assert held["status"] == "held"
+    asked = of_outcome(store.read(), People(store, cfg), held, cfg=cfg)
+    assert (asked["step"], asked["item"]) == ("relearn", paying["text"])
+    assert asked["from_value"] == "Signed books are looked at first."
+    (check,) = asked["comes_with"]
+    assert (check["step"], check["item"], check["from_value"]) == (
+        "relearn_check",
+        paying["guard"],
+        "Look at the book.",
+    )
+
+
 def test_the_same_describing_lesson_change_read_from_someone_elses_mail_waits(env):
     # Only learning about the person's correction changes a lesson they kept at once; a mail that says the same waits.
     from tests.test_knowledge_records import apply, source

@@ -1,0 +1,20 @@
+id: own-note-misspelled-word-nobody-knows-is-kept
+title: A misspelled note with a word that is nothing on file keeps that word and spells the rest right
+skills: [use-facts]
+received: '2026-10-05'
+# "bramlee" may be a name, a paint or a slip: the assistant doesn't guess what it was meant to be (S-3244).
+note: Order more bramlee for the shop windw
+summary_voice: true
+expect:
+- op: action.add
+  text_has: [bramlee, window]
+allow:
+- question.add
+- glossary.add
+stub_answer:
+  summary: Added ordering more bramlee for the shop window.
+  ops:
+  - op: action.add
+    text: Order more bramlee for the shop window
+    evidence:
+      quote: Order more bramlee for the shop windw

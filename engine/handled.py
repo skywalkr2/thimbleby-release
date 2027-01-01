@@ -693,12 +693,13 @@ def listing(
     newest row; rows in it are newest first. The tab `closed` reads as `set_aside`. With a `side`, only what came from
     a source that serves that side (`sides.watch_source_in_side`) is listed and counted.
 
-    It is one page: the first `groups_shown` groups (`ui.handled_groups_shown`; how many are left is `more_groups`), and
-    of each its first `rows_shown` rows (`ui.handled_rows_shown`), with every set-aside mail beside them, because those
-    are shown and chosen by sender. Only the rows of the page have their message read for a preview."""
+    It is the start of the list, as far as the page shown needs it: the first `groups_shown` groups (how many are left
+    is `more_groups`), and of each its first `rows_shown` rows (one page, `ui.list_rows`, when none is asked for), with
+    every set-aside mail beside them, because those are shown and chosen by sender. Only the rows asked for have their
+    message read for a preview."""
     now = now or datetime.now(UTC)
-    groups_shown = groups_shown or cfg.ui.handled_groups_shown
-    rows_shown = rows_shown or cfg.ui.handled_rows_shown
+    groups_shown = groups_shown or cfg.ui.list_rows
+    rows_shown = rows_shown or cfg.ui.list_rows
     tab = "set_aside" if tab == "closed" else tab
     view = store.read()
     all_rows = {
@@ -736,7 +737,6 @@ def listing(
         "query": query,
         "item": item or None,
         "kept_days": cfg.watch.handled_keep_days,
-        "page_rows": cfg.ui.handled_rows_shown,
         "counts": {**{t: len(found) for t, found in all_rows.items()}, "work": _work_count(ws, store, cfg, now, side)},
         "kinds": [{"item": k, "count": n} for k, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))],
         "groups": ordered,
@@ -745,7 +745,7 @@ def listing(
 
 
 def _page_of(ws: Any, cfg: Any, items: list[dict[str, Any]], shown: int) -> list[dict[str, Any]]:
-    """The rows of a group that a page holds, in their order: the first `shown` of them with their previews, and every
+    """The rows of a group that are sent, in their order: the first `shown` of them with their previews, and every
     set-aside mail after those, with none."""
     page = []
     others = 0  # a set-aside mail takes no place from the other rows, which the screen lists on their own

@@ -7,6 +7,7 @@
 import { useRestoredRow } from "../lib/origin-place";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { useHeld } from "../lib/address";
 import { api, type S } from "../lib/api";
 import { useAgo } from "../lib/ago";
 import { day } from "../lib/dates";
@@ -32,6 +33,7 @@ import { AddedLine, useAddedWords, useSeen, useSeenList } from "./AddedBy";
 import { Organizations } from "./Organizations";
 import { Teams } from "./Teams";
 import styles from "./People.module.css";
+import { PastePeopleDrawer } from "./PastePeople";
 import { PersonDrawer, heldReach } from "./PersonForm";
 import { PersonLookLine } from "./PersonLookLine";
 import { RecordConversation } from "./RecordConversation";
@@ -52,16 +54,18 @@ export function People() {
   const { t, tn } = useWords();
   const people = useQuery({ queryKey: ["people"], queryFn: api.people });
   const orgs = useQuery({ queryKey: ["organizations"], queryFn: api.organizations });
-  // With no side beside Personal a person is said by who they are to you: no role, organization or list of organizations.
+  // With no side beside Personal a person is said by who they are to you: no role or organization. The companies you deal with are
+  // listed under them all the same.
   const { justMe, personal, sides } = useSides();
   // With a side beside Personal the list can be narrowed to one side; a person on no known side shows under every choice.
   const side = useSideFilter();
   const [adding, setAdding] = useState(false);
   const [addingOrg, setAddingOrg] = useState(false);
-  const [typed, setTyped] = useState("");
+  const [pasting, setPasting] = useState(false);
+  const [typed, setTyped] = useHeld("q", "");
   const [editing, setEditing] = useState<S["PersonView"] | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [org, setOrg] = useState(ALL);
+  const [org, setOrg] = useHeld<string>("org", ALL);
   const all = [...(people.data ?? [])]
     .filter((p) => !p.unlisted && (p.is_pm || onSides(p.sides, side.choice)))
     .sort((a, b) => (a.is_pm === b.is_pm ? a.name.localeCompare(b.name) : a.is_pm ? -1 : 1));
@@ -87,9 +91,10 @@ export function People() {
   const ago = useAgo();
   // The columns of the table at a glance: who they are, what is open with them, who has kept the person waiting and when they last spoke.
   // A column no one has anything in is not drawn.
+  const sidesOf = (p: S["PersonView"]) => (justMe || p.is_pm ? "" : sides.filter((s) => p.sides?.includes(s.project)).map((s) => s.name).join(", "));
   const columns: TableColumn<S["PersonView"]>[] = [
     { id: "role", header: justMe ? t("people.col.who") : t("people.col.role"), rank: 1, core: true, weight: 3, cell: (p) => who(p) },
-    { id: "side", header: t("field.side"), rank: 1, cell: (p) => (justMe || p.is_pm ? "" : sides.filter((s) => p.sides?.includes(s.project)).map((s) => s.name).join(", ")) },
+    { id: "side", header: t("field.side"), rank: 1, cell: sidesOf },
     { id: "open", header: t("people.col.open"), rank: 1, core: true, numeric: true, cell: (p) => p.open_items },
     {
       id: "waiting",
@@ -122,8 +127,8 @@ export function People() {
       </Select>
     </FormField>
   ) : null;
-  // What the page holds, said once under the title: how many people and, beside sides, how many organizations.
-  const summary = people.data && !people.isError ? [tn("people.count", people.data.filter((p) => !p.unlisted).length), !justMe && orgs.data && !orgs.isError ? tn("orgs.count", orgs.data.length) : ""].filter(Boolean).join(", ") : undefined;
+  // What the page holds, said once under the title: how many people and how many organizations.
+  const summary = people.data && !people.isError ? [tn("people.count", people.data.filter((p) => !p.unlisted).length), orgs.data && !orgs.isError && (!justMe || orgs.data.length > 0) ? tn("orgs.count", orgs.data.length) : ""].filter(Boolean).join(", ") : undefined;
 
   return (
     <section className="panel-section" aria-labelledby="people-title">
@@ -133,6 +138,11 @@ export function People() {
         subtitle={summary}
         reserveSubtitle={people.isPending}
         filters={filter}
+        actions={
+          justMe ? (
+            <Button onClick={() => setPasting(true)}>{t("people.paste.open")}</Button>
+          ) : undefined
+        }
         primary={
           justMe ? (
             <Button variant="primary" onClick={() => setAdding(true)}>
@@ -146,6 +156,7 @@ export function People() {
                   id: "add",
                   entries: [
                     { id: "person", label: t("people.add_person"), run: () => setAdding(true) },
+                    { id: "paste", label: t("people.paste.open"), run: () => setPasting(true) },
                     { id: "organization", label: t("people.add_organization"), run: () => setAddingOrg(true) },
                   ],
                 },
@@ -160,7 +171,7 @@ export function People() {
         title={selected?.name ?? ""}
         detailKey={selected?.id}
         onClose={() => setChosen(null)}
-        detail={selected ? <PersonDetail person={selected} justMe={justMe} tags={tags(selected)} reach={reach(selected)} onEdit={() => setEditing(selected)} /> : null}
+        detail={selected ? <PersonDetail person={selected} side={sidesOf(selected)} justMe={justMe} tags={tags(selected)} reach={reach(selected)} onEdit={() => setEditing(selected)} /> : null}
       >
         <ListState query={people} failed={t("people.load_failed")} rows={4} shape="table">
           {() =>
@@ -197,6 +208,7 @@ export function People() {
                     columns={columns}
                     groups={[{ id: "people", title: t("setup.people"), rows }]}
                     rowKey={(p) => p.id}
+                    reset={`${org}|${typed}`}
                     selected={chosen}
                     onSelect={(p) => setChosen(p.id)}
                     actionsHeader={t("people.col.actions")}
@@ -212,9 +224,10 @@ export function People() {
           }
         </ListState>
       </ListDetail>
-      {!justMe && !people.isError && <Organizations adding={addingOrg} onAddClose={() => setAddingOrg(false)} />}
+      {!people.isError && <Organizations adding={addingOrg} onAddClose={() => setAddingOrg(false)} />}
       {!people.isError && <Teams />}
       {adding && <PersonDrawer onClose={() => setAdding(false)} onSaved={(id) => setChosen(id)} />}
+      {pasting && <PastePeopleDrawer onClose={() => setPasting(false)} />}
       {same.dialog}
       {editing && <PersonDrawer person={editing} onClose={() => setEditing(null)} />}
     </section>
@@ -228,7 +241,7 @@ function waitingWords(p: S["PersonView"], tn: (key: string, n: number, vars?: Re
   return [tn("people.waiting_on", p.waiting_on_them), tn("people.waiting_longest", p.waiting_days)].join(" · ");
 }
 
-function PersonDetail(props: { person: S["PersonView"]; justMe: boolean; tags: React.ReactNode; reach: string[]; onEdit: () => void }) {
+function PersonDetail(props: { person: S["PersonView"]; side: string; justMe: boolean; tags: React.ReactNode; reach: string[]; onEdit: () => void }) {
   const { t, tn } = useWords();
   const p = props.person;
   const added = useAddedWords()(p);
@@ -247,6 +260,7 @@ function PersonDetail(props: { person: S["PersonView"]; justMe: boolean; tags: R
         {fact(t("people.col.relation"), p.relation && relationToYou(p.relation, t))}
         {!props.justMe && fact(t("people.col.role"), p.role)}
         {!props.justMe && fact(t("people.col.org"), p.org_name)}
+        {fact(t("field.side"), props.side)}
         {fact(t("setup.first_name"), p.first_name)}
         {fact(t("setup.aliases"), p.aliases.join(", "))}
         {fact(t("people.col.reach"), props.reach.length ? props.reach.map((line) => <div key={line}>{line}</div>) : null)}

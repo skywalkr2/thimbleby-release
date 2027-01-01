@@ -42,8 +42,10 @@ function AccountTodayRow(props: { account: AccountState<AccountSource>; /** Ever
   const title = since ? t("account_today.since", { what, when: whenWords(since, new Date(), t) }) : what;
   const signIn = again.item !== undefined && account.need !== null;
   return (
+    <li className={styles.item}>
     <FilledPrimary.Provider value={props.filled}>
     <Row
+      as="div"
       lead={<Icon name="alert" />}
       state={props.first ? "danger" : undefined}
       aria-label={title}
@@ -77,6 +79,7 @@ function AccountTodayRow(props: { account: AccountState<AccountSource>; /** Ever
       {again.phase !== "idle" && again.phase !== "done" && <SignInWaiting flow={again} label={name} problem />}
     </Row>
     </FilledPrimary.Provider>
+    </li>
   );
 }
 

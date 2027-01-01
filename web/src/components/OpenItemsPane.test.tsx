@@ -53,7 +53,7 @@ const page = (id: string, text: string): Routes => ({
 
 function api(more: Routes = {}) {
   return fakeApi({
-    "GET open-items": () => ({ actions: rowsOf, questions: [], stale_days: 21, rows_shown: 15 }),
+    "GET open-items": () => ({ actions: rowsOf, questions: [], stale_days: 21 }),
     "GET people": () => [person("P-1", "Quinn Sample")],
     "GET projects": () => [project("PRJ-1", "Harbor")],
     "GET kinds/action": () => ({ kind: "action", fields: [] }),
@@ -118,7 +118,7 @@ test("Edit details in the pane opens one editor, the drawer, and none in the lis
   const user = userEvent.setup();
   let title = rowsOf[0].text;
   fakeApi({
-    "GET open-items": () => ({ actions: [{ ...rowsOf[0], text: title }, rowsOf[1]], questions: [], stale_days: 21, rows_shown: 15 }),
+    "GET open-items": () => ({ actions: [{ ...rowsOf[0], text: title }, rowsOf[1]], questions: [], stale_days: 21 }),
     "GET people": () => [person("P-1", "Quinn Sample")],
     "GET projects": () => [project("PRJ-1", "Harbor")],
     "GET kinds/action": () => ({ kind: "action", fields: [] }),
@@ -151,7 +151,7 @@ test("Edit details in the pane opens one editor, the drawer, and none in the lis
 test("what came of a correction to a to-do is said once, in its pane while that is open and on its row otherwise, whatever came of it (S-2742)", async () => {
   const states: [Parameters<typeof learnedLine>[0], string][] = [
     [{ state: "learning", entry: null, refs: ["A-1"] }, "Learning from this…"],
-    [{ state: "nothing", entry: null, refs: ["A-1"] }, "Couldn't learn from this; it applies to this to-do only."],
+    [{ state: "nothing", entry: null, refs: ["A-1"] }, "Nothing in it to learn for future to-dos."],
     [{ refs: ["A-1"] }, "Learned: Interior files go to the editor before the printer."],
   ];
   for (const [state, words] of states) {
@@ -180,4 +180,23 @@ test("the pane's title is the whole sentence as one link to the to-do's page, he
   const title = within(pane).getByRole("heading", { level: 2, name: "Send the proof to the printer" });
   expect(within(title).getByRole("link")).toHaveAttribute("href", expect.stringContaining("A-1"));
   expect(title.querySelector<HTMLElement>("[data-clamp]")!.style.getPropertyValue("--clamp-lines")).toBe("3");
+});
+
+test("while the fields for a new to-do are open their Add is the only filled button, and Mark done beside the list is filled again when they close", async () => {
+  besidePane();
+  widths(1400);
+  const user = userEvent.setup();
+  api({ "GET setup/business": () => ({ business: false, personal: null, sides: [] }) });
+  renderApp(<OpenItems />);
+  const done = await screen.findByRole("button", { name: "Mark done" });
+  const filled = () => Array.from(document.querySelectorAll('[data-weight="filled"]')).map((b) => b.textContent);
+  expect(filled()).toEqual(["Mark done"]);
+  const title = screen.getByRole("textbox", { name: "Add a to-do" });
+  await user.type(title, "Call the printer");
+  expect(filled()).toEqual(["Mark done"]);
+  await user.click(screen.getByRole("button", { name: "More options" }));
+  expect(filled()).toEqual(["Add"]);
+  expect(done).toBeEnabled();
+  await user.clear(title);
+  expect(filled()).toEqual(["Mark done"]);
 });

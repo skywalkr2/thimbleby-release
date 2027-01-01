@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from engine import brief, open_items
+from engine import brief, open_items, suggestions
 from engine.brief_cases import LEFT, load_cases, score
 from engine.brief_cases import run as run_case
 from engine.followups import put_on_hold
@@ -194,11 +194,16 @@ def test_a_day_with_nothing_to_say_is_quiet_and_has_no_sections(tmp_path):
         store.close()
 
 
+def put_off_line(store, cfg, action: str) -> None:
+    """Not now on the line Today has for a to-do due today: the brief then lists it."""
+    suggestions.snooze(store, cfg, f"todo_now:{action}", [action], NOW.date() + timedelta(days=1), NOW)
+
+
 def test_the_sections_come_today_changed_risk_then_yes_and_an_empty_one_is_left_out(env):
     ws, cfg, store, _ = env
     # What the fixtures hold waits for the person's yes, and Today has its line, so the brief counts it; a to-do due
-    # today has no line on Today, so it is listed.
-    own(store, cfg, "Send the estimate", due=day(0))
+    # today whose line was put off has none, so it is listed.
+    put_off_line(store, cfg, own(store, cfg, "Send the estimate", due=day(0)))
     found = built(env, "morning")
     assert [s.key for s in found.sections] == ["today", "risk"] and not found.quiet
     assert all(s.lines for s in found.sections)
@@ -251,7 +256,7 @@ def test_a_to_do_that_is_late_and_has_its_line_on_today_is_counted_as_late_not_l
     assert late not in {line.link[1] for line in lines_of(found, "risk") if line.link}
 
 
-def test_the_persons_own_to_do_due_today_is_at_risk_and_says_which_and_when(env):
+def test_the_persons_own_to_do_due_today_is_counted_under_its_line_on_today(env):
     from engine.today_queue import queue
 
     ws, cfg, store, _ = env
@@ -264,11 +269,13 @@ def test_the_persons_own_to_do_due_today_is_at_risk_and_says_which_and_when(env)
     put_on_hold(store, held_id, "the quote", now=NOW)
     found = built(env, "morning")
     made = {today_id, late_id, later_id, done_id, held_id}
-    mine = {line.link[1]: line for line in lines_of(found, "risk") if line.kind == "own_due" and line.link[1] in made}
-    # The late one has its line on Today (the overdue line), so the brief counts it and lists the one due today.
-    assert set(mine) == {today_id}
-    assert later_id not in mine and done_id not in mine and held_id not in mine
-    assert (mine[today_id].state, mine[today_id].day, mine[today_id].person) == ("today", day(0), to)
+    # Each has its line on Today (its own, or the overdue line), so the brief counts them and lists none of them again.
+    assert not [line for line in lines_of(found, "risk") if line.kind == "own_due" and line.link[1] in made]
+    due = next(line for line in lines_of(found, "today") if line.change == "due")
+    on_today = {q.key: q for q in queue(ws, store, cfg, NOW)}
+    ours = [a for q in on_today.values() if q.kind == "todo_now" for a in q.actions]
+    assert today_id in ours and due.count == len(ours) and on_today[due.queue].kind == "todo_now"
+    assert later_id not in ours and done_id not in ours and held_id not in ours
     late = next(line for line in lines_of(found, "today") if line.change == "late")
     assert (
         late.queue == "overdue" and late_id in next(q for q in queue(ws, store, cfg, NOW) if q.key == "overdue").actions
@@ -279,6 +286,7 @@ def test_the_time_of_the_meeting_a_promise_is_due_at_says_when_it_bites(env):
     ws, cfg, store, _ = env
     meeting = make(store, "event", trust="trusted", title="Print review", start=f"{day(0)}T12:00:00+00:00")
     action = own(store, cfg, "Send the estimate", due=day(0), due_event=meeting)
+    put_off_line(store, cfg, action)
     line = next(x for x in lines_of(built(env, "morning"), "risk") if x.link == ("action", action))
     assert line.at == "12:00"
 
@@ -366,7 +374,7 @@ def test_a_section_shows_at_most_the_configured_lines_and_says_how_many_more(tmp
     store = Store(ws.db_path, cfg=cfg)
     try:
         for n in range(5):
-            own(store, cfg, f"Finish part {n}", due=day(0))
+            put_off_line(store, cfg, own(store, cfg, f"Finish part {n}", due=day(0)))
         found = brief.build(ws, store, cfg, NOW, "morning")
         risk = section(found, "risk")
         every = ws.config(env={**ZONE_UTC, "COCKPIT__STEWARD__BRIEF__MAX_LINES": "20"})
@@ -430,6 +438,28 @@ def news_of(env, action: dict, at: datetime, *, heard: str, author: str | None =
     clock.now = at
     op = {"op": "action.news", "id": action["id"], "text": heard, "evidence": {"quote": heard}}
     return apply_at((ws, cfg, store), [op], at, quote_in=f"{heard}.", author=author, by_you=by_you, key=key)
+
+
+def test_part_of_a_to_do_that_came_is_told_as_a_part_and_never_as_words_that_stand_alone(la_env):
+    """What was delivered is the name of a thing ("The cover sheet"): the line says it is a part, so the screens word it
+    as one, while what was heard about a to-do stays the news it is."""
+    from tests.test_since_yesterday import ADDED_AT, CLOSED_AT, FLOOR_QUOTE, SENDER, THEIRS, add_op, apply_at
+    from tests.test_since_yesterday import NOW as LA_NOW
+
+    ws, cfg, store, clock = la_env
+    clock.now = ADDED_AT
+    made = apply_at((ws, cfg, store), [add_op()], ADDED_AT, quote_in=f"{FLOOR_QUOTE}.", key="added")
+    floor = store.read().get("changeset", made).data["ops"][0]["records"][0]["id"]
+    news_of(la_env, THEIRS, CLOSED_AT, heard="The first copy would not open", author=SENDER["full_name"])
+    clock.now = CLOSED_AT + timedelta(minutes=5)
+    quote = "I sent the cover sheet of the floor plan. The drawing is with the printer"
+    left = "Send the drawing of the floor plan to the venue"
+    op = {"op": "action.part", "id": floor, "delivered": "The cover sheet", "left": left, "evidence": {"quote": quote}}
+    apply_at((ws, cfg, store), [op], clock.now, quote_in=f"{quote}.", key="part")
+    changed = lines_of(brief.build(ws, store, cfg, LA_NOW, "morning"), "changed")
+    told = [(x.kind, x.state, x.text, x.detail) for x in changed]
+    assert ("news", "part", left, "The cover sheet") in told
+    assert ("news", None, THEIRS["text"], "The first copy would not open") in told
 
 
 def test_what_someone_else_did_to_the_persons_things_overnight_is_listed_newest_first_with_who(la_env):

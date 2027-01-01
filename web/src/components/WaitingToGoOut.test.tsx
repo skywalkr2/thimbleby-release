@@ -221,7 +221,7 @@ describe("Approve and send", () => {
     expect(within(pane).getByRole("button", { name: "Approve and send" })).toBeEnabled();
   });
 
-  const alarm = { key: "code:alarm code", name: "the alarm code" };
+  const alarm = { key: "code:3f9a", name: "the alarm code" };
   const twoReaders = [recipient(), recipient({ key: "team@example.com", person: null, name: "team@example.com", address: "team@example.com" })];
 
   test("a stored code is a line of its own that names it and everyone who gets it, and goes in the yes by its key", async () => {
@@ -237,7 +237,7 @@ describe("Approve and send", () => {
     await user.click(within(pane).getByRole("button", { name: "Approve and send" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(calls.some((c) => c.route === "POST acts/XACT-1/send")).toBe(true));
-    expect(calls.find((c) => c.route === "POST acts/XACT-1/approve")?.body).toEqual({ fingerprint: "fp-1", acknowledged: ["code:alarm code"] });
+    expect(calls.find((c) => c.route === "POST acts/XACT-1/approve")?.body).toEqual({ fingerprint: "fp-1", acknowledged: ["code:3f9a"] });
   });
 
   test("a tick on a code covers only the draft it was given on: a change to it asks again", async () => {
@@ -252,10 +252,23 @@ describe("Approve and send", () => {
     await waitFor(async () => expect(await line()).not.toBeChecked());
   });
 
+  test("a tick on a code is for its value: another one under the same name asks again", async () => {
+    const user = userEvent.setup();
+    let act = actFixture({ codes: [alarm] });
+    const { client } = show([], { "GET acts": (_b, q) => actsAnswer([act], q) });
+    const line = () => screen.findByRole("checkbox", { name: "Give the alarm code to Ana Example" });
+    await user.click(await line());
+    expect(await line()).toBeChecked();
+    act = { ...act, codes: [{ ...alarm, key: "code:77c1" }] };
+    await inAct(() => client.invalidateQueries({ queryKey: ["acts"] }));
+    await waitFor(async () => expect(await line()).not.toBeChecked());
+  });
+
   test.each([
     [{ kind: "file", action: "write", folder: "Shared" }, "everyone who can open the folder Shared"],
     [{ kind: "calendar", action: "create", calendar: "Team", title: "Studio opens" }, "everyone who can see the calendar entry"],
     [{ kind: "calendar", action: "answer", answer: "accepted" }, "whoever sent the invitation"],
+    [{ kind: "mailbox", action: "move", folder: "Studio" }, "everyone who can open the mailbox"],
   ] as [Partial<Act>, string][])("a code in something with no recipients says who can read it (%#)", async (what, who) => {
     show([actFixture({ ...what, recipients: [], codes: [alarm] })]);
     expect(await screen.findByRole("checkbox", { name: `Give the alarm code to ${who}` })).toBeInTheDocument();
@@ -320,6 +333,40 @@ describe("Approve and send", () => {
     expect(posts[0].body).toEqual({ fingerprint: "fp-shown", acknowledged: ["PER-2"] });
     expect(posts[1].body).toEqual({ fingerprint: "fp-shown", acknowledged: ["PER-2"] });
     expect(await screen.findByText("Sent the message to Ana Example.")).toBeInTheDocument();
+  });
+
+  test.each([
+    { owed: "nothing was owed", replies: null, status: "sent", said: "Sent the message to Ana Example.", undo: false },
+    { owed: "one to-do was", replies: { count: 1, changeset: "CS-9" }, status: "sent", said: "Sent the message to Ana Example. The to-do to reply is done, and Undo opens it again.", undo: true },
+    { owed: "two were", replies: { count: 2, changeset: "CS-9" }, status: "sent", said: "Sent the message to Ana Example. The 2 to-dos to reply are done, and Undo opens them again.", undo: true },
+    { owed: "one is, and it is still on its way", replies: { count: 1, changeset: null }, status: "sending", said: /^Still sending the message to Ana Example\..*the to-do to reply is done once it has gone\.$/, undo: false },
+    { owed: "one is, and nobody can tell whether it went", replies: { count: 1, changeset: null }, status: "uncertain", said: /The to-do to reply stays open until then\.$/, undo: false },
+  ] as const)("sending a reply says what became of the to-do when $owed (S-3224)", async ({ replies, status, said, undo }) => {
+    const user = userEvent.setup();
+    const { calls } = show([actFixture()], {
+      "POST acts/XACT-1/approve": () => ({ id: "XACT-1", status: "approved", reason: null, changeset: "CS-1" }),
+      "POST acts/XACT-1/send": () => ({ ...sent(status), replies }),
+      "POST changesets/CS-9/undo": () => ({ undone: true }),
+    });
+    await tickReview();
+    await user.click(await screen.findByRole("button", { name: "Approve and send" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Send" }));
+    const words = await screen.findByText(said);
+    const toast = words.closest<HTMLElement>("[role=status], li, .toast") ?? words.parentElement!;
+    if (!undo) return expect(within(toast).queryByRole("button", { name: /^Undo/ })).toBeNull();
+    // Undo opens the to-dos again; the message is not asked back.
+    await user.click(await screen.findByRole("button", { name: /^Undo/ }));
+    await waitFor(() => expect(calls.some((c) => c.route.startsWith("POST") && c.route.includes("CS-9"))).toBe(true));
+    expect(calls.some((c) => c.route === "POST acts/XACT-1/undo")).toBe(false);
+  });
+
+  test("saying a reply was sent says its to-do is done too (S-3224)", async () => {
+    const user = userEvent.setup();
+    show([actFixture({ status: "uncertain" })], {
+      "POST acts/XACT-1/settle": () => ({ ...sent(), changeset: "CS-5", replies: { count: 1, changeset: "CS-5" } }),
+    });
+    await user.click(await screen.findByRole("button", { name: "It went through" }));
+    expect(await screen.findByText("Marked the message to Ana Example as sent. The to-do to reply is done too, and Undo opens it again.")).toBeInTheDocument();
   });
 
   test("Cancel in the confirm sends nothing", async () => {

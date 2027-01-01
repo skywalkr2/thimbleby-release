@@ -3,11 +3,63 @@
 Each version has one section, headed `## <version> (<date>)`. A release's notes are its section. Until the version is
 tagged its heading says `(unreleased)`; the date is set to the tag's day in the commit that is tagged.
 
+From 0.1.1 on, a section starts with `### What's new`, the highlights the app shows once after an upgrade: a list of
+`- **Title.** One or two sentences.` in plain words, 240 characters at most, each true of that version and promising nothing. An
+indented line under one may name a picture: `  ![What it shows](web/public/whats-new/<file>.png)`. Run
+`uv run python -m engine.whats_new` after changing them; the self-check refuses a file that is stale.
+
+## 0.1.1 (2027-01-01)
+
+### What's new
+
+- **Today answers in place.** Done finishes a to-do on its own line. Got it puts a payment reminder away, and the payment
+  stays on your Timeline. Undo takes either back.
+- **A line for each to-do due today.** What is due today stands on Today in its own words, with Done beside it. When there
+  are more than three, one line opens the rest.
+- **The same fact is kept once.** When a second message says what is already on file, it becomes one more source of that
+  fact. Repeats from before are brought together, and Undo splits them again.
+- **Only words of your own are learned.** Big shops, state codes and everyday abbreviations no longer fill the list of
+  words the assistant learned, and a word that never comes up again leaves it by itself, with Undo.
+- **Notices leave nothing behind.** An invitation to a tool you already use, a reward or a failed automatic check saves no
+  fact. A day, an amount or a number to quote in one still does.
+- **Companies have a list of their own.** Companies you write to stand beside your people, each with what is open and when
+  you were last in touch. Two entries for one company can be joined.
+- **A week always looks like a week.** Week and the work week show their days side by side, also when nothing has a set
+  time. In a narrow window they are a list by day.
+- **A question can wait.** Answer "not yet", or say what has to happen first, and it is asked again in a few days or when
+  there is news.
+- **Projects show the days they really have.** When your mail or notes say that a project began, was published or was
+  finished, that day stands on its page and on the Timeline.
+- **Long lists come in pages.** Previous and Next stand at the foot of a long list, and the way back from a row opens the page
+  you left. How many rows a page holds is under Settings, Appearance.
+- **A busy side stays readable on the Timeline.** It keeps its lane, with a count for each week that opens that week there.
+  Details show beside the lanes, and a payment in two calendars shows once.
+- **Pasted words ask before they drop anything.** When words you paste into a hand-in would drop a to-do or end a project,
+  it waits for your yes. What you type yourself still counts at once.
+- **A bill with an uncertain day stays in sight.** When a bill doesn't say when it is due, last month's day is shown to
+  check, on Today and on the Schedule, until you keep or change it.
+- **An add-on's button can do less.** It can't change a permission, a spending limit or a message that is ready to go, and
+  you still see each change before you press Apply.
+
+### Good to know
+
+- **It is in English.** The screens, the drafts and the words the app looks for in what it reads are English. Mail in
+  another language is read, but the app may miss what matters in it.
+- **It runs on the computer it is installed on,** and opens only there, so not from a phone.
+- **It tells you things while its window is open.** Close the window and the app goes on working without saying that a
+  promise fell due. Reminders can go to your own calendar or mailbox: choose where in Settings, **Your day**.
+- **Search looks through** your people, projects, open to-dos, file names, settings, the user guide and what the assistant
+  has noted. Mail, notes, the schedule, finished to-dos and email addresses are not searched.
+- **Disconnecting an account keeps what was read from it.** **Delete everything** in Settings, Advanced, deletes the whole
+  workspace.
+- **Windows and macOS ask you to confirm the first open,** because the installers are unsigned; the install page says what to
+  press. A Mac needs an Apple chip and macOS 15 or later.
+- **The app's own window** has no right-click menu, no find on the page and no printing.
+
 ## 0.1.0 (2026-12-31)
 
 The first alpha. It is for people who want to try it and say what is wrong: expect rough edges, and keep your own copies of
-anything you cannot lose. The installers are not signed yet, so macOS and Windows will show a warning the first time you
-open the app.
+anything you cannot lose. The installers are unsigned, so macOS and Windows show a warning the first time you open the app.
 
 What you can do now:
 
@@ -17,7 +69,9 @@ What you can do now:
   calendar, backups and the people you work with. Every step can be skipped and finished later.
 - **Bring your own AI account.** Use a key from your AI service, any compatible endpoint, an aggregator, or a program on
   your computer that is already signed in. Adding an account tests it first and shows what the test costs. Nothing is spent
-  on your own material until you press Start, and you see an estimate before it.
+  on your own material until you press Start, and you see an estimate before it. With no key there are two ways that
+  cost nothing, a free key from a service with a free tier or a free program that runs the AI on your computer: setup
+  shows both under **No key yet?**.
 - **See what needs you on Today.** Each line starts with what to do. The assistant reads what you hand in (notes,
   minutes, messages, files, and mail and calendar through an add-on) and proposes actions with owners and dates,
   questions for people, facts and notes.
@@ -41,38 +95,19 @@ What you can do now:
 - **Use it by keyboard, in a narrow window, with a screen reader.** No screen scrolls sideways, and status is never shown
   by color alone.
 
-### What this alpha doesn't do yet
+### Good to know
 
-These gaps are known, so there is no need to report them.
-
-- **English only.** The screens, the drafts and the words the app looks for in what it reads (a promise, a request, a
-  date) are English. Mail in another language is read, but the app may miss what matters in it.
-- **It needs an AI account of yours.** None comes with the app, and nothing is read for you until one works. Two ways cost
-  nothing: a free key from a service with a free tier (up to a limit each day, and the service may keep what you send and
-  learn from it), or a free program that runs the AI on your computer (nothing leaves it; it is slower and makes more
-  mistakes). Setup shows both under **No key yet?**.
-- **Only on the computer it is installed on.** There is no phone app, no address to open it at from anywhere else, and no
-  hosted version.
-- **It tells you only while its window is open.** Close the window and the app goes on working, but nothing on your computer
-  says that a promise fell due or that something needs you. Reminders can go to your own calendar or mailbox instead:
-  choose where in Settings, **Your day**. A reminder by mail goes at its time while the app runs, early as you quit the app,
-  and late, when the app next runs, if the computer was asleep or off at the time.
-- **No copy of your data to read elsewhere.** The app makes full backups, which are for restoring it. The installed app has
-  no way to write your to-dos, people and notes out as files for another program.
-- **Search doesn't cover everything.** It looks through your people, projects, open to-dos, file names, settings, the
-  sections of this guide and what the assistant has noted. It doesn't look through mail, notes, the schedule, finished
-  to-dos or people's email addresses.
-- **No import of a to-do list or contacts.** You can paste or drop a list into **Hand something in**: your AI account reads
-  it, which costs what any reading costs, and proposes to-dos and people from it, so check them against your list. A list
-  of people can be pasted in setup, on the People step, with no AI and at no cost.
-- **Disconnecting an account keeps what was read from it.** The only way to delete all of that is **Delete everything** in
-  Settings, Advanced, which deletes the whole workspace.
-- **A Mac needs an Apple chip and macOS 15 or later.** There is no installer for a Mac with an Intel chip;
-  the install page says how to tell which one a Mac has.
-- **The installers aren't signed.** macOS and Windows warn you the first time you open the app; the install page says what
-  to press.
-- **A new version is never installed unasked.** It is offered on Today and from the app's menu. After a
-  command-line install, run the install step again with the newer file.
-- **The app's own window has no right-click menu, no find on the page and no printing.**
+- **It is in English.** The screens, the drafts and the words the app looks for in what it reads are English. Mail in
+  another language is read, but the app may miss what matters in it.
+- **It runs on the computer it is installed on,** and opens only there, so not from a phone.
+- **It tells you things while its window is open.** Close the window and the app goes on working without saying that a
+  promise fell due. Reminders can go to your own calendar or mailbox: choose where in Settings, **Your day**.
+- **Search looks through** your people, projects, open to-dos, file names, settings, the user guide and what the assistant
+  has noted. Mail, notes, the schedule, finished to-dos and email addresses are not searched.
+- **Disconnecting an account keeps what was read from it.** **Delete everything** in Settings, Advanced, deletes the whole
+  workspace.
+- **Windows and macOS ask you to confirm the first open,** because the installers are unsigned; the install page says what to
+  press. A Mac needs an Apple chip and macOS 15 or later.
+- **The app's own window** has no right-click menu, no find on the page and no printing.
 
 Found something wrong? In the app, open Help, **Send feedback**, or open an issue here with the bug form.

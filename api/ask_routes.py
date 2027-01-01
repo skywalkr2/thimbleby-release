@@ -110,13 +110,17 @@ def build_ask_router(ws: Workspace, cfg: Config, store: Store, events: Events, w
             # answer that says the same as before is stopped.
             data["previous" if body.picked else "asked_before"] = body.again
             data["picked"] = [{"words": p.words, "file": p.file} for p in body.picked]
+        elif not body.thread and body.opened_from is None:
+            if (earlier_id := asked_again.typed_again(store.read(), question, body.side)) is not None:
+                data["asked_before"] = earlier_id
         found = pointed_parts.resolve(ws, store, cfg, data, question, data.get("picked"))
         if found.any:
             data["pointed"] = found.as_record()
         with store.transaction() as tx:
             request = tx.create("request", data, _PM)
             # The try it takes the place of was read and answered with this one: Today no longer says to read it.
-            before = tx.get("request", body.again) if body.again else None
+            replaced = body.again or data.get("asked_before")
+            before = tx.get("request", replaced) if replaced else None
             if before is not None and before.data["state"] in ("review", "done") and not before.data.get("dismissed"):
                 tx.update("request", before.id, {"dismissed": True}, _PM, read_version=before.version)
         worker.poke()

@@ -17,6 +17,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
+from engine import sides
 from engine.day_calendar import Timed, timed
 from engine.records import entry_time
 from engine.same_entry import normalized, same_start, shares_identity
@@ -87,6 +88,14 @@ def _read_from(view: Any, source_id: str | None) -> tuple[str, str] | None:
     return (watched["source"], watched["key"]) if watched.get("source") and watched.get("key") else None
 
 
+def _events(view: Any, found: tuple[str, str]) -> list[Any]:
+    """The calendar events a saved input holds the text of: its own, or for what was missed while the app was off, which
+    comes as one input (`watch._hand_in_burst`), those of that calendar."""
+    source, key = found
+    where = {"source": source} if key.startswith("burst:") else {"source": source, "key": key}
+    return [snap for snap in view.find("snapshot", where) if snap.data.get("event")]
+
+
 def is_copy(view: Any, title: str | None, source_id: str | None, event: Any, percent: int) -> bool:
     """Whether an entry made from a saved input is only a copy of a calendar event (its item in the agenda) that starts
     at the same moment: the input is that very event's own text, and the two are named alike."""
@@ -96,23 +105,45 @@ def is_copy(view: Any, title: str | None, source_id: str | None, event: Any, per
     snapshot = view.get("snapshot", event.snapshot)
     return (
         snapshot is not None
-        and (snapshot.data["source"], snapshot.data["key"]) == found
+        and snapshot.data["source"] == found[0]
+        and (snapshot.data["key"] == found[1] or found[1].startswith("burst:"))
         and _named_alike(title, event.title, event.all_day, percent)
     )
+
+
+def copied_before(view: Any, title: str | None, source_id: str | None, start: str, cfg: Any) -> str | None:
+    """The calendar event (its snapshot) an entry was a copy of before that event moved: the entry was made from its
+    text, is named like it and stands where it stood then. None for any other entry."""
+    found = _read_from(view, source_id)
+    if found is None:
+        return None
+    here, percent = zone(cfg), cfg.steward.clashes.same_words_percent
+    whole_day = not isinstance(entry_time(start), datetime)
+    for snap in _events(view, found):
+        if not _named_alike(title, snap.data["title"], whole_day, percent):
+            continue
+        for row in view.ledger(kind="snapshot", record_id=snap.id, fields=("event",)):
+            before = row["before"]
+            if before and any(
+                same_start(start, date["start"], here) for date in event_dates(before, snap.data["title"], "")
+            ):
+                return snap.id
+    return None
 
 
 def without_copies(changeset: Any, cfg: Any, view: Any, source_id: str | None) -> Any:
     """The changeset without an `event.add` that only repeats the calendar event it was read from: the event is on the
     schedule already, and a copy would stay behind when it moves. An entry for another moment in the event's notes, or
-    for something else on an all-day event's first day, is kept, and so is every step when a later one
-    names a record an earlier step makes."""
+    for something else on an all-day event's first day, is kept, and so is every step when a later one names a record an
+    earlier step makes. One that gives a place the event has none of is kept too: it is listed as the event, which then
+    says the place (`today._one_entry_when_same`). When nothing else is left, the summary says so."""
     found = _read_from(view, source_id)
     if found is None or not any(getattr(op, "op", None) == "event.add" for op in changeset.ops):
         return changeset
     dates = [
-        date
-        for snap in view.find("snapshot", {"source": found[0], "key": found[1]})
-        if snap.data.get("event") and not snap.data.get("gone")
+        (date, snap.data["event"].get("where"))
+        for snap in _events(view, found)
+        if not snap.data.get("gone")
         for date in event_dates(snap.data["event"], snap.data["title"], snap.data["key"])
     ]
     here, percent = zone(cfg), cfg.steward.clashes.same_words_percent
@@ -123,13 +154,15 @@ def without_copies(changeset: Any, cfg: Any, view: Any, source_id: str | None) -
         return any(
             same_start(op.start, d["start"], here)
             and _named_alike(op.title, d["title"], not isinstance(entry_time(op.start), datetime), percent)
-            for d in dates
+            and (where or not op.where)
+            for d, where in dates
         )
 
     ops = [op for op in changeset.ops if not copy(op)]
     if len(ops) == len(changeset.ops) or any("$new:" in op.model_dump_json() for op in ops):
         return changeset
-    return changeset.model_copy(update={"ops": ops})
+    left = {"ops": ops} if ops else {"ops": ops, "summary": sides.word(cfg, "read.on_calendar_already")}
+    return changeset.model_copy(update=left)
 
 
 def linked(view: Any, first: Timed, second: Timed) -> bool:

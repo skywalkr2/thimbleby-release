@@ -298,7 +298,7 @@ def hand_back_a_reply(env, source: str) -> dict:
 def test_automatic_mail_never_becomes_a_reply_owed(env, mailbox, mark):
     (source,) = mailbox(ask(headers=mark, subject="Away until Monday"))
     outcome = hand_back_a_reply(env, source)
-    assert outcome["status"] == "refused" and "no reply is owed" in outcome["reason"]
+    assert outcome["status"] == "applied"  # what it asks for is kept as a plain to-do
     assert not [a for a in env[2].read().list("action") if a.data.get("reply_owed")]
 
 

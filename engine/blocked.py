@@ -116,6 +116,18 @@ def hold_over(hold: dict[str, Any] | None, now: datetime | None = None, today: d
     return ends.date() <= today if today is not None else (now or datetime.now(UTC)) >= ends
 
 
+def ends_on_its_day(data: dict[str, Any], day: date | None, here: Any) -> dict[str, Any] | None:
+    """The hold of a to-do that is given a day, ending on that day so the day still reminds, or None when it stays as
+    it is: with no day, one blocked on a record or a called-off entry, or one with an end of its own."""
+    hold = data.get("on_hold")
+    if not hold or day is None or hold.get("on") or hold.get("entry"):
+        return None
+    before = hold_ends(date.fromisoformat(str(data["due"])), here) if data.get("due") else None
+    if hold.get("until") and str(hold["until"]) != before:
+        return None
+    return {**hold, "until": hold_ends(day, here)}
+
+
 def standing_hold(
     view: Any,
     data: dict[str, Any],

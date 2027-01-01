@@ -54,7 +54,7 @@ async function open(content: Content = WEEK, over: Partial<S["ScheduleView"]> = 
     </>,
   );
   await screen.findByRole("heading", { level: 2, name: /–|2026/ });
-  await waitFor(() => expect(document.querySelector("[data-grid], [data-month], [data-agenda]")).not.toBeNull());
+  await waitFor(() => expect(document.querySelector("[data-grid], [data-month], [data-columns]")).not.toBeNull());
   // The first page asked for is the computer's week; the server's today (the fixtures') follows. Waiting for its day
   // keeps the tests the same in any week the suite runs.
   await waitFor(() => expect(document.querySelector(`[data-day="${TODAY}"]`)).not.toBeNull());
@@ -779,7 +779,7 @@ test("the Add drawer's Add is never disabled: pressing it with no name puts the 
 });
 
 describe("an empty calendar and the details pane", () => {
-  test("a week with nothing on it is the list by day, a month or a day is its ordinary empty grid or month, with no card, notice or button over it (S-0525)", async () => {
+  test("a week with nothing on it is its bare columns, a month or a day is its ordinary empty grid or month, with no card, notice or button over it (S-0525)", async () => {
     const user = userEvent.setup();
     await open(() => ({}));
     const bare = () => {
@@ -787,11 +787,10 @@ describe("an empty calendar and the details pane", () => {
       expect(screen.queryByText(/^Nothing (this|on this)/)).toBeNull();
       expect(screen.queryByRole("button", { name: /^Look at / })).toBeNull();
     };
-    // The work week with no meeting is the list by day (S-0743): "No entries" once, a row a day, and no empty hours.
-    expect(document.querySelector("[data-agenda]")).not.toBeNull();
+    // The work week with nothing in it keeps a column for each day (S-3249): "No entries" once, and no empty hours.
+    expect(document.querySelector("[data-columns]")).not.toBeNull();
     expect(document.querySelector("[data-grid]")).toBeNull();
     expect(screen.getByText("No entries")).toBeInTheDocument();
-    expect(screen.getAllByText("Nothing planned").length).toBeGreaterThan(0);
     bare();
     await user.click(radio("Month"));
     await waitFor(() => expect(document.querySelector("[data-month]")).not.toBeNull());

@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { S } from "../lib/api";
-import { monthDay } from "../lib/dates";
+import { monthDay, monthDayLong } from "../lib/dates";
 import { Refuse, fakeApi, renderApp, type Routes } from "../test-utils";
 import { onHandInRequest, type HandInAbout } from "../lib/open-hand-in";
 import { ProjectKnows } from "./ProjectKnows";
@@ -372,4 +372,32 @@ test("a project with a source or a fact doesn't offer them again", async () => {
   await section("Sources");
   expect(screen.queryByRole("button", { name: "Write or paste something" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Add a file" })).toBeNull();
+});
+
+it("shows the project's own days first to last, each once, apart from its other facts", async () => {
+  const source = { basis: null, on: null, origin: null } as const;
+  show(
+    knows({
+      facts: [
+        { id: "FACT-7", version: 1, text: "The guide came out as a paperback.", key: false, on: "2026-10-01", on_kind: "finished", source },
+        { id: "FACT-8", version: 1, text: "Work on the guide began.", key: false, on: "2026-03-02", on_kind: "started", source },
+        { id: "FACT-9", version: 1, text: "The listing renews in May.", key: false, on: "2027-05-01", on_kind: "renewal", source },
+      ],
+    }),
+  );
+  const days = await screen.findByRole("region", { name: "Its days" });
+  expect(within(days).getAllByRole("link").map((l) => l.textContent)).toEqual(["Work on the guide began.", "The guide came out as a paperback."]);
+  expect(days).toHaveTextContent(`Started ${monthDayLong("2026-03-02")}`);
+  expect(days).toHaveTextContent(`Finished ${monthDayLong("2026-10-01")}`);
+  const facts = screen.getByRole("region", { name: "Facts" });
+  expect(within(facts).getAllByRole("link").map((l) => l.textContent)).toEqual(["The listing renews in May."]);
+});
+
+it("says a day once that several messages told, with each of them under it", async () => {
+  const source = { basis: null, on: null, origin: null } as const;
+  const told = { version: 1, key: false, on: "2026-10-01", on_kind: "finished", source } as const;
+  show(knows({ facts: [{ ...told, id: "FACT-7", text: "The guide came out." }, { ...told, id: "FACT-8", text: "The guide is in the shops." }] }));
+  const days = await screen.findByRole("region", { name: "Its days" });
+  expect(within(days).getAllByText(`Finished ${monthDayLong("2026-10-01")}`)).toHaveLength(1);
+  expect(within(days).getAllByRole("link").map((l) => l.textContent)).toEqual(["The guide came out.", "The guide is in the shops."]);
 });

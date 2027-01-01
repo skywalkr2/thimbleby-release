@@ -30,3 +30,10 @@ export const workdayAt: string = [0, 6].includes(new Date(daytimeAt).getUTCDay()
 //   filter over it, runs on a Monday: its server always starts at noon UTC of the first Monday on or after `daytimeAt`,
 //   whatever day the run starts. The clock is moved inside the server process (`--clock-at`, time-machine), never by faketime.
 export const mondayAt: string = weekdayAt(1);
+
+/** A day as the screens write it ("Fri, Oct 23", with its year when that isn't the year the run is in), for a test whose made-up
+ * record has a day of its own. */
+export const shownDay = (iso: string, now: string = momentAt): string => {
+  const words = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(`${iso}T12:00:00Z`));
+  return iso.slice(0, 4) === now.slice(0, 4) ? words : `${words}, ${iso.slice(0, 4)}`;
+};

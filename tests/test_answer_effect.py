@@ -142,6 +142,23 @@ def test_an_open_question_and_what_the_person_said_to_it_are_one_line(env):
     assert line.said is None
 
 
+def test_a_proper_answer_clears_what_an_earlier_one_left_to_check(env):
+    """S-3191: "I can't answer yet" changed nothing and waits behind the question; the one that settles it ends it."""
+    ws, cfg, store = env
+    qid = ask(store, cfg)
+    request = answer(ws, store, cfg, qid, "It hasn't come yet, so I can't answer yet")
+    run(env, request, EMPTY)
+    back = redone(store, request)
+    run(env, back.id, EMPTY)
+    assert store.read().get("request", back.id).data["no_effect"] is True
+    proper = answer(ws, store, cfg, qid, "Thursday suits the handover")
+    done = {"op": "question.done", "id": qid, "answer": "Thursday", "evidence": {"quote": "Thursday suits"}}
+    run(env, proper, json.dumps({"summary": "Answered.", "ops": [done]}))
+    assert lines(env) == []
+    left = store.read().get("request", back.id).data
+    assert (left["state"], left["superseded_by"]) == ("done", proper)
+
+
 def test_a_second_empty_run_makes_the_line_with_the_persons_own_words_and_leave_it_ends_it(env):
     ws, cfg, store = env
     qid = ask(store, cfg)

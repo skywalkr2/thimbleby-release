@@ -106,7 +106,7 @@ test.describe("People and record pages", () => {
     await heading(page, "People");
     const add = page.getByRole("button", { name: "Add", exact: true });
     await add.click();
-    await expect(page.getByRole("menuitem")).toHaveText(["Person", "Organization"]);
+    await expect(page.getByRole("menuitem")).toHaveText(["Person", "Paste a list of people", "Organization"]);
     await page.getByRole("menuitem", { name: "Organization", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Add an organization" });
     await expect(dialog.getByLabel("Organization name")).toBeFocused(LOADED);
@@ -182,9 +182,11 @@ test.describe("People and record pages", () => {
       const facts = page.locator("[data-todo-page] .record-side").first();
       await expect(facts).toBeVisible(LOADED);
       const [f, a] = await Promise.all([facts.boundingBox(), ask.boundingBox()]);
-      expect(a!.y, "the ask box is below the facts").toBeGreaterThan(f!.y);
+      // Side by side, both columns start at the same height: an empty part over the ask box takes no room.
+      expect(a!.y, "the ask box is never above the facts").toBeGreaterThanOrEqual(f!.y);
       if (width < 1100) {
         // Stacked: the facts come first, the page's own lines after them, the ask box last.
+        expect(a!.y, "the ask box is below the facts").toBeGreaterThanOrEqual(f!.y + f!.height);
         const main = await page.locator("[data-todo-page] .record-main").first().boundingBox();
         expect(f!.y).toBeLessThan(main!.y);
       }

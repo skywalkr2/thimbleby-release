@@ -7,6 +7,7 @@ import type { ListChoice } from "../lib/list-choice";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { day, todayOn, addDays, sinceDay } from "../lib/dates";
+import { cut, type Pages } from "../lib/pages";
 import { onSide, useSideFilter } from "../lib/sides";
 import { recordView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
@@ -17,6 +18,7 @@ import { GroupLabel } from "../ui/GroupLabel";
 import { Icon } from "../ui/Icon";
 import { Row } from "../ui/Row";
 import { RowList } from "../ui/RowList";
+import { Paged } from "../ui/Pager";
 import { ProjectTag } from "./ProjectTag";
 import { OriginLink } from "./Origin";
 import { usePlaceText } from "../lib/place";
@@ -36,7 +38,7 @@ export function byDay(rows: DoneAction[]): Array<{ day: string; rows: DoneAction
   return days;
 }
 
-export function DoneList(props: { rows: DoneAction[]; days: number; choice?: ListChoice }) {
+export function DoneList(props: { rows: DoneAction[]; days: number; pages: Pages; choice?: ListChoice }) {
   const { t, tn } = useWords();
   const side = useSideFilter();
   const today = todayOn(new Date());
@@ -46,13 +48,13 @@ export function DoneList(props: { rows: DoneAction[]; days: number; choice?: Lis
   }
   const label = (iso: string) => (iso === today ? t("open.done.today") : iso === addDays(today, -1) ? t("open.done.yesterday") : day(iso));
   return (
-    <>
+    <Paged by={props.pages} label={t("open.tab.done")}>
       <RowList aria-label={t("open.done.list")} data-done-list="">
-        {byDay(rows).map((group) => (
+        {byDay(cut(rows, props.pages)).map((group) => (
           <DayRows key={group.day} label={label(group.day)} rows={group.rows} choice={props.choice} />
         ))}
       </RowList>
-    </>
+    </Paged>
   );
 }
 

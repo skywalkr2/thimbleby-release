@@ -181,6 +181,26 @@ test.describe("Hand something in", () => {
   });
 });
 
+test("To-dos and its panel stand side by side on a wide window, with no more room between them than between two cards (S-3148)", async ({ page }) => {
+  for (const width of [1440, 1920, 2560]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await signIn(page, "#work/open");
+    const split = page.locator("main [data-split]").first();
+    const list = split.locator("[data-row-list]").first();
+    const pane = split.locator("[data-detail-pane]");
+    // The first to-do is open beside the list as the screen opens.
+    await expect(list).toBeVisible();
+    await expect(pane).toBeVisible();
+    const at = (await list.boundingBox())!;
+    const beside = (await pane.boundingBox())!;
+    expect(beside.x - (at.x + at.width), `between the list and its panel at ${width}px`).toBeLessThanOrEqual(25);
+    // The list is as wide as it was before the panel took the room left, and the panel stays a width to read.
+    expect(at.width).toBeGreaterThanOrEqual(width >= 1920 ? 755 : 690);
+    expect(beside.width).toBeLessThanOrEqual(721);
+    expect(await noSidewaysScroll(page)).toBeLessThanOrEqual(0);
+  }
+});
+
 test.describe("Ask", () => {
   for (const width of [1024, 1440, 1920]) {
     test(`is a pane over the screen's right edge at ${width}px: the page is not moved, the cursor is in the question, Escape closes it`, async ({ page }) => {

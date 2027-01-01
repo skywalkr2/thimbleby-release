@@ -6,7 +6,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { Heading } from "react-aria-components";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { rangeOf } from "../lib/dates";
 import { missedWeeks } from "../lib/missed-weeks";
 
@@ -103,13 +103,35 @@ export function Feedback(props: { onClose: () => void; view: View; version: stri
   // The mail link is the main action when there is one; otherwise copying is.
   const mailIsMain = !tooLong && !noAddress;
 
+  // What leaves is the text the app makes of it, as it does for a report sent to the makers: a password or a code it knows
+  // is a gap in it. When the app can't be asked nothing is copied or opened, never the words as they were typed.
+  const [failed, setFailed] = useState<string | null>(null);
+  const leaves = () => api.copyReport({ kind: "comment", words: body, reply_to: "", problems: "", details: "", include_details: false, include_answer: false, answer_block: "", slow: [] });
+  const refused = (err: unknown) => setFailed(t("report.not_copied", { reason: (err instanceof ApiError && err.status === 422 && err.detail.trim()) || t("report.not_copied.unavailable") }));
   const copy = async () => {
-    if ((await copyMessage(mailText(subject, body))) === "blocked") {
-      setBlocked(true);
-      return;
+    const asked = leaves();
+    try {
+      if ((await copyMessage(asked.then((parts) => mailText(subject, parts.words)))) === "blocked") {
+        setBlocked(true);
+        return;
+      }
+      setBlocked(false);
+      setFailed(null);
+      push({ message: (await asked).left_out ? `${t("feedback.toast.copied")} ${t("report.left_out")}` : t("feedback.toast.copied") });
+    } catch (err) {
+      refused(err);
     }
-    setBlocked(false);
-    push({ message: t("feedback.toast.copied") });
+  };
+  const openMail = async () => {
+    try {
+      const parts = await leaves();
+      setFailed(null);
+      const to = mailtoLink(props.to, subject, parts.words);
+      if (to) window.location.assign(to);
+      if (parts.left_out) push({ message: t("report.left_out") });
+    } catch (err) {
+      refused(err);
+    }
   };
 
   const titleId = `${base}-title`;
@@ -208,6 +230,11 @@ export function Feedback(props: { onClose: () => void; view: View; version: stri
             {t("feedback.copy_blocked")}
           </p>
         )}
+        {failed && (
+          <p className="problem-note" role="alert">
+            {failed}
+          </p>
+        )}
         <DialogFooter>
           <Button variant="quiet" onClick={props.onClose}>
             {t("action.close")}
@@ -217,7 +244,14 @@ export function Feedback(props: { onClose: () => void; view: View; version: stri
           </Button>
           {!tooLong &&
             (link ? (
-              <ButtonLink variant={mailIsMain ? "primary" : "secondary"} href={link}>
+              <ButtonLink
+                variant={mailIsMain ? "primary" : "secondary"}
+                href={link}
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openMail();
+                }}
+              >
                 {t("feedback.mail")}
               </ButtonLink>
             ) : (

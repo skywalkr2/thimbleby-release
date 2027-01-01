@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { RestartProvider } from "../lib/restart";
 import { initAppearance } from "../lib/theme";
-import { fakeApi, rcFixture, renderApp, statusFixture } from "../test-utils";
+import { fakeApi, rcFixture, Refuse, renderApp, setupStep, setupView, statusFixture } from "../test-utils";
 import { Header, nextLineFits } from "./Header";
 
 /** Windows narrower than 1440px but not a phone: the media query the header watches matches. */
@@ -15,10 +15,11 @@ function below1440() {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width:\s*1439px/.test(query), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 }
 
-function show(over: { live?: Partial<{ refreshing: boolean; failed: boolean; refresh: () => void; lastUpdate: Date | null }>; screen?: string; status?: ReturnType<typeof statusFixture> | Promise<ReturnType<typeof statusFixture>>; changes?: unknown[]; demo?: boolean; logo?: boolean; narrow?: boolean; links?: unknown; handlers?: Partial<Record<"onHandIn" | "onAsk" | "onHelp" | "onFeedback" | "onOpenGuide" | "onOpenQuality" | "onOpenSettings", () => void>> } = {}) {
+function show(over: { live?: Partial<{ refreshing: boolean; failed: boolean; refresh: () => void; lastUpdate: Date | null }>; screen?: string; status?: ReturnType<typeof statusFixture> | Promise<ReturnType<typeof statusFixture>>; changes?: unknown[]; demo?: boolean; logo?: boolean; narrow?: boolean; links?: unknown; /** Setup has a step left (the default), is finished, or its answer never comes. */ setup?: "left" | "finished" | "failed"; handlers?: Partial<Record<"onHandIn" | "onAsk" | "onHelp" | "onFeedback" | "onOpenGuide" | "onOpenQuality" | "onOpenSettings", () => void>> } = {}) {
   const calls = fakeApi({
     "GET settings": () => ({ fingerprint: "fp", items: over.links === undefined ? [] : [linksItem(over.links)] }),
     "GET status": () => over.status ?? statusFixture(),
+    "GET setup": () => (over.setup === "failed" ? new Refuse(500, "No.") : setupView([setupStep("workspace", { done: true }), setupStep("ai", { skipped: over.setup === "finished" })])),
     "GET me": () => ({ full_name: "Casey Example", person: null }),
     "GET runtime-config": () => ({ instance: null }),
     "GET changes/any": () => ({ any: (over.changes ?? [{ id: "REQ-1" }]).length > 0 }),
@@ -181,7 +182,8 @@ test("Help is a menu: the user guide first, then shortcuts, the setup guide, one
   const onOpenGuide = vi.fn();
   show({ handlers: { onHelp, onFeedback, onOpenGuide } });
   await user.click(screen.getByRole("button", { name: "Help" }));
-  expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["User guide", "What this alpha doesn't do yet", "Show keyboard shortcuts", "Setup guide", "Send feedback", "Version 9.8.7"]);
+  await screen.findByRole("menuitem", { name: "Setup guide" });
+  expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["User guide", "Show keyboard shortcuts", "Setup guide", "Send feedback", "Version 9.8.7"]);
   expect(screen.getByRole("menuitem", { name: "Version 9.8.7" })).toHaveAttribute("aria-disabled", "true");
   await user.click(screen.getByRole("menuitem", { name: "Show keyboard shortcuts" }));
   expect(onHelp).toHaveBeenCalledTimes(1);
@@ -197,8 +199,9 @@ test("each Help entry has an icon of its own: a page for the user guide, keys fo
   const user = userEvent.setup();
   show({ handlers: { onHelp: vi.fn(), onFeedback: vi.fn(), onOpenGuide: vi.fn() } });
   await user.click(screen.getByRole("button", { name: "Help" }));
+  await screen.findByRole("menuitem", { name: "Setup guide" });
   const icons = screen.getAllByRole("menuitem").map((i) => i.querySelector("[data-icon]")?.getAttribute("data-icon") ?? null);
-  expect(icons.slice(0, 5)).toEqual(["note", "flag", "keyboard", "book", "chat"]);
+  expect(icons.slice(0, 4)).toEqual(["note", "keyboard", "book", "chat"]);
 });
 
 test("the person's initials open the user menu, where theme and density are saved for this device", async () => {
@@ -424,6 +427,7 @@ test("a touch screen is not offered the list of keyboard shortcuts, and the rest
   try {
     show();
     await user.click(screen.getByRole("button", { name: "Help" }));
+    await screen.findByRole("menuitem", { name: "Setup guide" });
     const names = screen.getAllByRole("menuitem").map((i) => i.textContent);
     expect(names).not.toContain("Show keyboard shortcuts");
     expect(names).toContain("Setup guide");
@@ -494,13 +498,13 @@ test("a refresh that left a read failed says so in the status and keeps the old 
 });
 
 
-test("Help lists what this alpha doesn't do yet and opens that section of the guide (S-1850)", async () => {
+for (const setup of ["finished", "failed"] as const) test(`with setup ${setup} Help has no way back to it, and no list of what is missing (S-3250, S-3251)`, async () => {
   const user = userEvent.setup();
-  window.location.hash = "today";
-  show({ handlers: { onHelp: vi.fn(), onFeedback: vi.fn(), onOpenGuide: vi.fn() } });
+  const calls = show({ setup });
+  await waitFor(() => expect(calls.some((c) => c.route === "GET setup")).toBe(true));
   await user.click(screen.getByRole("button", { name: "Help" }));
-  await user.click(screen.getByRole("menuitem", { name: "What this alpha doesn't do yet" }));
-  await waitFor(() => expect(window.location.hash).toBe("#guide/what-this-alpha-doesn-t-do-yet"));
+  await new Promise((done) => setTimeout(done, 20));
+  expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["User guide", "Show keyboard shortcuts", "Send feedback", "Version 9.8.7"]);
 });
 
 test("the user guide is the first entry of Help and opens the guide, free, with no question asked (S-1851)", async () => {

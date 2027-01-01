@@ -20,6 +20,7 @@ from typing import Any
 from engine.contacts import known_addresses
 from engine.mail_addresses import name_and_address
 from engine.mail_kinds import kind_of_change
+from engine.own_conversations import is_theirs
 from engine.triage import NOTICE_CATEGORY, SALES_CATEGORIES, addressed_to_one, sender_address
 
 
@@ -52,7 +53,7 @@ def _written_in(view: Any, held: Iterable[dict[str, Any]], sending: set[str]) ->
     return {
         str((snap.data.get("message") or {}).get("message_id"))
         for snap in view.shared_mentioning_any("snapshot", wanted)
-        if snap.data["source"] in sending or (snap.data.get("message") or {}).get("in_sent") is True
+        if is_theirs(snap.data, sending)
     }
 
 

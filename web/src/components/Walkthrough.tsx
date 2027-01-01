@@ -15,7 +15,7 @@ import { useToastCount, useToasts } from "../lib/toasts";
 import { after, before, counted, opening, SCREENS, standing, STEP_OF, stepOf, type Screen } from "../lib/walkthrough";
 import { ContinueSlotProvider, useContinue, type ContinueSlot, type ContinueSpec } from "../lib/walkthrough-continue";
 import { useLoadFailure } from "../lib/load-failure";
-import { guideView, LIMITS_SECTION, viewHref } from "../lib/views";
+import { useSetupRecap } from "../lib/setup-recap";
 import { useWords } from "../lib/wording";
 import { Button } from "../ui/Button";
 import { OfflineBanner } from "../ui/OfflineBanner";
@@ -530,10 +530,11 @@ export function Walkthrough(
   );
 }
 
-/** The last screen: what was set up and what was skipped (each with a way back to it), then where the optional extras are. */
+/** The last screen: what was set up, by name, and what was skipped (each with a way back to it), then where the optional extras are. */
 function DoneScreen(props: Handlers & { go: (screen: Screen) => void; finished: boolean }) {
   const { t } = useWords();
   const setup = useQuery({ queryKey: ["setup"], queryFn: api.setup });
+  const recap = useSetupRecap();
   if (!setup.data) return <Skeleton />;
   // The rows stand in the order of the steps the person walked through, never the order the server lists them.
   const place = (group: string) => {
@@ -556,7 +557,15 @@ function DoneScreen(props: Handlers & { go: (screen: Screen) => void; finished: 
           const said = state === "skipped" && step.reason ? `walkthrough.done.skipped_${step.reason}` : `walkthrough.done.${state}`;
           return (
             <li key={step.id} data-step={step.id} data-state={state}>
-              <span className={`what ${styles.what}`}>{label}</span>
+              <span className={styles.what}>
+                <span className={`what ${styles.label}`}>{label}</span>
+                {state === "done" &&
+                  recap(screen as Screen).map((line) => (
+                    <span key={line} className={styles.detail}>
+                      {line}
+                    </span>
+                  ))}
+              </span>
               {/* One status pattern: a check for a finished step (said to a screen reader as a word), a dot and the word for the rest. */}
               <span className={styles.state}>
                 {state === "done" ? (
@@ -586,7 +595,7 @@ function DoneScreen(props: Handlers & { go: (screen: Screen) => void; finished: 
       <p className={styles.aside} data-extras-pointer="">{t("walkthrough.extras.in_settings")}</p>
       <p className={styles.aside}>{t(setup.data.first_go_waiting > 0 ? "walkthrough.done.next" : steps.some((s) => s.id === "ai" && s.done) ? "walkthrough.done.next_hand_in" : "walkthrough.done.next_no_ai")}</p>
       <p className={styles.aside} data-window-only="">
-        {t("walkthrough.done.window_only")} <a href={viewHref(guideView(LIMITS_SECTION))}>{t("walkthrough.done.limits")}</a>
+        {t("walkthrough.done.window_only")}
       </p>
     </>
   );

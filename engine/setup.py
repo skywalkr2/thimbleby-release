@@ -817,11 +817,16 @@ def check_backup_folder(ws: Any, raw: str, drives: Iterable[CloudFolder] = ()) -
     return FolderCheck(str(folder), True, None, round(free, 1), lost_together)
 
 
+def _is_app(folder: Path) -> bool:
+    """Whether this is a Mac's app: a folder on the disk, and one thing to open to the person looking at it."""
+    return folder.suffix.lower() == ".app" and os.path.isdir(folder / "Contents")
+
+
 def list_folders(raw: str | None, files: str | None = None, top: bool = False) -> FolderList:
     """The folders inside one folder on this computer, to pick a backup or synced folder, and with `files` (endings
-    such as `.ics`, separated by commas) the files that end that way, to pick a file. Hidden ones are left out. Only
-    offered when the app runs on the person's own computer. With `top`, the level above every way down: the home
-    folder and the other drives (a USB drive, a second disk, a network share) to start down from."""
+    such as `.ics`, separated by commas) the files that end that way, to pick a file. Hidden ones are left out, and so
+    are a Mac's apps. Only offered when the app runs on the person's own computer. With `top`, the level above every way
+    down: the home folder and the other drives (a USB drive, a second disk, a network share) to start down from."""
     if top:
         home = Path.home().resolve()
         places = [(home.name, str(home), True), *((n, p, False) for n, p in folder_rules.other_drives())]
@@ -833,7 +838,7 @@ def list_folders(raw: str | None, files: str | None = None, top: bool = False) -
         if problem := folder_rules.system_folder_problem(folder):
             raise StoreError(problem)
         inside = [p for p in folder.iterdir() if not p.name.startswith(".")]
-        names = sorted((p.name for p in inside if p.is_dir()), key=str.lower)
+        names = sorted((p.name for p in inside if p.is_dir() and not _is_app(p)), key=str.lower)
         found = sorted(
             (p.name for p in inside if endings and p.is_file() and p.name.lower().endswith(endings)), key=str.lower
         )

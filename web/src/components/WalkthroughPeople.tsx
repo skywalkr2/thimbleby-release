@@ -2,7 +2,7 @@
 // one row each with a tick box, then once, under the list, where the ticked people belong (Personal unless another side
 // is picked) and one "Add these". One add row serves the whole step: a name, an optional email, who they are (how they relate to the person, or their part at a
 // business or job), the side when there is one, and Add; "Paste a list" is a link under it. The people already added
-// are listed under their side with the relation still to set. It adds people through the same records the People screen
+// are listed under their side with the relation still to set and, with a job or a business, a list to put them on another side. It adds people through the same records the People screen
 // shows; no organizations, teams or ids are asked.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
@@ -22,11 +22,10 @@ import { LoadFailed } from "../ui/LoadFailed";
 import { Select } from "../ui/Select";
 import { FormField } from "../ui/FormField";
 import { OnFile, onFile, saysOnFile, useThatsThem, type OnFilePerson } from "./OnFile";
-import { FormBlock } from "../ui/FormBlock";
-import { Actions } from "../ui/Actions";
 import { Row } from "../ui/Row";
 import { RowList } from "../ui/RowList";
 import { useContinue } from "../lib/walkthrough-continue";
+import { PasteList, PERSONAL_KEY, placementFor, type Place } from "./PastePeople";
 import { clearIfUnchanged } from "../lib/clear-if-unchanged";
 import { lookAgainIn } from "../lib/lookAgain";
 import { undone } from "../lib/undo-outcome";
@@ -52,9 +51,6 @@ const ROLES = {
 const OTHER = "other";
 /** The empty choice of a list that starts with nothing chosen. */
 const NONE = "";
-
-/** Whose people a section lists: the person's own life, or one side of their work. */
-type Whose = { kind: "personal"; id: string | null } | { kind: "job" | "business"; id: string };
 
 /** How a listed person relates to the person (on the personal side) or what their part is (at a job or business), set from a
  * list when it was left empty. "Someone else" and "Something else" ask for the person's own words before they are saved. */
@@ -109,18 +105,6 @@ function HowSet(props: { person: S["PersonView"]; options: readonly string[]; gr
       )}
     </>
   );
-}
-
-/** Where a person can be added: Personal and each side of work, each by name. `key` is the side's id (or "personal"). */
-type Place = { key: string; name: string; whose: Whose };
-
-const PERSONAL_KEY = "personal";
-
-/** Where a person goes who is ticked on these places: on those sides by id when the person has sides of work, else on
- * the personal or business side by word. */
-function placementFor(places: Place[], sided: boolean) {
-  const ids = places.map((p) => p.whose.id).filter((id): id is string => !!id);
-  return sided && ids.length > 0 ? { sides: ids } : { side: places.some((p) => p.whose.kind !== "personal") ? ("business" as const) : ("personal" as const) };
 }
 
 /** The people the assistant offers from the person's mail, one row each: a tick box with their name, address, message
@@ -329,217 +313,56 @@ function Suggestions(props: {
   );
 }
 
-/** A pasted list, one name per line (or Name <address>, each optionally followed by how they relate), added to the side
- * chosen in the add row. What it will add is shown first, with the lines that don't read as a person left out and said;
- * nothing is added until the person says so. It opens from a link under the add row. */
-function PasteList(props: { place: Place; sided: boolean; onHolds: (holds: boolean) => void }) {
-  const { t, tn } = useWords();
-  const client = useQueryClient();
-  const [text, setText] = useDraftState("people", "pasted-list", "");
-  const [open, setOpen] = useState(text !== "");
-  const { onHolds } = props;
-  const [preview, setPreview] = useState<S["PeoplePastePreview"] | null>(null);
-  const [busy, setBusy] = useState(false);
+/** Which side a listed person is on, with another to put them on there and then, and one Undo. Somebody on two sides keeps the other. */
+function SideSet(props: { person: S["PersonView"]; here: Place; places: Place[] }) {
+  const { t } = useWords();
+  const act = useAct();
+  const { person, here } = props;
+  const [going, setGoing] = useState<string | null>(null);
   const [problem, setProblem] = useState("");
-  const [result, setResult] = useState("");
-  // The person's answer for each line the preview asked about, keyed by the line's position: the same person, which one
-  // when several might be them, or someone else.
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const field = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (open && !preview) field.current?.focus();
-  }, [open, preview]);
-  const where = placementFor([props.place], props.sided);
-  const show = async () => {
-    setBusy(true);
+  const id = `walkthrough-people-side-${here.key}-${person.id}`;
+  const move = async (key: string) => {
+    const to = props.places.find((p) => p.key === key);
+    if (!to || to.key === here.key) return;
     setProblem("");
-    setResult("");
-    setAnswers({});
-    try {
-      setPreview(await api.previewPaste({ text, ...where }));
-    } catch (err) {
-      setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
-    } finally {
-      setBusy(false);
-    }
+    setGoing(key);
+    const kept = props.places.filter((p) => p.key !== here.key && p.key !== to.key && p.whose.id && (person.sides ?? []).includes(p.whose.id));
+    await act(
+      () => api.editPerson(person.id, { ...placementFor([...kept, to], true), read_version: person.version }),
+      (done) => ({ message: t("walkthrough.people.moved", { name: person.name, side: to.name }), undo: done.changeset ? () => api.undo(done.changeset!) : undefined }),
+      (err) => setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t)),
+    );
+    setGoing(null);
   };
-  const add = async () => {
-    setBusy(true);
-    setProblem("");
-    const pasted = text;
-    try {
-      const done = await api.pastePeople({ text, ...where, answers });
-      const none = done.updated?.length ? "" : t("walkthrough.people.paste.none");
-      setResult(
-        [
-          done.added.length > 0 ? tn("walkthrough.people.paste.added", done.added.length) : none,
-          done.updated?.length ? t("walkthrough.people.paste.updated", { names: done.updated.join(", ") }) : "",
-          done.skipped.length > 0 ? t("walkthrough.people.paste.skipped", { names: done.skipped.join(", ") }) : "",
-          stay(done.kept ?? []),
-          done.asked.length > 0 ? t("walkthrough.people.paste.asked", { names: done.asked.join(", ") }) : "",
-          done.left_out?.length ? leftOut(done.left_out) : "",
-        ]
-          .filter(Boolean)
-          .join(" "),
-      );
-      // The preview is of what was just added, and the text can't be changed while it shows: it closes, so the same names are never
-      // offered twice. The lines still waiting for an answer stay in the box, and so does text typed since.
-      const waiting = done.waiting;
-      if (waiting) setText((now) => (now === pasted ? waiting : now));
-      else clearIfUnchanged(setText, pasted);
-      setPreview(null);
-      // Saved: the box can be used again at once, not only when the lists around it have been read again.
-      for (const key of ["people", "people-suggestions", "setup"]) void client.invalidateQueries({ queryKey: [key] });
-    } catch (err) {
-      setProblem(err instanceof ApiError && err.detail ? err.detail : problemText(err, t));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const leftOut = (lines: string[]) => tn("walkthrough.people.paste.left_out", lines.length, { lines: lines.map((l) => l.trim()).join(", ") });
-  // What the entry of someone on the list already says, where the pasted line says something else: the entry's stays.
-  const stay = (lines: { name: string; stays?: string | null }[]) => {
-    const names = lines.flatMap((l) => (l.stays ? [`${l.name} (${relationToYou(l.stays, t)})`] : []));
-    return names.length > 0 ? t("walkthrough.people.paste.stays", { names: names.join(", ") }) : "";
-  };
-  const fresh = preview?.people.filter((p) => p.kind === "new") ?? [];
-  const known = preview?.people.filter((p) => p.kind === "on_file") ?? [];
-  const asks = (preview?.people ?? []).flatMap((p, at) => (p.kind === "ask" ? [{ at, p }] : []));
-  const toAdd = fresh.length + asks.filter(({ at }) => answers[String(at)] === "someone_else").length;
-  const answered = asks.filter(({ at }) => answers[String(at)] !== undefined).length;
-  // The people on the list already whose entry the pasted lines add to, and the ones they say nothing new about.
-  const joining = known.filter((p) => p.gains === "side");
-  const gaining = known.filter((p) => p.gains === "details");
-  const settled = known.filter((p) => !p.gains);
-  const named = (people: { name: string }[]) => ({ names: people.map((p) => p.name).join(", ") });
-  const gains = joining.length + gaining.length;
-  // Text in the box waits for a step of the person's; a list read as holding nothing to do asks for none.
-  const spent = preview !== null && fresh.length + asks.length + gains === 0;
-  const holds = text.trim() !== "" && !spent;
-  useEffect(() => onHolds(holds), [onHolds, holds]);
-  const addsNone = fresh.length === 0 && asks.length === 0;
-  const goes =
-    toAdd > 0 || (answered === 0 && gains === 0)
-      ? tn("walkthrough.people.paste.add_n", toAdd)
-      : answered > 0
-        ? t("walkthrough.people.paste.save")
-        : tn("walkthrough.people.paste.update_n", gains);
   return (
-    <FormBlock data-paste-list="">
-      {!open && (
-        <div>
-          <button type="button" className={styles.pasteLink} aria-expanded={false} onClick={() => setOpen(true)}>
-            {t("walkthrough.people.paste.open")}
-          </button>
-        </div>
-      )}
-      {open && !preview && (
-        <>
-          <label htmlFor="walkthrough-people-paste">
-            {props.sided ? t("walkthrough.people.paste.label_side", { side: props.place.name }) : t("walkthrough.people.paste.label")}
-          </label>
-          <textarea id="walkthrough-people-paste" ref={field} className="msg" value={text} onChange={(e) => setText(e.target.value)} />
-          <Actions align="end">
-            <Button loading={busy} disabled={!text.trim()} onClick={() => void show()}>
-              {t("walkthrough.people.paste.show")}
-            </Button>
-          </Actions>
-        </>
-      )}
-      {open && preview && (
-        <section aria-labelledby="walkthrough-people-preview-title" data-paste-preview="">
-          <h3 id="walkthrough-people-preview-title">{t(addsNone && gains > 0 ? "walkthrough.people.paste.preview_title_known" : "walkthrough.people.paste.preview_title")}</h3>
-          {addsNone ? (
-            gains === 0 && <p className="hint">{t("walkthrough.people.paste.none")}</p>
-          ) : (
-            <ul>
-              {fresh.map((p) => (
-                <li key={p.name}>
-                  {p.name}
-                  {(p.relation || p.address) && <span className="hint"> · {[p.relation && relationToYou(p.relation, t), p.address].filter(Boolean).join(" · ")}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-          {asks.length > 0 && (
-            <>
-              <h4>{t("walkthrough.people.paste.ask_title")}</h4>
-              <ul>
-                {asks.map(({ at, p }) => {
-                  const id = `walkthrough-people-ask-${at}`;
-                  const several = p.matches.length > 1;
-                  const match = p.matches.map((m) => `${m.name} (${m.address ?? m.sides.join(", ")})`).join(", ");
-                  return (
-                    <li key={at}>
-                      <label htmlFor={id}>
-                        {several ? t("walkthrough.people.paste.ask_which", { name: [p.name, p.address].filter(Boolean).join(" · ") }) : t("walkthrough.people.paste.ask", { name: p.name, match })}
-                      </label>
-                      <Select
-                        id={id}
-                        value={answers[String(at)] ?? ""}
-                        disabled={busy}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          setAnswers((a) => {
-                            const next = { ...a };
-                            if (v) next[String(at)] = v;
-                            else delete next[String(at)];
-                            return next;
-                          });
-                        }}
-                      >
-                        <option value="">{t("walkthrough.people.paste.ask_pick")}</option>
-                        {several ? (
-                          p.matches.map((m) => (
-                            <option key={m.key} value={m.key}>
-                              {t("walkthrough.people.paste.ask_same_as", { match: [m.name, m.address, m.sides.join(", ")].filter(Boolean).join(" · ") })}
-                            </option>
-                          ))
-                        ) : (
-                          <option value="same">{t("walkthrough.people.paste.ask_same")}</option>
-                        )}
-                        <option value="someone_else">{t("walkthrough.people.paste.ask_else")}</option>
-                      </Select>
-                    </li>
-                  );
-                })}
-              </ul>
-            </>
-          )}
-          {joining.length > 0 && <p>{t("walkthrough.people.paste.joins", { side: props.place.name, ...named(joining) })}</p>}
-          {gaining.length > 0 && <p>{t("walkthrough.people.paste.gains", named(gaining))}</p>}
-          {settled.length > 0 && <p className="hint">{t("walkthrough.people.paste.skipped", named(settled))}</p>}
-          {stay(known) && <p className="hint">{stay(known)}</p>}
-          {preview.left_out.length > 0 && (
-            <p className="hint">{leftOut(preview.left_out)}</p>
-          )}
-          <Actions align="end">
-            <Button disabled={busy} onClick={() => setPreview(null)}>
-              {t("walkthrough.people.paste.change")}
-            </Button>
-            <Button variant="primary" loading={busy} disabled={toAdd === 0 && answered === 0 && gains === 0} onClick={() => void add()}>
-              {goes}
-            </Button>
-          </Actions>
-        </section>
-      )}
-      {result && <p role="status">{result}</p>}
+    <>
+      <label className="sr" htmlFor={id}>
+        {t("walkthrough.people.side_of", { name: person.name })}
+      </label>
+      <Select id={id} value={going ?? here.key} disabled={going !== null} onChange={(e) => void move(e.target.value)}>
+        {props.places.map((p) => (
+          <option key={p.key} value={p.key}>
+            {p.name}
+          </option>
+        ))}
+      </Select>
       {problem && (
-        <p className="problem-note" role="alert">
+        <span className="problem-note" role="alert">
           {problem}
-        </p>
+        </span>
       )}
-    </FormBlock>
+    </>
   );
 }
 
-/** The people already added to one side, each with how they relate (or their part); on Personal, one with no relation yet
- * can be given one from a list. */
-function Listed(props: { whose: Whose; title: string; people: S["PersonView"][] }) {
+/** The people already added to one side, each with how they relate (or their part), and with a job or a business the side they are on;
+ * on Personal, one with no relation yet can be given one from a list. */
+function Listed(props: { place: Place; places: Place[]; title: string; people: S["PersonView"][] }) {
   const { t } = useWords();
+  const { whose } = props.place;
   const act = useAct();
-  const personal = props.whose.kind === "personal";
-  const id = `walkthrough-people-${props.whose.id ?? PERSONAL_KEY}`;
+  const personal = whose.kind === "personal";
+  const id = `walkthrough-people-${whose.id ?? PERSONAL_KEY}`;
   if (props.people.length === 0) return null;
   // Taking someone back out acts at once, with an Undo that puts them back.
   const remove = (p: S["PersonView"]) =>
@@ -548,7 +371,7 @@ function Listed(props: { whose: Whose; title: string; people: S["PersonView"][] 
       () => ({ message: t("toast.removed", { name: p.name }), undo: () => undone(api.restorePerson(p.id)) }),
     );
   return (
-    <section aria-labelledby={`${id}-title`}>
+    <section className={styles.listed} aria-labelledby={`${id}-title`}>
       <h3 id={`${id}-title`}>{props.title}</h3>
       <RowList>
         {props.people.map((p) => {
@@ -561,7 +384,8 @@ function Listed(props: { whose: Whose; title: string; people: S["PersonView"][] 
               meta={[how, p.how_to_reach?.email?.[0]].filter(Boolean).join(" · ") || undefined}
               actions={
                 <span className={styles.rowActs}>
-                  {!how && <HowSet person={p} group={personal ? "relation" : "role"} options={personal ? RELATIONS : ROLES[props.whose.kind as "job" | "business"]} />}
+                  {!how && <HowSet person={p} group={personal ? "relation" : "role"} options={personal ? RELATIONS : ROLES[whose.kind as "job" | "business"]} />}
+                  {props.places.length > 1 && <SideSet person={p} here={props.place} places={props.places} />}
                   <Button variant="quiet" size="sm" aria-label={t("walkthrough.people.remove_named", { name: p.name })} onClick={() => remove(p)}>
                     {t("setup.remove")}
                   </Button>
@@ -815,13 +639,13 @@ export function WalkthroughPeople(props: { done?: boolean; byHand?: boolean; com
       ) : (
         <Suggestions places={places} sided={sided} onTicked={onTicked} adder={adder} />
       )}
-      <Listed whose={{ kind: "personal", id: personal }} title={t("walkthrough.people.personal")} people={mine} />
-      {listed.map((side) => (
+      {places.map((p) => (
         <Listed
-          key={side.project}
-          whose={{ kind: side.kind, id: side.project }}
-          title={t("walkthrough.people.side", { side: side.name })}
-          people={others.filter((p) => onSide(p, side.project))}
+          key={p.key}
+          place={p}
+          places={places}
+          title={p.whose.kind === "personal" ? t("walkthrough.people.personal") : t("walkthrough.people.side", { side: p.name })}
+          people={p.whose.kind === "personal" ? mine : others.filter((o) => onSide(o, p.whose.id as string))}
         />
       ))}
       <PasteList place={place} sided={sided} onHolds={setListHolds} />

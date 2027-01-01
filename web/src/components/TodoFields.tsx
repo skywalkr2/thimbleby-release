@@ -68,7 +68,9 @@ export function useTodoFields(start: { owner?: string; project?: string; when?: 
       .catch(() => null);
   const dayUnclear = () => {
     const box = dayBox.current;
-    if (!box || when || !(box.value.trim() || box.getAttribute("aria-invalid") === "true")) return false;
+    // Words that couldn't be read count also over a day chosen before them: that day is no longer what the box says.
+    const unread = box?.getAttribute("aria-invalid") === "true";
+    if (!box || !(unread || (!when && box.value.trim()))) return false;
     box.focus();
     return true;
   };

@@ -21,6 +21,13 @@ from typing import Any
 #: The version every kind is at until a migration says otherwise.
 BASE_VERSION = 1
 
+#: The format the work as a whole is saved in, kept as a row of its own beside the kinds. A release whose records can
+#: hold something the release before it can't read raises it by one, in the same change (`tests/test_published.py` says
+#: when that is due). A program that knows only an earlier number then says so and opens nothing, every published one
+#: included, since each refuses a row that is newer than it knows.
+WORK_FORMAT = 2
+WORK = "latest"
+
 TABLE = """
 CREATE TABLE IF NOT EXISTS record_schema (
     kind   TEXT    PRIMARY KEY,
@@ -46,7 +53,9 @@ MIGRATIONS: list[Migration] = []
 
 
 def latest(kind: str) -> int:
-    """The schema version this program writes for a kind of record."""
+    """The schema version this program writes for a kind of record, or for the work as a whole (`WORK`)."""
+    if kind == WORK:
+        return WORK_FORMAT
     return max((m.to_version for m in MIGRATIONS if m.kind == kind), default=BASE_VERSION)
 
 
@@ -108,11 +117,22 @@ def _run(store: Any, conn: sqlite3.Connection, kinds: list[str]) -> list[str]:
 
     recorded = {r["kind"]: r["schema"] for r in conn.execute("SELECT kind, schema FROM record_schema")}
     for kind, version in recorded.items():
+        if kind == WORK and version > WORK_FORMAT:
+            raise StoreError(
+                "This workspace was last opened with a newer version of the app, which saves things this one can't "
+                "read. Install that version, or a newer one, and open it again. Nothing was changed."
+            )
         if version > latest(kind):
             raise StoreError(
                 f"The workspace's {kind} records are saved in format {version}, newer than this program understands "
                 f"({latest(kind)}). Upgrade the program before using this workspace."
             )
+    if recorded.pop(WORK, BASE_VERSION) < WORK_FORMAT:
+        conn.execute(
+            "INSERT INTO record_schema(kind, schema) VALUES(?, ?) "
+            "ON CONFLICT(kind) DO UPDATE SET schema=excluded.schema",
+            (WORK, WORK_FORMAT),
+        )
     if not recorded and not conn.execute("SELECT 1 FROM records LIMIT 1").fetchone():
         # A new workspace holds nothing in an earlier shape: it starts at the current versions.
         for kind in kinds:

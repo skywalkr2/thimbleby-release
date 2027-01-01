@@ -1,0 +1,37 @@
+id: answer-that-waits-for-a-parcel-puts-the-question-off
+title: An answer that says the parcel hasn't come yet keeps the question open until there is news of it
+skills: [close-right-item, evidence]
+received: '2026-10-14'
+# The person can't answer until something has happened. The question stays open and waits for that; it is not closed
+# with the wait as its answer, and the wait itself is no to-do.
+given:
+- kind: question
+  id: Q-90
+  fields:
+    kind: question
+    projects: [PRJ-1]
+    title: Did the sample prints arrive undamaged?
+    text: Did the sample prints arrive undamaged?
+    to: PER-1
+typed_on:
+  route: answered
+  kind: question
+  id: Q-90
+note: The parcel hasn't come yet, so I can't say
+summary_voice: true
+expect:
+- op: question.keep_open
+  id: Q-90
+  waits_has:
+  - parcel hasn't come
+forbid:
+- op: question.done
+- op: question.add
+- op: action.add
+- op: fact
+stub_answer:
+  summary: Kept the question open until the parcel comes.
+  ops:
+  - op: question.keep_open
+    id: Q-90
+    waits_for: The parcel hasn't come yet

@@ -69,11 +69,12 @@ export function OrgSelect(props: {
   };
 
   return (
-    <FormField id={id} label={<>{props.label} {props.hint && <span className="hint">{props.hint}</span>}</>}>
+    <FormField id={id} label={props.label} hint={props.hint}>
       <Select
         id={id}
         ref={select}
         value={held}
+        aria-describedby={props.hint ? `${id}-hint` : undefined}
         onChange={(e) => {
           if (e.target.value === ADD) setAdding(true);
           else props.onChange(e.target.value);

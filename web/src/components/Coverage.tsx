@@ -2,10 +2,13 @@
 // never mistaken for "couldn't check". Read sources are said in the quiet style; a source that couldn't be read is said
 // in its own words and style, never as "nothing new".
 import type { ReactNode } from "react";
-import { olderWaiting, useCoverage, whenWords, type Coverage, type Unread } from "../lib/coverage";
+import { notReadBack, olderWaiting, useCoverage, whenWords, type Coverage, type Unread } from "../lib/coverage";
 import { olderKind } from "../lib/connection-cards";
 import { day, todayOn } from "../lib/dates";
+import { revealOrKeep } from "../lib/reveal";
+import { settingsView, viewHref } from "../lib/views";
 import { useWords } from "../lib/wording";
+import { ButtonLink } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
 import styles from "./Today.module.css";
 
@@ -13,6 +16,9 @@ export interface Part {
   kind: "read" | "looked" | "unread" | "throttled" | "stale" | "quiet" | "older" | "pending";
   text: string;
   key: string;
+  /** The source whose older mail can be read now, which the part then offers. */
+  lookBack?: string;
+  account?: string;
 }
 
 /** The coverage as the parts of one line: what was read, how far back each new mail source looked, then each source that
@@ -41,21 +47,14 @@ function useParts(found: Coverage): Part[] {
   // nothing reads it until they choose.
   for (const { key, name, sources } of olderWaiting(found))
     parts.push({ kind: "looked", key: `waits:${key}`, text: t(olderKind(sources) === "sent" ? "coverage.older_waits_sent" : "coverage.older_waits", { account: name }) });
-  // Older mail that is still to be read is said once for each account, naming it, with the latest day any of its sources has read
-  // back to, so the line is true for every one of them; a source with no account is said once for each day.
-  const behind = new Map<string, string>();
-  const unnamed = new Set<string>();
-  for (const source of found.read) {
-    if (source.from_now_on || source.older_waits || !source.looked_back_to) continue;
-    if (!source.account) {
-      unnamed.add(source.looked_back_to);
-      continue;
-    }
-    const kept = behind.get(source.account);
-    if (kept === undefined || source.looked_back_to > kept) behind.set(source.account, source.looked_back_to);
+  // Older mail that was not read is said once for each account, with the button that reads it, or that it is being read, or that it
+  // can't be: a line that says something is missing never leaves the person with nothing to do about it.
+  for (const back of notReadBack(found)) {
+    const key = { offer: "coverage.not_looked_at", held: "coverage.not_looked_at", reading: "coverage.reading_back", cannot: "coverage.cannot_look_back" }[back.state];
+    const vars = { date: day(back.from) };
+    const text = back.account ? t(`${key}.account`, { ...vars, account: back.account }) : t(key, vars);
+    parts.push({ kind: "looked", key: `looked:${back.key}`, text, lookBack: back.source, account: back.account ?? undefined });
   }
-  for (const [who, from] of behind) parts.push({ kind: "looked", key: `looked:${who}`, text: t("coverage.not_looked_at.account", { account: who, date: day(from) }) });
-  for (const from of unnamed) parts.push({ kind: "looked", key: `looked:${from}`, text: t("coverage.not_looked_at", { date: day(from) }) });
   // The sources of one account that couldn't be read are one part naming the account, not one part for each of them.
   const byAccount = new Map<string, Unread[]>();
   for (const unread of found.unread) {
@@ -102,6 +101,31 @@ function useParts(found: Coverage): Part[] {
   return parts;
 }
 
+/** Read older mail: opens the source's own look further back on Connections, with the cursor on its list of days; nothing is read before
+ * the person has seen what it would take in and cost, and confirmed it there. */
+function ReadOlder(props: { part: Part; /** Runs the way there, where something has to close first (the status menu). */ through?: (go: () => void) => void }) {
+  const { t } = useWords();
+  const { lookBack, account } = props.part;
+  if (!lookBack) return null;
+  return (
+    <ButtonLink
+      size="sm"
+      variant="quiet"
+      href={viewHref(settingsView("connections"))}
+      data-look-back-open={lookBack}
+      aria-label={account ? t("coverage.read_older_named", { account }) : undefined}
+      onClick={(event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const go = () => void revealOrKeep("look_back", lookBack);
+        if (props.through) props.through(go);
+        else go();
+      }}
+    >
+      {t("coverage.read_older")}
+    </ButtonLink>
+  );
+}
+
 export function Parts(props: { found: Coverage; /** Kinds of part left out: the header's popover lists each account that couldn't be read as a row of its own. */ without?: Part["kind"][] }) {
   const parts = useParts(props.found).filter((part) => !props.without?.includes(part.kind));
   return (
@@ -112,14 +136,15 @@ export function Parts(props: { found: Coverage; /** Kinds of part left out: the 
           <span data-coverage={part.kind} className={styles.coverageSource}>
             {part.text}
           </span>
+          {part.lookBack && " "}
+          <ReadOlder part={part} />
         </span>
       ))}
     </>
   );
 }
 
-/** The one line in Today's header: what was read and when, and what couldn't be. Nothing while no source is on. Looking further
- * back is not offered here: it is in the source's own row menu. */
+/** The one line in Today's header: what was read and when, and what couldn't be. Nothing while no source is on. */
 export function CoverageLine(props: { as?: "p" | "span"; without?: Part["kind"][] }) {
   const found = useCoverage();
   if (!found) return null;
@@ -132,13 +157,13 @@ export function CoverageLine(props: { as?: "p" | "span"; without?: Part["kind"][
 }
 
 /** The same facts as a list, one row for each part (the header's status popover: a run-on line of several clauses is not read there). */
-export function CoverageRows(props: { without?: Part["kind"][]; className?: string }) {
+export function CoverageRows(props: { without?: Part["kind"][]; className?: string; through?: (go: () => void) => void }) {
   const found = useCoverage();
   if (!found) return null;
-  return <PartRows found={found} without={props.without} className={props.className} />;
+  return <PartRows found={found} without={props.without} className={props.className} through={props.through} />;
 }
 
-function PartRows(props: { found: Coverage; without?: Part["kind"][]; className?: string }) {
+function PartRows(props: { found: Coverage; without?: Part["kind"][]; className?: string; through?: (go: () => void) => void }) {
   const parts = useParts(props.found).filter((part) => !props.without?.includes(part.kind));
   if (parts.length === 0) return null;
   return (
@@ -146,6 +171,8 @@ function PartRows(props: { found: Coverage; without?: Part["kind"][]; className?
       {parts.map((part) => (
         <li key={part.key} data-coverage={part.kind}>
           {part.text}
+          {part.lookBack && " "}
+          <ReadOlder part={part} through={props.through} />
         </li>
       ))}
     </ul>

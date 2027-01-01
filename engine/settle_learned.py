@@ -17,13 +17,13 @@ does or offers: the part that says what the thing is comes into use when the sam
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import ValidationError
 
-from engine import addresses, held_lapse, knowledge, learning_effects, proposals
+from engine import addresses, held_lapse, knowledge, learning_effects, not_added, proposals
 from engine.sides import word
 from engine.storage import StoreError, WriteContext
 
@@ -211,7 +211,7 @@ def settle_words(store: Any, cfg: Any, now: datetime | None = None) -> str | Non
     now (`knowledge.apply`): in use, marked as learned from that message, or kept as not used with why. One change,
     with Undo for each. Then close the questions left about a word in use. A question that an Undo brought back stays.
     Returns the change's id, or None when nothing waited."""
-    from engine.applier import Context, Inputs, OpOutcome, _record_changeset, _wctx
+    from engine.applier import Context, Inputs, OpOutcome, Problem, _record_changeset, _wctx
     from engine.names import People
     from engine.ops import CHANGESET
 
@@ -239,9 +239,9 @@ def settle_words(store: Any, cfg: Any, now: datetime | None = None) -> str | Non
                     with tx.part():
                         records = knowledge.apply(tx, op, _wctx(ctx, changeset_id, step, op), standing)
                 except StoreError as err:
-                    outcomes.append(
-                        OpOutcome(step, outcome["op"], "refused", f"op{step}", reason=str(err), label=label)
-                    )
+                    failed = OpOutcome(step, outcome["op"], "refused", f"op{step}", reason=str(err), label=label)
+                    failed.problems.append(asdict(Problem(not_added.NOT_SAVED, "refuse", step, str(err))))
+                    outcomes.append(failed)
                     continue
                 used += any(tx.get(r["kind"], r["id"]).data["status"] == "active" for r in records)
                 outcomes.append(OpOutcome(step, outcome["op"], "applied", f"op{step}", records=records, label=label))

@@ -36,6 +36,12 @@ export interface HeldAnswers {
   closeWords: () => void;
 }
 
+/** What a yes did, for the steps "Done" would misstate: a canceled visit is called off, never done. */
+const DONE_AS: Record<string, string> = {
+  event_cancel: "queue.held.done.event_cancel",
+  event_move: "queue.held.done.event_move",
+};
+
 export function useHeldAnswers(changeset: string, index: number, held: S["HeldAsk"] | null | undefined, onClosed?: () => void): HeldAnswers | null {
   const { t, tn } = useWords();
   const act = useAct();
@@ -62,7 +68,7 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
     void act(
       () => api.release(cs, index, undefined, organization),
       () => ({
-        message: t(organization ? "queue.held.done.organization_same" : "queue.held.done", { what: held.item }),
+        message: t(organization ? "queue.held.done.organization_same" : (DONE_AS[held.step ?? ""] ?? "queue.held.done"), { what: held.item }),
         undo: () => api.unreleaseOp(cs, index),
       }),
       undefined,
@@ -138,6 +144,31 @@ export function useHeldAnswers(changeset: string, index: number, held: S["HeldAs
       },
       closeNarrow,
       ...asIs,
+    };
+  }
+  if (held.ask === "project_side") {
+    // Each side it could go on is an answer, and the pick is the yes: it is never added on a guess.
+    const [first, second, ...rest] = (held.choices ?? []).map((side) => ({
+      id: `side-${side.id}`,
+      label: t("queue.held.a.project_side", { side: side.name }),
+      run: () =>
+        void act(
+          () => api.release(cs, index, undefined, undefined, undefined, side.id),
+          () => ({ message: t("queue.held.done.project_side", { what: held.item, side: side.name }), undo: () => api.unreleaseOp(cs, index) }),
+          undefined,
+          { ...once, settle: true, kinds: ["changeset", "project", "request"] },
+        ),
+    }));
+    const not = { id: "not", label: words.other, run: decline };
+    return {
+      title: heldTitle(held, t),
+      primary: first ?? not,
+      other: second,
+      menu: [...rest, ...(first ? [not] : [])],
+      noting: false,
+      closeNote,
+      declineWithNote,
+      ...none,
     };
   }
   if (held.ask === "organization") {

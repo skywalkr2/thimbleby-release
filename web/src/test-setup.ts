@@ -7,6 +7,8 @@ import { closeEveryEditor } from "./lib/one-editor";
 import { setFilterBarMin } from "./lib/filterbar";
 import { allDrafts, clearDraft } from "./lib/correction-draft";
 import { forgetEditedMessages } from "./lib/edited-message";
+import { forgetHeld } from "./lib/address";
+import { forgetPlaces as forgetOrigins } from "./lib/origin-place";
 import { forgetPlaces } from "./lib/review-place";
 import { forgetBackup } from "./lib/backup-now";
 import { forgetView } from "./lib/changes-place";
@@ -48,6 +50,12 @@ beforeEach(() => {
   forgetPlaces();
   forgetBackup();
   forgetView();
+});
+
+// The page of a list, the tab and the filters one test left in the address are not there in the next.
+beforeEach(() => {
+  forgetHeld();
+  forgetOrigins();
 });
 
 // What one test saved was not saved by the person in the next.

@@ -45,11 +45,11 @@ def names_of(data: Mapping[str, Any]) -> list[str]:
 
 def names_for(view: Any, kind: str, ids: list[str]) -> list[str]:
     """The current names of these records (each with its other names); an id that names nothing contributes none."""
-    from engine.person_same import follow
+    from engine.person_same import JOINED_KINDS, follow
 
     names: list[str] = []
     for record_id in ids:
-        now = follow(view, record_id) if kind == "person" and isinstance(record_id, str) else record_id
+        now = follow(view, record_id, kind) if kind in JOINED_KINDS and isinstance(record_id, str) else record_id
         found = view.get(kind, now) if isinstance(now, str) else None
         if found is not None and not found.deleted:
             names += names_of(found.data)

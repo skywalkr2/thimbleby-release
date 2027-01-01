@@ -67,7 +67,11 @@ test("a side's facts card comes before its other blocks at 1024px", async ({ pag
   const hrefs = await links.evaluateAll((all) => [...new Set(all.map((a) => (a as HTMLAnchorElement).getAttribute("href") ?? ""))].slice(0, 8));
   let checked = 0;
   for (const href of hrefs) {
+    // The page before this one stays drawn until the next is read: its card must not be taken for this one's.
+    const title = page.getByRole("heading", { level: 1 });
+    const before = (await title.textContent()) ?? "";
     await page.goto(href);
+    await expect(title).not.toHaveText(before, PAGE_LOAD);
     await expect(page.locator(".record-grid")).toBeVisible(PAGE_LOAD);
     const card = page.locator(".record-grid > .record-side:not([data-bare])").first();
     if (!(await card.isVisible())) continue;

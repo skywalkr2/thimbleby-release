@@ -253,7 +253,7 @@ def test_the_facts_offer_the_persons_own_address_and_a_send_reaches_the_form_onc
         sent = client.post(
             "/api/report/send", json={"words": f"  {WORDS} ", "reply_to": " a@example.com ", "problems": LINES}
         )
-    assert sent.json() == {"ok": True, "why": None, "removed_lines": 0}
+    assert sent.json() == {"ok": True, "why": None, "removed_lines": 0, "left_out": False}
     ((url, body),) = seen
     assert url == LOCAL_FORM
     assert body == {
@@ -305,7 +305,7 @@ def test_an_idea_and_the_numbers_gather_no_lines_and_leave_todays_offers_to_repo
                 "slow": ["people@2026-12-14"],
             },
         )
-    assert sent.json() == {"ok": True, "why": None, "removed_lines": 0}
+    assert sent.json() == {"ok": True, "why": None, "removed_lines": 0, "left_out": False}
     ((_, body),) = seen
     assert body == {
         "kind": kind,
@@ -338,7 +338,7 @@ def test_a_refusal_and_empty_words_are_answered_without_sending(tmp_path, monkey
     client, _app, _cfg = make_client(tmp_path, LOCAL_FORM)
     with client:
         down = client.post("/api/report/send", json={"words": WORDS})
-        assert down.json() == {"ok": False, "why": "unavailable", "removed_lines": 0}
+        assert down.json() == {"ok": False, "why": "unavailable", "removed_lines": 0, "left_out": False}
         assert client.post("/api/report/send", json={"words": ""}).status_code == 422
     assert len(seen) == 1
 
@@ -448,7 +448,7 @@ def test_a_long_log_and_the_longest_answer_still_fit_the_form(tmp_path, monkeypa
             "/api/report/send",
             json={"words": WORDS, "details": facts["details"], "answer_block": facts["answer"], "include_answer": True},
         )
-    assert sent.json() == {"ok": True, "why": None, "removed_lines": 0}
+    assert sent.json() == {"ok": True, "why": None, "removed_lines": 0, "left_out": False}
     assert report_send.units(seen[0][1]["details"]) <= report_send.LIMITS["details"]
     assert seen[0][1]["details"].endswith(facts["answer"])
 

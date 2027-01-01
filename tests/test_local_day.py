@@ -6,8 +6,10 @@ from __future__ import annotations
 import re
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from engine import deliveries, week_plan
 from engine.absence import _days, window_of
 from engine.connectors import EventDetails
 from engine.local_day import day_of, day_text, maybe_day
@@ -196,4 +198,18 @@ def test_no_python_test_cuts_a_day_off_the_clock():
     assert found == [], (
         "take the person's day through engine.local_day (`day_of`, `day_text`, `maybe_day`) or engine.today.local_day, "
         "never by slicing a clock value: " + ", ".join(found)
+    )
+
+
+def test_an_evening_entry_keeps_its_own_day_for_a_goal_and_a_delivery():
+    """A start kept in UTC is already the next date there; the goal and the order's entry go by the person's day."""
+    cfg = SimpleNamespace(workspace=SimpleNamespace(user=SimpleNamespace(timezone="America/New_York")))
+    evening = SimpleNamespace(
+        kind="event", data={"start": "2026-11-24T02:00:00Z", "delivery": {"dated": True, "status": "on_its_way"}}
+    )
+    assert week_plan.day_of(evening, cfg) == date(2026, 11, 23)
+    again = SimpleNamespace(start="2026-11-23", delivery=SimpleNamespace(status="on_its_way"))
+    assert deliveries.says_the_same_day(evening, again, EASTERN)
+    assert not deliveries.says_the_same_day(
+        evening, SimpleNamespace(start="2026-11-24", delivery=again.delivery), EASTERN
     )

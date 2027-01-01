@@ -3,7 +3,7 @@
 // folded away (the week) is not counted.
 import { useQuery } from "@tanstack/react-query";
 import { api, type S } from "./api";
-import { chosenArea, inArea, useStoredArea } from "./area-filter";
+import { chosenArea, inArea, useStoredArea, type AreaChoice } from "./area-filter";
 import { onAnySide, onSide, sideOfChoice, useSideFilter, type SideChoice } from "./sides";
 import { useStageToday } from "../components/StageToday";
 import { useActToday } from "./acts";
@@ -35,13 +35,17 @@ export function useHeavyDay(): { from: number; rows: number } {
   return { from: from && from > 0 ? Math.floor(from) : HEAVY_DAY_DEFAULT, rows: rows && rows > 0 ? Math.floor(rows) : GROUP_ROWS_DEFAULT };
 }
 
+/** The lines no short list puts behind "Show N more": a meeting about to start, and the person's own to-dos for today, which are
+ * only ever a few lines (`ui.today.due_lines`). */
+export const neverTucked = (line: QueueLine): boolean => line.kind === "meeting_prep" || line.kind === "todo_now";
+
 /** The keys of the lines a heavy day tucks behind "Show N more": in each group but setup, the lines after its first `rows`, unless
- * the person opened that group. Every line is counted, whatever its kind. */
+ * the person opened that group. Every line is counted, whatever its kind; what is for today is never tucked. */
 export function tuckedLines(lines: QueueLine[], rows: number, opened: ReadonlySet<string>): Set<string> {
   const tucked = new Set<string>();
   for (const group of GROUPS) {
     if (group === "setup" || opened.has(group)) continue;
-    for (const line of inGroup(lines, group).slice(rows)) tucked.add(line.key);
+    for (const line of inGroup(lines, group).slice(rows)) if (line.kind !== "todo_now") tucked.add(line.key);
   }
   return tucked;
 }
@@ -85,6 +89,7 @@ const COUNTED: ReadonlySet<QueueLine["kind"]> = new Set([
   "borrow",
   "offline",
   "overdue",
+  "todo_now",
   "review",
   "people_offers",
   "send",
@@ -117,6 +122,16 @@ export function foldStale(lines: QueueLine[]): QueueLine[] {
   return lines.flatMap((line) => (line === stale[0] ? [folded] : line.kind === "stale" && line.count > 0 ? [] : [line]));
 }
 
+/** The line that holds several to-dos for today, narrowed to the ones in an area of the person's life: its to-dos may be in
+ * several, so the ones elsewhere leave it, and one that is left alone is its own line. Any other line is as it was. */
+export function narrowedTo(line: QueueLine, area: AreaChoice): QueueLine[] {
+  if (area === "all" || line.kind !== "todo_now" || !(line.parts ?? []).length) return [line];
+  const parts = (line.parts ?? []).filter((part) => inArea(part, area));
+  if (parts.length < 2) return parts;
+  const states = new Set(parts.map((part) => part.state));
+  return [{ ...line, parts, area, area_name: parts[0]?.area_name, count: parts.length, actions: parts.flatMap((part) => part.actions ?? []), state: states.size > 1 ? "mixed" : parts[0]?.state }];
+}
+
 /** The queue's lines; with a side picked, only that side's and the lines that belong to neither (the app's own). */
 export function useQueue(side: SideChoice = "all") {
   const picked = useStoredArea();
@@ -127,7 +142,7 @@ export function useQueue(side: SideChoice = "all") {
     // The area filter narrows to one area of life when the person picked one that some line is in.
     select: (lines) => {
       const area = chosenArea(lines, picked);
-      return foldStale(lines.filter((line) => hasSomething(line) && (line.sides?.length ? onAnySide(line.sides, side, line.views) : onSide(line.side, side, line.views, !!line.project_name)) && inArea(line, area)));
+      return foldStale(lines.flatMap((line) => narrowedTo(line, area)).filter((line) => hasSomething(line) && (line.sides?.length ? onAnySide(line.sides, side, line.views) : onSide(line.side, side, line.views, !!line.project_name)) && inArea(line, area)));
     },
   });
 }

@@ -75,6 +75,7 @@
 .block { display: grid; grid-auto-rows: max-content; align-content: start; align-items: start; gap: 0; border-radius: var(--radius-md); overflow: hidden; }
 .block[data-color] { background: color-mix(in srgb, var(--cal) 24%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cal) 70%, var(--surface)); }  /* a tile's own edge: it is told from the page at 3:1 by night as well as by day */
 .block[data-color]:hover { background: color-mix(in srgb, var(--cal) 32%, var(--surface)); }
+.block:hover :is(.line, .staleNote) { color: var(--text); }  /* the softer grey is too faint on the deeper tint */
 .block .name { font-weight: var(--weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 /* A block tall enough for more than a line lets its title wrap, and cuts only the end of it. */
 .block:not([data-short]) .name { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
@@ -103,7 +104,8 @@
 .chip[data-side-slot="7"] { --cal: var(--side-7); } .chip[data-side-slot="8"] { --cal: var(--side-8); }
 .block[data-side-slot] { background: color-mix(in srgb, var(--cal) 24%, var(--surface)); }
 .block[data-side-slot]:hover { background: color-mix(in srgb, var(--cal) 32%, var(--surface)); }
-.block[data-side-slot][data-selected] { background: var(--accent-soft); }
+/* The chosen block says so over its color, with the pointer on it or away from it. */
+.block[data-selected]:not(.clashRow), .block[data-selected]:not(.clashRow):hover { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 .mark[data-hidden] { background: transparent; box-shadow: inset 0 0 0 2px var(--text-subtle); }
 
 /* A clash: the card is as tall as its rows, never taller, so no part of it is empty tint; it starts where the first meeting starts.
@@ -115,7 +117,6 @@
 .slot[data-overlap]::before { background: var(--border-strong); }
 .clashHead { display: flex; align-items: flex-start; gap: var(--space-1); min-width: 0; margin: 0; font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-medium); color: var(--danger); }
 .clashHead svg { flex: none; }
-.clashHead[hidden] { display: none; }  /* a card with no room for a row under its heading gives the heading's place to its first entry */
 /* With no room for even one row above "+N more", the first entry and "+N more" share one line; the title ends in an ellipsis there and is
    whole in its hover text and name. */
 .clash[data-tight] { display: flex; align-items: flex-start; gap: var(--space-1); padding: var(--space-1); }
@@ -127,7 +128,6 @@
 .clashHeadButton:hover .clashText { text-decoration: underline; }
 .clashHeadButton:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .clashHeadPart { display: flex; align-items: flex-start; gap: var(--space-1); min-width: 0; }
-.clashHeadPart[hidden] { display: none; }
 .clashText { min-width: 0; overflow-wrap: anywhere; }
 .clashRows { list-style: none; margin: var(--space-1) 0 0; padding: 0; display: grid; gap: var(--space-1); min-width: 0; }
 .clashRows > li { min-width: 0; }
@@ -146,19 +146,12 @@
 
 /* The calendar toggles: the word, then one pill for each calendar with a tick box in its color; hidden is said in words as well as by
    the empty box. On a phone the pills scroll inside their own row, never cut and never moving the page. */
-.toggles { position: relative; display: flex; align-items: center; gap: var(--space-2) var(--space-3); flex: 1 1 0; order: 2; min-width: 12rem; }
-.togglesLabel { flex: none; font-size: var(--text-meta); line-height: var(--lh-meta); color: var(--text-muted); }
 /* The calendars are one line that scrolls inside its own row, so the controls above stay in two rows at any width; an edge fades
    where more is out of sight. */
-.legend { list-style: none; margin: calc(-1 * var(--space-1)) 0; padding: var(--space-1) 0; display: flex; flex-wrap: nowrap; gap: var(--space-2); flex: 1 1 auto; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; scroll-snap-type: x proximity; }
-.legend::-webkit-scrollbar { display: none; }
 /* Too wide for its line, the row is not shown: it stays laid out, out of sight, so it can be measured (it lies to the left of the button, where nothing scrolls), and one button opens the list. */
-.toggles[data-collapsed] .legend { position: absolute; right: 100%; top: 0; width: max-content; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
 .legendRows { list-style: none; margin: 0; padding: var(--space-1) 0; display: grid; gap: var(--space-2); justify-items: start; }
 .legendRows > li { min-width: 0; max-width: 100%; }
-.legendSheet { display: grid; gap: var(--space-1); }
 .sheetCaption { margin: 0; padding: 0 var(--space-2); color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-semibold); }
-.legend > li { flex: none; min-width: 0; max-width: 80%; scroll-snap-align: start; }
 .legendButton {
   display: inline-flex; align-items: center; gap: var(--space-2); max-width: 100%; min-height: var(--btn-h-sm); padding: 0 var(--space-3); font: inherit; font-size: var(--text-meta);
   line-height: var(--lh-meta); font-weight: var(--weight-medium); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-btn); cursor: pointer;
@@ -169,10 +162,6 @@
 .tick[data-hidden] { background: transparent; box-shadow: inset 0 0 0 1.5px var(--border-strong); }
 .legendName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .legendHidden { flex: none; font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); }
-@media (max-width: 639.98px) {
-  .toggles { flex: 1 1 100%; flex-direction: column; align-items: stretch; gap: var(--space-1); }
-}
-:global([data-narrow]) .toggles { flex: 1 1 100%; flex-direction: column; align-items: stretch; gap: var(--space-1); }
 
 /* The time grid: an hour column and a column for each day, in three rows: the day headings, the all-day strip and the hours. */
 .grid {
@@ -218,19 +207,11 @@
     repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--hour) - 1px), var(--border) calc(var(--hour) - 1px), var(--border) var(--hour));
 }
 .offLabel { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-semibold); white-space: normal; overflow-wrap: anywhere; min-width: 0; }
-/* The week as a list, for a week with no meeting in it: a row for each day with what is due and what is off. */
-.agenda { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
-.agendaDay { display: grid; grid-template-columns: minmax(6rem, 9rem) minmax(0, 1fr); gap: var(--space-2) var(--space-4); padding: var(--space-3); min-width: 0; border-top: 1px solid var(--border); }
-.agendaDay:first-child { border-top: 0; }
-.agendaDay[data-today] { background: var(--today-tint); }
-.agendaDay[data-off] { background-image: repeating-linear-gradient(135deg, transparent 0 4px, color-mix(in srgb, var(--border-strong) 40%, transparent) 4px 5px); }
-.agendaHead { margin: 0; font-size: var(--text-sm); line-height: var(--lh-sm); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
-.agendaBody { display: grid; gap: var(--space-1); min-width: 0; align-content: start; }
-.agendaBody > ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); min-width: 0; }
-.agendaBody > ul > li { min-width: 0; }
-.agendaNote { margin: 0; color: var(--text-muted); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
-.agendaSub { margin: var(--space-1) 0 0; font-size: var(--text-xs); line-height: var(--lh-xs); font-weight: var(--weight-semibold); color: var(--danger); }
-@media (max-width: 719.98px) { .agendaDay { grid-template-columns: minmax(0, 1fr); } }
+/* A week with nothing at a set time: the same columns with no hours under them, each as tall as what it holds (past 28rem the rest is "+N more"). */
+.grid[data-columns] .strip { position: static; min-height: 14rem; max-height: 28rem; }
+.grid[data-columns] .stripLabel { position: static; }
+.strip[data-add-slot] { cursor: cell; }
+.grid[data-columns] .strip[data-off] { background-image: repeating-linear-gradient(135deg, transparent 0 4px, color-mix(in srgb, var(--border-strong) 40%, transparent) 4px 5px); }
 .slot { position: absolute; min-width: 0; min-height: min(2rem, calc(var(--hour) / 2)); padding: 0 var(--hairline) var(--hairline) 0; box-sizing: border-box; border: 0; }  /* a 1px gap under and beside it: back-to-back meetings stay apart, with their times true */
 /* A block is never taller than its time asks: at the smallest hour a half-hour meeting is one line, so the next one starts under it, not over it. */
 .slot .chip { min-height: 0; }
@@ -278,7 +259,8 @@
 .titles .name { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 1.25rem); overflow-wrap: anywhere; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 /* A day with more entries than its row holds lists them one line each (the title cut with an ellipsis, the time after it), so twice as many show. */
 .cell[data-full] .titles .chip { flex-wrap: nowrap; align-items: center; min-height: 1.5rem; padding-top: var(--space-0); padding-bottom: var(--space-0); }  /* still a 24px target */
-.cell[data-full] .titles .name { -webkit-line-clamp: 1; line-clamp: 1; }
+/* One line cut where its room ends, never at the last whole word: "Target day: Harb…" says more than "Target day:…". */
+.cell[data-full] .titles .name { display: block; white-space: nowrap; text-overflow: ellipsis; }
 /* A to-do due that day has no time after its title, so its title keeps the whole width the time would have taken; its check takes room
    beside the chip, so the chip's side padding is narrower and a common title still fits two lines at 1440px in wider fonts too. */
 .titles .dueRow .name { max-width: 100%; }
@@ -337,6 +319,8 @@
 .list { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 .listDay { min-width: 0; }
 .listDay[data-today] { background: var(--today-tint); }
+/* An entry that is a link (a target day, a saved day the person typed) looks like the entries beside it that open in place. */
+a.chip, a.listButton { text-decoration: none; }
 .listRows { list-style: none; margin: 0; padding: 0; min-width: 0; }
 .listRow { min-width: 0; border-top: 1px solid var(--border); }
 .listRow:first-child { border-top: 0; }
@@ -430,7 +414,6 @@
 
 /* The key to the sides' colors: one line above the calendar that never wraps; what does not fit is "+N more", which opens the side menu. */
 .sideKey { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; overflow: hidden; }
-.sideKey > li[hidden] { display: none; }
 .sideKeyChip { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); font-size: var(--text-meta); line-height: var(--lh-meta); color: var(--text-muted); white-space: nowrap; }
 .sideKeyMore { flex: none; }
 .sideKeyButton { min-height: var(--hit-min); padding: 0 var(--space-2); font: inherit; font-size: var(--text-meta); line-height: var(--lh-meta); font-weight: var(--weight-semibold); color: var(--text); background: transparent; border: 0; border-radius: var(--radius-sm); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
@@ -477,3 +460,6 @@
 .emptyDay p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 /* The panel's primary: the way to the entry's own calendar, with the address it goes to beside it. */
 .paneOut { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
+
+/* The places one payment was read from, a line each. */
+.places { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }

@@ -33,6 +33,17 @@ class Classification:
     evidence: str | None
 
 
+def from_a_program(headers: Mapping[str, str] | Iterable[tuple[str, str]], content_type: str) -> Classification:
+    """The kind of mail no person wrote, by its marks alone, or "none". A list or bulk mark beside a program's own mark
+    (a receipt sent in bulk) hides nothing: a program wrote it."""
+    pairs = list(headers.items() if isinstance(headers, Mapping) else headers)
+    found = classify_automatic(pairs, "", content_type)
+    if found.kind in ("list", "bulk"):
+        own = [(name, value) for name, value in pairs if name.lower() not in ("list-id", "precedence")]
+        found = classify_automatic(own, "", content_type)
+    return found if found.kind in AUTOMATIC_KINDS else Classification("none", None)
+
+
 def classify_automatic(
     headers: Mapping[str, str | Iterable[str]] | Iterable[tuple[str, str]] | Message,
     subject: str,

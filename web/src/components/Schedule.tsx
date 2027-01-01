@@ -1,5 +1,5 @@
 // The calendar page (design 7.7): Day, Week and Month views of everything the app knows is on a day (the person's
-// calendars, the app's own entries, deliveries and due dates), each entry a button that opens its details beside the calendar,
+// calendars, the app's own entries, deliveries, to-dos with a day, target days and saved days), each entry a button that opens its details beside the calendar,
 // and the Timeline, where each piece of work stands over the coming weeks (ScheduleTimeline). The arrows and the Today button
 // move by the view's unit (a range, in the Timeline), the keys 1 to 4 pick the view (which is remembered on this
 // browser), the "Showing" menu narrows the entries by side and calendar, the week's "Show weekends" switch is remembered too, and Escape closes the details and returns the cursor to the entry (the keys are listed in the shortcuts menu). The week
@@ -14,6 +14,7 @@ import { typing } from "../lib/keys";
 import { recordView, viewHref } from "../lib/views";
 import { useIsNarrow, useWidth } from "../lib/media";
 import { signInNeed } from "../lib/connections";
+import { listOf } from "../lib/briefing-words";
 import { onAnySide, onSide, useSideFilter } from "../lib/sides";
 import { useWords } from "../lib/wording";
 import { Button, MenuTriggerButton } from "../ui/Button";
@@ -34,12 +35,12 @@ import { useNow } from "./RailSources";
 import { AddMeeting, MeetingDrawer } from "./ScheduleCard";
 import { NewEvent } from "./NewEvent";
 import { ScheduleMenu } from "./ScheduleMenu";
-import { EntryButton, entryKey, entryTitle, heldWords, type Calendars, type Entry } from "./ScheduleEntry";
-import { ScheduleLegend, useHiddenCalendars } from "./ScheduleLegend";
+import { EntryButton, entryKey, entryTitle, heldWords, ofNoCalendar, opensSource, type Calendars, type Entry } from "./ScheduleEntry";
+import { choicesOf, kindChoice, kindChoices, kindsOf, ScheduleLegend, useHiddenCalendars } from "./ScheduleLegend";
 import { ScheduleShowing } from "./ScheduleShowing";
 import { EntryDetails } from "./ScheduleEntryPane";
 import { clashCards, onAtOnce, overlapWhy, overlapWhyWords, TimeGrid, type DayEntries } from "./ScheduleGrid";
-import { ScheduleAgenda } from "./ScheduleAgenda";
+import { DayColumns } from "./ScheduleColumns";
 import { ScheduleList } from "./ScheduleList";
 import { GroupDetails } from "./ScheduleGroupPane";
 import { ScheduleClash } from "./ScheduleClashPane";
@@ -50,6 +51,7 @@ import { ScheduleSides, type KeySide } from "./ScheduleSides";
 import { MonthGrid } from "./ScheduleMonth";
 import { NeedsADateLink } from "./NeedsADate";
 import { Timeline, type Lane } from "./ScheduleTimeline";
+import { SourceDialog } from "../ui/SourceReader";
 import styles from "./Schedule.module.css";
 
 import { PageHeader } from "../ui/PageHeader";
@@ -185,28 +187,23 @@ export function Schedule() {
     return { name: (id) => names.get(id), color: (id) => colors.get(id), service: (id) => services.get(id), stale: (id) => stale.has(id), readAt: (id) => readAt.get(id), list: withOwn, side, bySide: filter.offered };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [watch.data, sideNames, hasOwn, filter.offered]);
-  // The calendars the person hid with the legend: an entry shows unless every calendar that holds it is hidden.
+  // The calendars and kinds the person hid: an entry shows unless every calendar that holds it, or a kind it is, is hidden.
   const [hidden, toggleCalendar] = useHiddenCalendars();
   const visible = (e: Entry) =>
-    e.kind === "due" || (e.own ? !hidden.has(OWN_CALENDAR) : !hidden.has(e.source) || ((e.also_in ?? []).length > 0 && (e.also_in ?? []).some((id) => !hidden.has(id))));
+    (ofNoCalendar(e) ? !kindsOf(e).some((kind) => hidden.has(kind)) : e.own ? !hidden.has(OWN_CALENDAR) : [e.source, ...(e.also_in ?? [])].some((id) => !hidden.has(id))) ||
+    // A payment told in several places shows while any of them does.
+    (e.also ?? []).some((p) => !hidden.has(p.kind === "fact" ? kindChoice("saved") : p.kind === "own" ? OWN_CALENDAR : p.source));
 
   // An entry of a calendar that serves several sides shows under each of them and under no other; any other entry under its own side.
-  const shownUnder = (e: { side?: string | null; sides?: string[] | null; views?: string[] | null }) =>
-    e.sides && e.sides.length > 0 ? onAnySide(e.sides, filter.picked, e.views) : filter.shows(e.side, e.views);
+  const shownUnder = (e: Entry) => (e.sides && e.sides.length > 0 ? onAnySide(e.sides, filter.picked, e.views) : filter.shows(e.side, e.views, e.in_project));
   // What each shown day holds under the side filter: an entry on no side shows under every choice.
-  // The to-dos past due that no day shown holds (they were due before the days shown) are stacked in today's all-day entries, when today
-  // is shown, so they are on the calendar and in its counts.
-  const stacked = useMemo(() => {
-    const held = new Set((data?.days ?? []).flatMap((d) => [...d.all_day, ...d.timed]).flatMap((e) => (e.kind === "due" && e.action ? [e.action] : [])));
-    return range.shown.includes(today) ? (data?.overdue ?? []).filter((e) => e.action && !held.has(e.action)) : [];
-  }, [data, range, today]);
   const days: DayEntries[] = useMemo(() => {
     const byDate = new Map((data?.days ?? []).map((d) => [d.date, d]));
     return range.shown.map((d) => {
       const found = byDate.get(d);
       return {
         date: d,
-        all_day: [...(found?.all_day ?? []), ...(d === today ? stacked : [])].filter((e) => shownUnder(e) && visible(e)),
+        all_day: (found?.all_day ?? []).filter((e) => shownUnder(e) && visible(e)),
         timed: (found?.timed ?? []).filter((e) => shownUnder(e) && visible(e)),
         clashes: (data?.clashes ?? []).filter((c) => c.day === d),
         left_out: (data?.left_out ?? []).filter((c) => c.day === d),
@@ -214,7 +211,7 @@ export function Schedule() {
     });
     // shownUnder and visible are rebuilt every render from filter.picked and hidden, which the memo is keyed on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, range, filter.picked, hidden, stacked, today]);
+  }, [data, range, filter.picked, hidden]);
   // What the days a week leaves out hold, under the same filters: how many entries, and the first day that has one.
   const leftOut = useMemo(() => {
     const rows = view === "week" ? (data?.days ?? []).filter((d) => d.date >= range.first && d.date < addDays(range.first, 7) && !range.shown.includes(d.date)) : [];
@@ -224,16 +221,27 @@ export function Schedule() {
     return { count, first: held[0]?.date ?? null };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, range, view, filter.picked, hidden]);
-  // The days nobody works, the target days under the side filter, and which entries are the stack of overdue ones.
+  // The days nobody works.
   const off = useMemo(() => new Map((data?.off_days ?? []).map((o) => [o.day, o.reason])), [data]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const targets = useMemo(() => (data?.targets ?? []).filter((x) => shownUnder(x)), [data, filter.picked]);
-  const overdueKeys = useMemo(() => new Set(stacked.map((e) => entryKey(e, today))), [stacked, today]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const onItsWay = useMemo(() => (data?.on_its_way ?? []).filter((e) => shownUnder(e)), [data, filter.picked]);
 
-  // What the Timeline holds under the side filter: a lane shows under the side it is on and the views of its project.
-  const lanes: Lane[] = useMemo(() => (tl?.lanes ?? []).filter((l) => onSide(l.side, filter.picked, l.views, l.in_project)), [tl, filter.picked]);
+  // What the Timeline holds under the same filters: each item shows or not by what its entry says, as on the other views, and a lane with
+  // nothing left on it goes.
+  const lanes: Lane[] = useMemo(
+    () =>
+      (tl?.lanes ?? []).flatMap((l) => {
+        // A lane with nothing in the range is named under the chart, on its own side; one the filters emptied is not said to hold nothing.
+        if (l.items.length === 0) return onSide(l.side, filter.picked, l.views, l.in_project) ? [l] : [];
+        const items = l.items.filter((i) => (i.entry ? shownUnder(i.entry) && visible(i.entry) : onSide(l.side, filter.picked, l.views, l.in_project)));
+        return items.length > 0 ? [{ ...l, items }] : [];
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tl, filter.picked, hidden],
+  );
+  // The kinds of thing in view that are in no calendar, which Showing offers beside the calendars: what the side filter leaves, hidden or not.
+  const inView = isTimeline ? (tl?.lanes ?? []).flatMap((l) => l.items.flatMap((i) => i.entry ?? [])) : (data?.days ?? []).flatMap((d) => [...d.all_day, ...d.timed]);
+  const kinds = kindChoices(inView.filter(shownUnder), t);
   const timelineEntries = useMemo(() => new Map(lanes.flatMap((l) => l.items.flatMap((i) => (i.entry ? [[entryKey(i.entry, i.start), { entry: i.entry, date: i.start }] as const] : [])))), [lanes]);
 
   // An entry being added where the person pressed an empty place on a day (or from an empty day's own "Add").
@@ -248,13 +256,17 @@ export function Schedule() {
   }, [picked, data, tl, isTimeline, found]);
   // A group of meetings (a clash) opened from its "+N more": the pane lists every meeting, and each opens its own details in the same pane.
   const [grouped, setGrouped] = useState<GroupRef | null>(null);
+  // Whether the Timeline has its panel beside the lanes, where what is chosen shows instead of in a card of its own.
+  const [panel, setPanel] = useState(false);
   const groupedRef = useRef(grouped);
   groupedRef.current = grouped;
   const groupItems = grouped ? grouped.keys.flatMap((k) => (isTimeline ? (timelineEntries.get(k) ?? []) : (findEntry(days, [], k) ?? []))) : [];
   useEffect(() => {
     if (grouped && data && !page.isPlaceholderData && groupItems.length === 0) setGrouped(null);
   }, [grouped, data, groupItems.length, page.isPlaceholderData]);
-  const open = (entry: Entry, on: string | null) => setPicked(entryKey(entry, on));
+  // The saved input a saved day was read from, open in a dialog, with the key of what was pressed (the cursor goes back to it).
+  const [reading, setReading] = useState<{ entry: Entry; key: string } | null>(null);
+  const open = (entry: Entry, on: string | null) => (opensSource(entry) ? setReading({ entry, key: entryKey(entry, on) }) : setPicked(entryKey(entry, on)));
   // The Timeline's clashes: a run of pairs that share an entry is one clash, opened as the same panel from its line or an entry's own line.
   const timelineById = useMemo(() => new Map(lanes.flatMap((l) => l.items.flatMap((i) => (i.entry ? [[`${i.entry.snapshot}#${i.entry.start}`, { entry: i.entry, date: i.start }] as const] : [])))), [lanes]);
   const timelineClashRef = (group: string): GroupRef | null => {
@@ -382,10 +394,13 @@ export function Schedule() {
   // The week's "so what" in one line: the clashes and what the days hold, each kind by its name (the days of the month, in a month).
   const inRange = days.filter((d) => view !== "month" || d.date.slice(0, 7) === date.slice(0, 7));
   const held = heldWords(inRange, tn);
-  // Nothing at all is listed in the days shown: a parcel on its way, a called-off meeting or a project's target day is something.
-  const bare = inRange.every((d) => d.all_day.length === 0 && d.timed.length === 0 && !targets.some((x) => x.day === d.date));
+  // Nothing at all is listed in the days shown: a parcel on its way, a called-off meeting or a finished to-do is something.
+  const bare = inRange.every((d) => d.all_day.length === 0 && d.timed.length === 0);
   // The Timeline's line is how many items it shows, so the title block is as tall on it as on the other views.
   const timelineCount = lanes.reduce((n, l) => n + l.items.length, 0);
+  // The kinds it counts, each named in the line under the title ("entries, to-dos and saved days"); for one thing, what that one is.
+  const named = (["entry", "todo", "promise", "target", "fact"] as const).filter((kind) => lanes.some((l) => l.items.some((i) => i.kind === kind)));
+  const kindsNamed = listOf(named.map((kind) => t(`schedule.timeline.${timelineCount === 1 ? "one" : "many"}.${kind}`)));
   // The Timeline counts clashes the way every screen does: a run of pairs that share a meeting is one clash.
   const timelineClashes = clashesOf(tl?.clashes ?? []);
   const timelineMeetings = new Set(
@@ -411,7 +426,7 @@ export function Schedule() {
           </span>
         )}
         {timelineClashes.length > 0 && timelineCount > 0 && " · "}
-        {timelineCount > 0 && <span data-timeline-count="">{tn("schedule.timeline.count", timelineCount, { span: t(`schedule.timeline.span.${tl?.range ?? rangeName}`) })}</span>}
+        {timelineCount > 0 && <span data-timeline-count="">{tn("schedule.timeline.count", timelineCount, { span: t(`schedule.timeline.span.${tl?.range ?? rangeName}`), kinds: kindsNamed })}</span>}
       </>
     ) : undefined) : clashes.length === 0 && held.length === 0 ? (!page.isSuccess || page.isPlaceholderData || !bare ? undefined : (
       <span className={styles.summary} data-summary=""><span className={styles.summaryPart} data-meetings="">{t("schedule.summary.none")}</span></span>
@@ -450,7 +465,7 @@ export function Schedule() {
   // Whether the week on screen holds a day nobody works: the "Show weekends" switch reads on when it does.
   const weekendDrawn = view === "week" && range.shown.some((d) => !means.work_days.includes(weekdayIndex(d)));
   const viewNames: Record<CalendarView, string> = { day: t("schedule.view.day"), week: t("schedule.view.week"), month: t("schedule.view.month"), timeline: t("schedule.view.timeline") };
-  const needDate = (needs.data?.actions ?? []).filter((a) => a.needs_date && onSide(a.side, filter.picked, a.views, !!a.project_name));
+  const needDate = (needs.data?.actions ?? []).filter((a) => a.needs_date && !a.due && onSide(a.side, filter.picked, a.views, !!a.project_name));
   const options = VIEWS.filter(fits).map((v) => ({ value: v, label: viewNames[v] }));
   // The page the entry would be added to could not be read: Add waits for it, with its reason beside it.
   const pageFailure = useLoadFailure(page);
@@ -465,8 +480,8 @@ export function Schedule() {
   });
   const frameKey = phone ? <ScheduleSides sides={keySides} /> : null;
   const empty = days.every((d) => d.all_day.length === 0 && d.timed.length === 0);
-  // A week with no meeting that has a time is a list by day (what is due, what is off), not an empty grid of hours.
-  const agendaOnly = view === "week" && days.every((d) => d.timed.length === 0);
+  // A week with nothing at a set time keeps its columns and leaves out the empty hours.
+  const noHours = view === "week" && days.every((d) => d.timed.length === 0);
 
   // Past a phone the moves, the range and the adds stand on the title's row, at its right; on a phone they are a row of their own under it.
   const moves = (
@@ -546,11 +561,46 @@ export function Schedule() {
         {t("schedule.weekends")}
       </label>
     ) : null;
+  const offered = choicesOf(calendars, kinds).all;
   const rangeSwitch = isTimeline ? (
     <span className={styles.rangeSwitch} data-range-switch="">
       <SegmentedControl<"lanes" | "list"> label={t("schedule.timeline.layout")} value={layout} onChange={chooseLayout} options={[{ value: "lanes", label: t("schedule.timeline.layout.lanes") }, { value: "list", label: t("schedule.timeline.layout.list") }]} className={styles.views} />
     </span>
   ) : null;
+  // What is chosen, by its name and its details: an entry, a clash, or the entries of one time.
+  const chosenTitle = found ? entryTitle(found.entry, t) : grouped?.clash ? t("clash.panel.label") : grouped ? t(grouped.allDay ? "schedule.group.all_all_day" : "schedule.group.all", { n: grouped.keys.length, time: grouped.time, date: grouped.allDay ? shortDay(grouped.date) : "" }) : "";
+  const chosenDetail =
+    found ? (
+      <>
+        {grouped && (
+          <Button variant="secondary" size="sm" onClick={backToGroup} data-group-back="">
+            {grouped.clash ? t("clash.panel.back") : t(grouped.allDay ? "schedule.group.back_all_day" : "schedule.group.back", { n: grouped.keys.length })}
+          </Button>
+        )}
+        {!grouped && found.date && (() => {
+          const own = isTimeline ? (timelineGroupOf(tl?.clashes ?? [], found.entry) ?? null) : null;
+          const ref = isTimeline ? (own ? timelineClashRef(own) : null) : clashRefOf(found.date, [found.entry]);
+          return ref ? (
+            <Button variant="secondary" size="sm" onClick={() => openGroup(ref)} data-see-clash="">
+              {t("clash.panel.see")}
+            </Button>
+          ) : null;
+        })()}
+        <EntryDetails entry={found.entry} date={found.date} calendars={calendars} overlap={found.date && !isTimeline ? overlapLine(found.entry, days.find((d) => d.date === found.date)) : ""} />
+      </>
+    ) : grouped?.clash && groupItems.length > 0 ? (
+      <ScheduleClash
+        items={groupItems.map((g) => g.entry)}
+        group={isTimeline ? timelineGroupFacts(tl?.clashes ?? [], grouped.start.slice(3)) : clashGroupOf(days.find((d) => d.date === grouped.date), groupItems.map((g) => g.entry))}
+        date={grouped.date}
+        pairs={isTimeline ? (tl?.clashes ?? []) : (days.find((d) => d.date === grouped.date)?.clashes ?? [])}
+        calendars={calendars}
+        onOpen={(entry) => open(entry, groupItems.find((g) => g.entry === entry)?.date ?? grouped.date)}
+        onFine={close}
+      />
+    ) : grouped && groupItems.length > 0 ? (
+      <GroupDetails items={groupItems.map((g) => g.entry)} date={grouped.date} calendars={calendars} onOpen={open} allDay={grouped.allDay} />
+    ) : null;
   const viewTabs = <ViewTabs<CalendarView> label={t("schedule.views")} value={view} onChange={choose} options={options} className={styles.views} />;
   return (
     <section className="panel-section" aria-labelledby="schedule-title" ref={region}>
@@ -568,7 +618,7 @@ export function Schedule() {
         more={phone ? <ScheduleMenu today={today} minutes={means.event_minutes} held={dead} /> : undefined}
         // Past a phone the views stand at the left of the tab row and the one "Showing" menu at its right end (the weekend switch beside it); no row of its own.
         tabs={phone ? undefined : <div className={styles.tabsRow} data-bar-row="">{viewTabs}{rangeSwitch}</div>}
-        filters={phone ? undefined : <>{weekendsSwitch}<ScheduleShowing calendars={calendars} hidden={hidden} onToggle={toggleCalendar} /></>}
+        filters={phone ? undefined : <>{weekendsSwitch}<ScheduleShowing calendars={calendars} kinds={kinds} hidden={hidden} onToggle={toggleCalendar} /></>}
       />
       {phone && (
         <div className={styles.bar}>
@@ -582,55 +632,23 @@ export function Schedule() {
           <div className={styles.row} data-bar-row="" data-switches-row="">
             {rangeSwitch}
             {weekendsSwitch}
-            {/* On a phone the calendars are one Filter sheet, so the bar stays the moves and the views (the side is the page's "Filter by side"). */}
-            {(calendars.list ?? []).length > 1 ? (
-              <FilterSheet active={hidden.size > 0 ? 1 : 0}>
-                <ScheduleLegend calendars={calendars} hidden={hidden} onToggle={toggleCalendar} />
+            {/* On a phone what Showing holds is one Filter sheet, so the bar stays the moves and the views (the side is the page's "Filter by side"). */}
+            {offered.length > 0 ? (
+              <FilterSheet active={offered.some((c) => hidden.has(c.id)) ? 1 : 0}>
+                <ScheduleLegend calendars={calendars} kinds={kinds} hidden={hidden} onToggle={toggleCalendar} />
               </FilterSheet>
             ) : null}
           </div>
         </div>
       )}
       {/* The assistant's reading of this week sits at the top of the week's view as one line (this week only: it reads no other). */}
-      {view === "week" && anchor === null && <WeekAhead compact entries={new Set(days.flatMap((d) => [...d.all_day, ...d.timed]).map((e) => `${e.kind}|${e.snapshot}`)).size} shown={{ first: range.shown[0], last: range.shown[range.shown.length - 1] }} />}
+      {view === "week" && anchor === null && <WeekAhead compact entries={new Set(days.flatMap((d) => [...d.all_day, ...d.timed]).filter((e) => e.kind !== "fact" && e.kind !== "target").map((e) => `${e.kind}|${e.snapshot}`)).size} shown={{ first: range.shown[0], last: range.shown[range.shown.length - 1] }} />}
       <ListDetail
-        title={found ? entryTitle(found.entry, t) : grouped?.clash ? t("clash.panel.label") : grouped ? t(grouped.allDay ? "schedule.group.all_all_day" : "schedule.group.all", { n: grouped.keys.length, time: grouped.time, date: grouped.allDay ? shortDay(grouped.date) : "" }) : ""}
+        title={chosenTitle}
         onClose={close}
         floating
         anchorTo={picked ? `[data-entry-key="${picked.replace(/["\\]/g, "\\$&")}"]` : grouped ? `[${grouped.clash ? "data-clash-open" : "data-group-more"}="${groupKey(grouped.date, grouped.start)}"]` : undefined}
-        detail={
-          found ? (
-            <>
-              {grouped && (
-                <Button variant="secondary" size="sm" onClick={backToGroup} data-group-back="">
-                  {grouped.clash ? t("clash.panel.back") : t(grouped.allDay ? "schedule.group.back_all_day" : "schedule.group.back", { n: grouped.keys.length })}
-                </Button>
-              )}
-              {!grouped && found.date && (() => {
-                const own = isTimeline ? (timelineGroupOf(tl?.clashes ?? [], found.entry) ?? null) : null;
-                const ref = isTimeline ? (own ? timelineClashRef(own) : null) : clashRefOf(found.date, [found.entry]);
-                return ref ? (
-                  <Button variant="secondary" size="sm" onClick={() => openGroup(ref)} data-see-clash="">
-                    {t("clash.panel.see")}
-                  </Button>
-                ) : null;
-              })()}
-              <EntryDetails entry={found.entry} date={found.date} calendars={calendars} overlap={found.date && !isTimeline ? overlapLine(found.entry, days.find((d) => d.date === found.date)) : ""} />
-            </>
-          ) : grouped?.clash && groupItems.length > 0 ? (
-            <ScheduleClash
-              items={groupItems.map((g) => g.entry)}
-              group={isTimeline ? timelineGroupFacts(tl?.clashes ?? [], grouped.start.slice(3)) : clashGroupOf(days.find((d) => d.date === grouped.date), groupItems.map((g) => g.entry))}
-              date={grouped.date}
-              pairs={isTimeline ? (tl?.clashes ?? []) : (days.find((d) => d.date === grouped.date)?.clashes ?? [])}
-              calendars={calendars}
-              onOpen={(entry) => open(entry, groupItems.find((g) => g.entry === entry)?.date ?? grouped.date)}
-              onFine={close}
-            />
-          ) : grouped && groupItems.length > 0 ? (
-            <GroupDetails items={groupItems.map((g) => g.entry)} date={grouped.date} calendars={calendars} onOpen={open} allDay={grouped.allDay} />
-          ) : null
-        }
+        detail={isTimeline && panel ? null : chosenDetail}
       >
         {isTimeline ? (
           !timelineFailure.failed && timeline.isPending ? (
@@ -648,7 +666,7 @@ export function Schedule() {
                   </Button>
                 </div>
               )}
-              <Timeline clashing={new Set((tl?.clashes ?? []).flatMap((c) => [`${c.first.snapshot}#${c.first.start}`, `${c.second.snapshot}#${c.second.start}`]))} data={tl} lanes={lanes} sideName={(side) => filter.options.find((o) => o.id === side)?.name} selected={picked} onOpen={open} colorOf={(e) => (calendars.bySide ? undefined : calendars.color(e.source))} nameOf={(e) => calendars.name(e.source)} slotOf={(e) => (calendars.bySide ? (calendars.side?.(e.side) ?? undefined) : undefined)} layout={layout} projectHref={(project) => viewHref(recordView("project", project))} />
+              <Timeline clashing={new Set((tl?.clashes ?? []).flatMap((c) => [`${c.first.snapshot}#${c.first.start}`, `${c.second.snapshot}#${c.second.start}`]))} data={tl} lanes={lanes} sideName={(side) => filter.options.find((o) => o.id === side)?.name} selected={picked} onOpen={open} colorOf={(e) => (calendars.bySide ? undefined : calendars.color(e.source))} nameOf={(e) => calendars.name(e.source)} slotOf={(e) => (calendars.bySide ? (calendars.side?.(e.side) ?? undefined) : undefined)} calendarName={calendars.name} chosen={chosenDetail ? { title: chosenTitle, detail: chosenDetail, onClose: close } : null} onPanel={setPanel} layout={layout} projectHref={(project) => viewHref(recordView("project", project))} />
             </div>
           )
         ) : !pageFailure.failed && page.isPending ? (
@@ -674,11 +692,8 @@ export function Schedule() {
                 {frameKey}
                 <ScheduleList days={days} today={data.today} calendars={calendars} selected={picked} onOpen={open} onOpenClash={(on, among) => { const ref = clashRefOf(on, among); if (ref) openGroup(ref); }} />
               </>
-            ) : agendaOnly ? (
-              <>
-                {frameKey}
-                <ScheduleAgenda days={days} today={data.today} off={off} targets={targets} overdueKeys={overdueKeys} calendars={calendars} selected={picked} onOpen={open} />
-              </>
+            ) : noHours ? (
+              <DayColumns days={days} today={data.today} off={off} calendars={calendars} selected={picked} onOpen={open} onOpenGroup={openGroup} onAdd={dead ? undefined : (day) => setAdding({ day })} />
             ) : (
               <>
                 {view === "day" && empty && (
@@ -710,6 +725,14 @@ export function Schedule() {
           </section>
         )}
       </ListDetail>
+      {reading && (
+        <SourceDialog
+          source={reading.entry.source}
+          quote={reading.entry.quote ?? undefined}
+          onClose={() => setReading(null)}
+          opener={() => Array.from(document.querySelectorAll<HTMLElement>("[data-entry-key]")).find((el) => el.getAttribute("data-entry-key") === reading.key)}
+        />
+      )}
       {adding && <MeetingDrawer today={today} minutes={means.event_minutes} initial={adding} onClose={() => setAdding(null)} />}
     </section>
   );

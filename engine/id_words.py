@@ -186,10 +186,12 @@ def without_ids(text: str, view: Any, by_prefix: Mapping[str, str]) -> str:
         record_id = match.group(1)
         kind = by_prefix.get(record_id.rsplit("-", 1)[0])
         found = view.get(kind, record_id) if kind is not None else None
-        if kind is None or (found is None and kind in BOOKKEEPING_KINDS):
+        # "there is no change CS-4" names the kind itself, so the number is the app's, not an outside tracker's.
+        called = kind is not None and text[: match.start()].rstrip().endswith(kind.replace("_", " "))
+        if kind is None or (found is None and kind in BOOKKEEPING_KINDS and not called):
             return record_id
         words = named(view, kind, record_id)
-        if found is None and text[: match.start()].rstrip().endswith(kind.replace("_", " ")):
+        if found is None and called:
             return "by that number"  # "there is no fact by that number"
         if found is None or words.strip("'").rstrip("…").strip() in text:
             words = kind_words(kind)

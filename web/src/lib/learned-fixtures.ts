@@ -8,7 +8,7 @@ export function learnedEntry(over: Partial<S["KnowledgeView"]> = {}): S["Knowled
     version: 3,
     text: "Interior files go to the editor before the printer.",
     status: "active",
-    learned_from: "assistant",
+    learned_from: "assistant", quotes_you: false,
     trust: "trusted",
     learned_at: "2026-10-09T14:00:00Z",
     applies_to: { task_kinds: ["notes"], projects: ["PRJ-1"], scope: "projects" },
@@ -24,7 +24,17 @@ export function learnedEntry(over: Partial<S["KnowledgeView"]> = {}): S["Knowled
 }
 
 export function learnedLine(over: Partial<S["LearnedLine"]> = {}): S["LearnedLine"] {
-  return { signal: "SIG-1", kind: "sent_back", changeset: "CS-1", refs: ["CS-1"], state: "learned", entry: learnedEntry(), ...over };
+  return { signal: "SIG-1", kind: "sent_back", changeset: "CS-1", refs: ["CS-1"], state: "learned", entry: learnedEntry(), earlier: false, still_changed: false, ...over };
+}
+
+/** One step of what a correction did: the date of the to-do it is about was moved. */
+export function opOf(index: number, over: Partial<S["OpView"]> = {}): S["OpView"] {
+  return { index, op: "action.move", status: "applied", title: "Send the sponsor letters", record: { kind: "action", id: "ACT-1" }, meta: { owners: [], due: "2026-10-16" }, ...over } as S["OpView"];
+}
+
+/** What came of a correction of the to-do ACT-1: it moved its date. */
+export function told(over: Partial<S["CorrectionTold"]> = {}): S["CorrectionTold"] {
+  return { id: "REQ-1", about: { kind: "action", id: "ACT-1" }, said: "It goes out a week later", pasted: false, at: "2026-10-09T14:00:00Z", request: "REQ-1", state: "changed", changeset: "CS-4", ops: [opOf(0)], asks: [], ...over };
 }
 
 export function project(id: string, name: string, extra: Partial<S["ProjectView"]> = {}): S["ProjectView"] {

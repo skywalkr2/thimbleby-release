@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { expect, type Locator } from "@playwright/test";
 import { test } from "./test";
 import { screenReady } from "./open-screen";
+import { momentAt } from "./clock";
 import { choose } from "./choose";
 import { collectProblems, connectedAgain, dismissToasts, fakeAddress, openView, nothingToApprove, openWork, pressStart, visit, type Info, type Requests, FIRST_SCREEN, pickFolder, leaveOut, continueBackups } from "./journey-helpers";
 import { pasteIn } from "./paste-in";
@@ -183,7 +184,7 @@ test.describe.serial("journeys", () => {
     // My note's row opens in place into each step, with its own way back, and nothing in it asks to be kept. My own words filed
     // the action, and nothing asks who owns it.
     await work.getByRole("button", { name: /^What .+ did \(\d+\)/ }).click();
-    await expect(page).toHaveURL(/#work\/handled$/);
+    await expect(page).toHaveURL(/#work\/handled\?tab=work$/);
     const steps = work.locator("[data-handled-result] [data-item]");
     await expect(steps.filter({ hasText: /Send the venue list/ }).first()).toBeVisible();
     await expect(steps.first().getByRole("button", { name: /^Undo/ })).toBeVisible();
@@ -504,8 +505,10 @@ test.describe.serial("journeys", () => {
 
     // 6. Drop, on an action that is no longer needed: it asks why, leaves the list at once, and Undo puts it back.
     const agenda = "I will print the agenda.";
-    // A to-do with no date is listed under Needs a date with a date picker and no menu, so the answer gives it its day.
-    await script("I will print the agenda", [{ op: "action.add", text: "Print the agenda.", owners: ["me"], due: "2026-11-09", evidence: { quote: agenda } }]);
+    // A to-do with no date is listed under Needs a date with a date picker and no menu, so the answer gives it its day. A day
+    // already past is not taken from the assistant, so it is one ahead of the run's.
+    const nextWeek = new Date(new Date(momentAt).getTime() + 7 * 86_400_000).toISOString().slice(0, 10);
+    await script("I will print the agenda", [{ op: "action.add", text: "Print the agenda.", owners: ["me"], due: nextWeek, evidence: { quote: agenda } }]);
     row = await handIn(agenda);
     // The to-do is in To-dos and questions, its one home.
     await openView(page, "To-dos and questions");
@@ -515,7 +518,7 @@ test.describe.serial("journeys", () => {
     await page.getByRole("menuitem", { name: "Drop" }).click();
     await page.getByLabel("Why isn't it needed?").fill("The printer sends it.");
     await page.getByRole("button", { name: "Drop it" }).click();
-    await expect(toasts).toContainText("Dropped.");
+    await expect(toasts).toContainText("Dropped as no longer needed.");
     expect((await actionsOf()).filter((a) => a.text === "Print the agenda.")).toHaveLength(0);
     await undo();
     await expect.poll(async () => (await actionsOf()).filter((a) => a.text === "Print the agenda.").length).toBe(1);

@@ -1,6 +1,7 @@
 import { clockTime, wallWhen } from "../lib/dates";
 import "@testing-library/jest-dom/vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import type { S } from "../lib/api";
@@ -878,6 +879,27 @@ describe("a way back to the step", () => {
     await user.click(await screen.findByRole("button", { name: "Back to setup" }));
     expect(await screenTitle()).toHaveTextContent("Mail and calendar");
   });
+
+  test("Back to setup is gone from the page setup opened once the last step is settled (S-3251)", async () => {
+    const user = userEvent.setup();
+    let steps = CORE.map((c) => step(c, c === "mail" ? {} : { done: true }));
+    const calls = fakeApi({
+      ...routes(),
+      "GET setup": () => setupView(steps, { walkthrough: { open: true, step: "mail" } }),
+      "GET packs": () => ({ enabled: true, feeds: [], available: [available("mail-addon", { installable: false })], installed: [] }),
+      "GET watch/kinds": () => [],
+    });
+    renderApp(<App rc={rcFixture()} />);
+    await user.click(await screen.findByRole("button", { name: "How to get it" }));
+    expect(await screen.findByRole("button", { name: "Back to setup" })).toBeInTheDocument();
+    steps = steps.map((s) => ({ ...s, done: true }));
+    const asked = calls.filter((c) => c.route === "GET setup").length;
+    // Coming back to the window asks for setup again, as it does when the last step was settled in another one.
+    act(() => focusManager.setFocused(false));
+    act(() => focusManager.setFocused(true));
+    await waitFor(() => expect(calls.filter((c) => c.route === "GET setup").length).toBeGreaterThan(asked));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Back to setup" })).toBeNull());
+  });
 });
 
 describe("toasts", () => {
@@ -1335,7 +1357,7 @@ describe("each screen", () => {
     expect(calls.filter((c) => c.route === "POST projects").map((c) => c.body)).toEqual(WORKS_ON.map((name) => ({ name, parent: "PRJ-2" })));
   });
 
-  test("Work: once a group is named each job gets a tick box 'in <group>', and the group is made with the ticked jobs inside it", async () => {
+  test("Work: once a group is named it is said once above the jobs, each with its tick just before its name, and the group is made with the ticked jobs inside it (S-3107)", async () => {
     const user = userEvent.setup();
     const GROUP = "Trade customers";
     const calls = fakeApi(
@@ -1355,11 +1377,12 @@ describe("each screen", () => {
     await user.paste(WORKS_ON.join("\n"));
     await user.click(screen.getByText("Put some of these under one name (optional)"));
     // No tick boxes before the group has a name.
-    expect(screen.queryAllByRole("checkbox", { name: new RegExp(`, in ${GROUP}$`) })).toHaveLength(0);
+    expect(screen.queryByRole("checkbox", { name: WORKS_ON[0] })).toBeNull();
     await user.type(screen.getByLabelText("Group name"), GROUP);
-    const ticks = WORKS_ON.map((name) => screen.getByRole("checkbox", { name: `${name}, in ${GROUP}` }));
-    expect(ticks).toHaveLength(WORKS_ON.length);
-    expect(screen.getAllByText(`in ${GROUP}`)).toHaveLength(WORKS_ON.length);
+    const asked = screen.getByRole("group", { name: `Which of these are in ${GROUP}?` });
+    const ticks = WORKS_ON.map((name) => within(asked).getByRole("checkbox", { name }));
+    for (const [i, tick] of ticks.entries()) expect(tick.nextElementSibling).toHaveTextContent(WORKS_ON[i]);
+    for (const line of within(asked).getAllByRole("listitem")) expect(line).not.toHaveTextContent(GROUP);
     await user.click(ticks[0]);
     await user.click(ticks[1]);
     await user.click(screen.getByRole("button", { name: "Continue" }));
@@ -1385,10 +1408,10 @@ describe("each screen", () => {
     await user.click(screen.getByText("Put some of these under one name (optional)"));
     await user.type(screen.getByLabelText("Group name"), "Trade customers");
     for (const name of [WORKS_ON[1], WORKS_ON[0]]) {
-      await user.click(screen.getByRole("checkbox", { name: `${name}, in Trade customers` }));
+      await user.click(screen.getByRole("checkbox", { name }));
       expect((screen.getByLabelText(`Which projects does ${SHOP} have?`) as HTMLTextAreaElement).value).toBe(before);
     }
-    await user.click(screen.getByRole("checkbox", { name: `${WORKS_ON[1]}, in Trade customers` }));
+    await user.click(screen.getByRole("checkbox", { name: WORKS_ON[1] }));
     expect((screen.getByLabelText(`Which projects does ${SHOP} have?`) as HTMLTextAreaElement).value).toBe(before);
   });
 
@@ -2597,6 +2620,33 @@ describe("each screen", () => {
     await waitFor(() => expect(calls.find((c) => c.route === "POST people/PER-8")?.body).toEqual({ role: "supplier", read_version: 1 }));
   });
 
+  test("People: a listed person's side is shown and can be changed there, keeping any other side they are on, with one Undo (S-3115)", async () => {
+    const user = userEvent.setup();
+    const held = { sides: [PERSONAL, "PRJ-2"] };
+    const calls = fakeApi(
+      routes(
+        {
+          "GET people": () => [{ id: "PER-8", version: 4, name: "Drew Kin", role: null, aliases: [], status: "active", is_pm: false, relation: null, side: "both", ...held }],
+          "GET setup/business": () => stateWith([side("PRJ-2", "job", EMPLOYER), side("PRJ-3", "business", SHOP)]),
+          "POST people/PER-8": (body) => ((held.sides = (body as { sides: string[] }).sides), { ok: "PER-8", changeset: "CS-9" }),
+          "POST changesets/CS-9/undo": () => ({ ok: "CS-9" }),
+        },
+        CORE.map((id) => step(id)),
+        { step: "people" },
+      ),
+    );
+    open();
+    const mine = await screen.findByRole("region", { name: "The people in your life" });
+    const belongs = within(mine).getByLabelText("Where Drew Kin belongs");
+    expect(within(await snapshotOf(belongs)).getAllByRole("option").map((o) => o.textContent)).toEqual(["Personal", EMPLOYER, SHOP]);
+    await user.selectOptions(belongs, SHOP);
+    await waitFor(() => expect(calls.find((c) => c.route === "POST people/PER-8")?.body).toEqual({ sides: ["PRJ-2", "PRJ-3"], read_version: 4 }));
+    expect(await screen.findByText(`Drew Kin now belongs to ${SHOP}.`)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "The people in your life" })).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(calls.some((c) => c.route === "POST changesets/CS-9/undo")).toBe(true));
+  });
+
   test("People: with no side of work, only the people in the person's life are asked, saved on the personal side", async () => {
     fakeApi(routes({ "GET people": () => [] }, CORE.map((id) => step(id)), { step: "people" }));
     open();
@@ -2716,8 +2766,10 @@ describe("Mail and calendar", () => {
     const mine = await row();
     expect(within(mine).getByText("Reads your mail and calendar")).toBeInTheDocument();
     // The service is named as the person knows it (the add-on's display name), never by the id of its sign-in.
-    expect(within(mine).getByText("You'll sign in on Service mail-addon's own page. The app restarts for a few seconds first.")).toBeInTheDocument();
-    expect(within(mine).getAllByRole("button").map((b) => b.textContent)).toEqual(["Connect Service mail-addon"]);
+    expect(within(mine).getByText("You'll sign in on the service's own page. The app restarts for a few seconds first.")).toBeInTheDocument();
+    // One short word beside every service's name, and the whole of it for a screen reader (S-3114).
+    expect(within(mine).getAllByRole("button").map((b) => b.textContent)).toEqual(["Connect"]);
+    expect(within(mine).getByRole("button")).toHaveAccessibleName("Connect Service mail-addon");
     for (const plumbing of [/Not on this computer/, /add-on/, /Made by/, /password/, /key/i]) expect(within(mine).queryByText(plumbing, { ignore: "details *" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Restart to finish connecting/ })).toBeNull();
     // Nothing restarts before the click.
@@ -2899,11 +2951,11 @@ describe("Mail and calendar", () => {
     open();
     const box = await screen.findByRole("checkbox", { name: "Set aside newsletters, sales and mailing lists" });
     await waitFor(() => expect(box).toBeChecked());
-    // With no account yet, the privacy sentence sits behind "What it can access", as on the service's card (S-1652).
+    // With no account yet, the privacy sentence sits behind a fold of its own (S-1652, S-3111).
     const privacy = screen.getByText(/not the message body/).closest("details") as HTMLDetailsElement;
     expect(privacy).toHaveAttribute("data-sorting-privacy");
     expect(privacy.open).toBe(false);
-    expect(within(privacy).getByText("What it can access")).toBeInTheDocument();
+    expect(within(privacy).getByText("What the sorting reads")).toBeInTheDocument();
     await user.click(box);
     await waitFor(() => expect(calls.some((c) => c.route === "POST settings")).toBe(true));
     expect(calls.find((c) => c.route === "POST settings")!.body).toEqual({
@@ -3010,6 +3062,14 @@ describe("Mail and calendar", () => {
       state.signed = true;
       act(() => announceSignIn({ outcome: "done", name: "mail-addon/account", error: "", detail: "", ...over }));
     };
+
+    test("what the service's own page will warn about is said before the sign-in button (S-3111)", async () => {
+      sending({ app_note: "The page says this app isn't verified yet. Choose Advanced, then Continue." });
+      open();
+      const note = await screen.findByText(/this app isn't verified yet/);
+      const button = screen.getByRole("button", { name: "Sign in to The account" });
+      expect(note.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
 
     test("the box starts empty, says where to turn it on later, and left alone the sign-in asks for reading only", async () => {
       const user = userEvent.setup();
@@ -3460,6 +3520,23 @@ describe("Mail and calendar", () => {
     expect(screen.getByText("Say what each account is for to go on (2 still to say), or choose “I'll say later”.")).toBeInTheDocument();
   });
 
+  test("I'll say later stands once, under the last question still open, and the rows carry no mark of privacy the step doesn't explain (S-3114)", async () => {
+    const user = userEvent.setup();
+    const answered = (x: S["WatchSourceView"]) => ({ ...x, sides: (kept.state.sources.find((s) => s.id === x.id)?.sides ?? []) as string[] });
+    const kept: ReturnType<typeof twoAccounts> = twoAccounts(["sam@example.com", "pat@example.com"], undefined, "restricted", answered);
+    open();
+    const rows = await screen.findByRole("list", { name: "What you connected" });
+    const [sam, pat] = within(rows).getAllByRole("listitem");
+    const later = await within(pat).findByRole("button", { name: "I'll say later" });
+    expect(within(pat).getByRole("group", { name: "What is this account for?" }).compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "I'll say later" })).toHaveLength(1);
+    expect(rows).not.toHaveTextContent(/private|confidential/i);
+    // With the second answered, it stands with the one question left.
+    await user.click(within(pat).getByRole("radio", { name: SHOP }));
+    expect(await within(sam).findByRole("button", { name: "I'll say later" })).toBeInTheDocument();
+    expect(within(pat).queryByRole("button", { name: "I'll say later" })).toBeNull();
+  });
+
   test("a confirmed I'll say later is still confirmed when the step is opened again after Back and Continue (H4-08)", async () => {
     const user = userEvent.setup();
     twoAccounts(["sam@example.com"]);
@@ -3578,7 +3655,7 @@ describe("Mail and calendar", () => {
       expect(row).toHaveTextContent("Connected");
       expect(row).not.toHaveTextContent("Private to you");
     }
-    expect(screen.getByText(/is reading 2 accounts, all private to you\./)).toBeInTheDocument();
+    expect(screen.getByText(/is reading 2 accounts\./)).toBeInTheDocument();
   });
 
   test("while the service's window is open the step says to finish there and that this page carries on by itself, with a way to cancel", async () => {
@@ -3641,6 +3718,9 @@ describe("Mail and calendar", () => {
     act(() => announceSignIn({ outcome: "done", name: "mail-addon/account", error: "", detail: "", again: "" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Connect another account" })).toBeNull());
     await waitFor(() => expect(rows()).toHaveLength(2));
+    // The new account says so in its own row (S-3114).
+    await waitFor(() => expect(rows()[1].querySelector("[data-account-added]")).toHaveTextContent("pat@example.com is connected."));
+    expect(document.querySelectorAll("[data-account-added]")).toHaveLength(1);
     // The page is no longer than two rows make it, and the bar is the step's own footer, not part of the body.
     expect(document.querySelector("[data-service], [data-mailbox-choice]")).toBeNull();
     expect(document.body.textContent?.length ?? 0).toBeLessThan(before + 400);
@@ -4326,9 +4406,46 @@ describe("Done", () => {
     expect(document.querySelector("details[data-extras-fold]")).toBeNull();
     expect(screen.getByText(/Optional extras are in Settings, under You/)).toBeInTheDocument();
     // What a person finds out too late is said here: nothing reaches them once the window is closed (S-1850).
-    expect(screen.getByText(/It tells you things only while its window is open\./)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "What this alpha doesn't do yet" })).toHaveAttribute("href", expect.stringMatching(/#guide\/what-this-alpha-doesn-t-do-yet$/));
+    // In two short sentences that start with who it is: when it tells, and what to do about the rest (S-3117).
+    expect(document.querySelector("[data-window-only]")).toHaveTextContent(
+      "Thimbleby tells you things only while its window is open. With it closed, reminders can go to your own calendar or mailbox: Settings, Your day.",
+    );
+    // It is said as a fact where it matters, with no list of missing things to open (S-3250).
+    expect(document.querySelector("[data-window-only] a")).toBeNull();
     expect(document.querySelector('[data-screen="done"] [class*="star"]')).not.toBeNull();
+  });
+
+  test("each finished step says what it set up, by name: the person, their sides, the accounts, how many people and the folder (S-3117)", async () => {
+    const done = Object.fromEntries(CORE.map((id) => [id, { done: true }]));
+    const person = (id: string, name: string, over: object = {}) => ({ id, version: 1, name, role: null, aliases: [], status: "active", is_pm: false, relation: null, side: "personal", sides: [PERSONAL], ...over });
+    fakeApi(
+      routes(
+        {
+          "GET people": () => [person("PER-1", "Ada Example", { is_pm: true }), person("PER-2", "Bo Example"), person("PER-3", "Cy Example"), person("PER-4", "Left Example", { status: "left" })],
+          "GET setup/business": () => stateWith([side("PRJ-2", "job", EMPLOYER), side("PRJ-3", "business", SHOP)]),
+          "GET ai/endpoints": () => [SERVICE],
+          "GET ai/accounts": () => [{ name: "main", label: "Everyday account", kind: SERVICE.id }, { name: "second", label: "", kind: SERVICE.id }],
+          "GET watch": () => [
+            source("i0", "Your inbox", { account: "sam@example.com" }),
+            source("c0", "Your calendar", { reads: ["calendar"], account: "sam@example.com" }),
+            source("i1", "Your inbox", { account: "pat@example.com" }),
+            source("i2", "Your inbox", { account: "gone@example.com", account_state: "signed_out" }),
+          ],
+          "GET settings": () => ({ fingerprint: "fp-1", items: [...SETTINGS.filter((i) => i.key !== "storage.backups.targets"), { key: "storage.backups.targets", value: [{ path: "/mnt/drive/Copies", label: "" }] }] }),
+        },
+        steps(done),
+        { step: "done" },
+      ),
+    );
+    open();
+    const recap = await screen.findByRole("list", { name: "What was set up" });
+    const said = (id: string) => [...(recap.querySelector(`[data-step="${id}"]`)?.firstElementChild?.children ?? [])].slice(1).map((line) => line.textContent);
+    await waitFor(() => expect(said("people")).toEqual(["2 people"]));
+    expect(said("workspace")).toEqual(["Ada Example"]);
+    expect(said("work")).toEqual([EMPLOYER, SHOP]);
+    await waitFor(() => expect(said("ai")).toEqual(["Everyday account", expect.stringContaining("Service A")]));
+    expect(said("mail")).toEqual(["sam@example.com", "pat@example.com"]);
+    expect(said("backup")).toEqual(["Copies"]);
   });
 
   /** The last screen with the setup as given and `waiting` runs held for the person's first go. */

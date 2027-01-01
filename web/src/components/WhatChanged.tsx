@@ -2,16 +2,20 @@
 // Nothing here is answered: what waits for the person is a line on Today, and a held item links to it.
 import { useReviewTime } from "../lib/review-time";
 import { clearDraft, draftKey, getDraft, setDraft } from "../lib/correction-draft";
+import { broughtText, changed, holdsPasted } from "../lib/own-words";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
 import { STAGE_WRITES, useAct } from "../lib/act";
 import { dayAndTime, day, dayLong, monthDay, todayOn } from "../lib/dates";
-import { accountsOf, drawn, groupChanges, RUNS_SHOWN, shownRuns, useTwinWindow, type ChangeGroup } from "../lib/change-groups";
+import { accountsOf, drawnIn, groupChanges, useTwinWindow, type ChangeGroup, type DrawnRow } from "../lib/change-groups";
+import { cut, cutGroups, usePages } from "../lib/pages";
 import { useRowKeys } from "../lib/keys";
 import { useFieldLabel } from "../lib/records";
 import { useHeldAnswers } from "../lib/held-answers";
 import { useChangeDetails } from "../lib/change-details";
+import { metaLine, opLabel, opWaits, undoMessage } from "../lib/change-words";
+import { didSomething, notAddedWords } from "../lib/not-added";
 import { heldEffect, heldTold, spoken, titleWords } from "../lib/queue-words";
 import { whoseWords } from "../lib/outside-mark";
 import { useMediaQuery } from "../lib/media";
@@ -44,10 +48,10 @@ import { LearnedLines } from "./Learned";
 import { useChangeThis, type ChangeKind } from "./ChangeThis";
 import { BeforeNow } from "./BeforeNow";
 import { PromiseWhy } from "./PromiseWhy";
+import { useUndoAll } from "./UndoAll";
 import { inYourMail } from "./mail-link";
 import { RowMenu, type MenuAction } from "./RowMenu";
 import { SaidRecords } from "./SaidRecords";
-import { DialogFooter, ModalPanel } from "./ModalPanel";
 import { useSideCounts } from "../lib/side-counts";
 import { onSide, useSideFilter, useSideOf, useSides } from "../lib/sides";
 import { SourceReader } from "../ui/SourceReader";
@@ -63,6 +67,7 @@ import { GroupLabel } from "../ui/GroupLabel";
 
 import { EmptyState } from "../ui/EmptyState";
 import { PageHeader } from "../ui/PageHeader";
+import { Paged } from "../ui/Pager";
 import { TabStrip } from "../ui/TabStrip";
 import { Actions } from "../ui/Actions";
 import { NarrowRule } from "./NarrowRule";
@@ -129,15 +134,13 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
   latest.current = data;
   const [picked, setPicked] = useState<{ id: string; n: number } | null>(null);
   const [wanted, setWanted] = useState<string | null>(null);
-  // A row that stands in a run, or past the first few of its group, is drawn when something asks for it.
+  // A row that stands in a run is drawn when something asks for it.
   const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(new Set());
-  const [allOf, setAllOf] = useState<ReadonlySet<string>>(new Set());
   const groupsRef = useRef<ChangeGroup[]>([]);
   const drawItem = (id: string) => {
     for (const g of groupsRef.current) {
       for (const r of g.runs) {
         if (r.same.some((c) => c.id === id)) setOpenRuns((prev) => new Set([...prev, r.head.id]));
-        if (r.head.id === id || r.same.some((c) => c.id === id) || r.twins.some((c) => c.id === id)) setAllOf((prev) => new Set([...prev, g.id]));
       }
     }
   };
@@ -245,35 +248,43 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
     [JSON.stringify(rows), t, has, twinWindow],
   );
   groupsRef.current = groups;
-  // The row the person is on stays drawn when a change to it moves it into a run or past the first rows of a group.
+  // The row the person is on stays drawn when a change to it moves it into a run.
   const kept = useRef<string | null>(null);
   const runsDrawn = new Set(openRuns);
-  const groupsDrawn = new Set(allOf);
-  for (const g of groups) {
-    g.runs.forEach((r, at) => {
-      if (kept.current && r.same.some((c) => c.id === kept.current)) runsDrawn.add(r.head.id);
-      if (kept.current && at >= RUNS_SHOWN && (r.head.id === kept.current || r.same.some((c) => c.id === kept.current))) groupsDrawn.add(g.id);
-    });
-  }
-  const ordered = drawn(groups, runsDrawn, groupsDrawn);
-  // A row asked for that the groups hold back (inside a run, or past the first few) is drawn once the groups are known.
-  useEffect(() => {
-    if (picked && !ordered.some((c) => c.id === picked.id)) drawItem(picked.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [picked, groups]);
+  for (const g of groups) for (const r of g.runs) if (kept.current && r.same.some((c) => c.id === kept.current)) runsDrawn.add(r.head.id);
+  const drawnGroups = groups.map((g) => ({ group: g, rows: drawnIn(g, runsDrawn) }));
+  const ordered = drawnGroups.flatMap((g) => g.rows.map((row) => row.item));
+  const orderIds = ordered.map((c) => c.id);
+  const pages = usePages({ keys: orderIds, reset: `${filter}|${intake ?? ""}`, waiting: data === undefined || shown === null });
+  const pageIds = cut(orderIds, pages);
   // No row is chosen on arrival where its detail would cover the list (until ListDetail says the pane has room beside it).
   const [room, setRoom] = useState(false);
   // Coming back from another screen starts on the change that was chosen: the one last kept, or its nearest neighbour still listed.
-  const orderIds = ordered.map((c) => c.id);
-  const choice = useListChoice({ keys: orderIds, beside, first: recallPlace([CHANGES_ROW], orderIds) ?? null, wait: !room, reset: `${filter}|${intake ?? ""}` });
+  const back = recallPlace([CHANGES_ROW], orderIds) ?? null;
+  const returned = useRef(false);
+  useEffect(() => {
+    if (returned.current || orderIds.length === 0) return;
+    returned.current = true;
+    if (back) pages.show(back);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the list is first drawn: its page is the one that holds the row
+  }, [orderIds.length]);
+  const choice = useListChoice({ keys: pageIds, beside, first: back, wait: !room, reset: `${filter}|${intake ?? ""}` });
   useEffect(() => {
     if (choice.chosen) rememberPlace(CHANGES_ROW, choice.chosen, orderIds);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [choice.chosen, orderIds.join("|")]);
+  // A row asked for is drawn (one inside a run opens its run), its page opens, and then it is chosen.
+  const pickDone = useRef<number | null>(null);
   useEffect(() => {
-    if (picked) choice.choose(picked.id);
+    if (!picked || pickDone.current === picked.n) return;
+    if (!orderIds.includes(picked.id)) drawItem(picked.id);
+    else if (!pageIds.includes(picked.id)) pages.show(picked.id);
+    else {
+      pickDone.current = picked.n;
+      choice.choose(picked.id);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [picked]);
+  }, [picked, groups, pageIds.join("|")]);
   kept.current = choice.chosen;
   const selected = ordered.find((c) => c.id === choice.chosen) ?? null;
   const [want, setWant] = useState<(ChangeWant & { id: string }) | null>(null);
@@ -362,32 +373,33 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
             ) : null
           }
         >
-          <RowList as="ol">
-            {groups.map((group) => (
-              <ChangeGroupRows
-                key={group.id}
-                group={group}
-                openRuns={runsDrawn}
-                all={groupsDrawn.has(group.id)}
-                onAll={() => setAllOf((prev) => new Set([...prev, group.id]))}
-                onToggleRun={(id) => setOpenRuns((prev) => (prev.has(id) ? new Set([...prev].filter((x) => x !== id)) : new Set([...prev, id])))}
-                row={(item, count, accounts) => (
-                  <ChangeListRow
-                    key={item.id}
-                    item={item}
-                    choice={choice}
-                    count={count}
-                    accounts={accounts}
-                    inNeeds={group.kind === "needs"}
-                    reveal={revealed?.id === item.id ? revealed.n : 0}
-                    onWant={asked(item.id)}
-                    onOpenGuide={props.onOpenGuide}
-                    paneBeside={beside && room && choice.chosen === item.id}
-                  />
-                )}
-              />
-            ))}
-          </RowList>
+          <Paged by={pages} label={t("changes.title")}>
+            <RowList as="ol">
+              {cutGroups(drawnGroups, pages).map(({ group, rows }) => (
+                <ChangeGroupRows
+                  key={group.id}
+                  group={group}
+                  rows={rows}
+                  openRuns={runsDrawn}
+                  onToggleRun={(id) => setOpenRuns((prev) => (prev.has(id) ? new Set([...prev].filter((x) => x !== id)) : new Set([...prev, id])))}
+                  row={(item, count, accounts) => (
+                    <ChangeListRow
+                      key={item.id}
+                      item={item}
+                      choice={choice}
+                      count={count}
+                      accounts={accounts}
+                      inNeeds={group.kind === "needs"}
+                      reveal={revealed?.id === item.id ? revealed.n : 0}
+                      onWant={asked(item.id)}
+                      onOpenGuide={props.onOpenGuide}
+                      paneBeside={beside && room && choice.chosen === item.id}
+                    />
+                  )}
+                />
+              ))}
+            </RowList>
+          </Paged>
         </ListDetail>
       )
         }
@@ -396,14 +408,12 @@ export function WhatChanged(props: { compact?: boolean; onOpenGuide?: (step: str
   );
 }
 
-/** One group of the list: its label with the count, then its rows; a run of rows that read the same is its first row with the
+/** One group of the list: its label with the count of the whole group, then its rows on the page shown; a run of rows that read the same is its first row with the
  * number ("×5") and a button that draws the others. */
 function ChangeGroupRows(props: {
   group: ChangeGroup;
+  rows: DrawnRow[];
   openRuns: ReadonlySet<string>;
-  /** The group draws every run, not the first few. */
-  all: boolean;
-  onAll: () => void;
   onToggleRun: (id: string) => void;
   row: (item: S["ChangeItem"], count: number, accounts?: string[]) => React.ReactNode;
 }) {
@@ -425,13 +435,12 @@ function ChangeGroupRows(props: {
           {label}
         </GroupLabel>
       </li>
-      {shownRuns(group, props.all ? new Set([group.id]) : new Set()).map((run) => {
+      {props.rows.map(({ item, run, last }) => {
         const open = props.openRuns.has(run.head.id);
         return (
-          <Fragment key={run.head.id}>
-            {props.row(run.head, run.same.length + 1, accountsOf(run))}
-            {open && run.same.map((item) => props.row(item, 1))}
-            {run.same.length > 0 && (
+          <Fragment key={item.id}>
+            {item === run.head ? props.row(item, run.same.length + 1, accountsOf(run)) : props.row(item, 1)}
+            {last && run.same.length > 0 && (
               <RowItem>
                 <Button variant="quiet" size="sm" aria-expanded={open} onClick={() => props.onToggleRun(run.head.id)}>
                   {open ? t("changes.run.fewer") : tn("changes.run.more", run.same.length)}
@@ -441,13 +450,6 @@ function ChangeGroupRows(props: {
           </Fragment>
         );
       })}
-      {!props.all && group.runs.length > shownRuns(group, new Set()).length && (
-        <RowItem>
-          <Button variant="quiet" size="sm" onClick={props.onAll}>
-            {tn("changes.group.more", group.runs.length - shownRuns(group, new Set()).length)}
-          </Button>
-        </RowItem>
-      )}
     </>
   );
 }
@@ -486,6 +488,8 @@ function saidAlready(words: string, title: string): boolean {
 export function changeTitle(item: S["ChangeItem"], t: T, has: (key: string) => boolean): string {
   // The whole title: a row cuts it by its own width (two lines, then an ellipsis, the whole on hover), never by a count of characters.
   // Words the person typed whose first line is too long for a topic are titled by their own first words, not "Your note".
+  const mine = ownTitle(item, t, has);
+  if (mine) return fullTitle(mine);
   const typed = (item.title?.kind === "note" || item.title?.kind === "question") && !item.title.topic ? shortTitle(item.source_title || firstLine(item.note)) : "";
   return fullTitle(typed || titleWords(item.title, t, has) || item.source_title || (item.changeset ? "" : firstLine(item.note)) || t("changes.untitled"));
 }
@@ -499,7 +503,7 @@ export interface ChangeWant {
 /** The one primary action of a change and the rest in its menu, the same on its list row and in its detail. `startSendBack`
  * and `startChoosing` open the form each needs, wherever that is shown. */
 function useChangeActions(item: S["ChangeItem"], hooks: { onOpenGuide?: (step: string) => void; startSendBack: () => void; startChoosing: () => void }) {
-  const { t, tn, has } = useWords();
+  const { t, has } = useWords();
   const act = useAct();
   const actSaved = useActSaved();
   const { setAside: moveToFolder } = useSetAside();
@@ -508,34 +512,7 @@ function useChangeActions(item: S["ChangeItem"], hooks: { onOpenGuide?: (step: s
   const live = cs ? cs.ops.filter((o) => o.status === "applied" || o.status === "held") : [];
   const title = changeTitle(item, t, has);
 
-  // Undo everything reverses many records at once, so it is the one undo that asks first.
-  const [confirmingUndoAll, setConfirmingUndoAll] = useState(false);
-  const undoAll = () =>
-    cs &&
-    act(
-      () => api.undo(cs.id),
-      (report) => ({ message: undoMessage(report, t, tn) }),
-    );
-  const undoAllDialog = confirmingUndoAll ? (
-    <ModalPanel titleId={`undo-all-${item.id}`} onClose={() => setConfirmingUndoAll(false)}>
-      <h2 id={`undo-all-${item.id}`}>{t("changes.undo_all_title")}</h2>
-      <p>{t("changes.undo_all_text")}</p>
-      <DialogFooter>
-        <Button variant="quiet" onClick={() => setConfirmingUndoAll(false)}>
-          {t("action.cancel")}
-        </Button>
-        <Button
-          variant="primary"
-          onClick={() => {
-            setConfirmingUndoAll(false);
-            void undoAll();
-          }}
-        >
-          {t("changes.undo_all_go")}
-        </Button>
-      </DialogFooter>
-    </ModalPanel>
-  ) : null;
+  const undoAll = useUndoAll(cs?.id);
   const retry = () => void act(() => api.retry(item.id), () => ({ message: t("toast.retrying") }));
 
   // A stop with a cause the screen can clear offers that one action in place of Try again, which could not work.
@@ -585,7 +562,7 @@ function useChangeActions(item: S["ChangeItem"], hooks: { onOpenGuide?: (step: s
   const canSendBack = !!cs && !item.own && live.length + cs.ops.filter((o) => o.status === "refused").length > 0 && (item.state === "review" || item.state === "done");
   if (canSendBack) menu.push({ id: "sendback", label: t("changes.send_back"), run: hooks.startSendBack });
   if (stopped) menu.push({ id: "dismiss", label: t(gated || allowing || naming ? "changes.dismiss" : "queue.refused.skip"), run: dismiss });
-  if (cs && live.length) menu.push({ id: "undoall", label: t("changes.undo_all"), run: () => setConfirmingUndoAll(true) });
+  if (cs && live.length) menu.push({ id: "undoall", label: t("changes.undo_all"), run: undoAll.ask });
   // The message the change was read from: the copy kept here, and the message itself in the person's mail.
   if (item.link) {
     if (item.source) menu.push({ id: "message", label: t("setaside.open"), run: () => (window.location.hash = toHash(recordView("source", item.source ?? ""))) });
@@ -595,7 +572,7 @@ function useChangeActions(item: S["ChangeItem"], hooks: { onOpenGuide?: (step: s
     const mail = { id: item.mail_item, title };
     menu.push({ id: "aside-sales", label: t("setaside.menu_sales"), run: () => void moveToFolder(mail, "sales") });
   }
-  return { gated, cs, title, primary, menu, undoAllDialog, canSendBack };
+  return { gated, cs, title, primary, menu, undoAllDialog: undoAll.dialog, canSendBack };
 }
 
 /** What What changed offers on a row: it is the history, so nothing on the row is a button. The choice that would have been
@@ -630,9 +607,6 @@ function useChangeSub(item: S["ChangeItem"]): string {
   const estimate = useEstimate();
   return waitsForGo(item) ? (estimate(item.estimate_usd) ?? t(`changes.sub.go_waiting${isQuestion(item) ? ".question" : ""}`, { when: dayAndTime(item.created_at) })) : subLine(item, t, tn);
 }
-
-/** Whether an item of a change waits for the person: held for their yes, or asked about on Today. */
-const opWaits = (o: S["OpView"]): boolean => o.status === "held" || o.ask?.status === "open";
 
 /** Whether a finished change still holds something that waits for the person. */
 const waitsForYou = (item: S["ChangeItem"]): boolean => !item.dismissed && (item.changeset?.ops ?? []).some(opWaits);
@@ -962,7 +936,7 @@ export function ChangeRow(props: {
           {full && cs && cs.ops.length === 0 && <p className="hint">{t("changes.nothing_done")}</p>}
           {full && cs && !history && cs.ops.filter((o) => o.status === "held").length > 1 && <ReleaseAll cs={cs} />}
           {full && cs && cs.ops.length > 0 && (account && !foldOpen && !item.own ? <Fold label={t("changes.account.fold", { n: cs.ops.length })}>{list}</Fold> : list)}
-          {sendingBack && cs && <SendBackForm cs={cs.id} onDone={() => setSendingBack(false)} />}
+          {sendingBack && cs && <SendBackForm cs={cs.id} did={didSomething(cs.ops)} onDone={() => setSendingBack(false)} />}
           {choosing && <AccountChooser request={item.id} onDone={() => setChoosing(false)} />}
     </>
   );
@@ -1149,6 +1123,7 @@ const DID: Record<string, string> = {
   "person.add": "people",
   "person.keep_offer": "people",
   "person.same": "people",
+  "organization.same": "recorded",
   "area.reader": "projects",
   "project.add": "projects",
   "text.draft": "drafts",
@@ -1204,6 +1179,24 @@ function namedText(ops: S["OpView"][], t: T, tn: TN): { did: string; held: strin
   };
 }
 
+/** What the person's own change of one thing is called: what was done and to what ("Added person “Dana”", "Changed “Pay the deposit”:
+ * Due date"). Empty for a change of several things, of something with no name, or one whose kept title names it already. */
+function ownTitle(item: S["ChangeItem"], t: T, has: (key: string) => boolean): string {
+  const ops = item.own ? toldSteps(item.changeset?.ops ?? []) : [];
+  const op = ops.length === 1 ? ops[0] : undefined;
+  const title = firstLine(op?.title ?? "").trim();
+  const kept = (item.title?.topic ?? "").trim();
+  // A kept title that quotes a name says what was done to what in its own words ("Took out “…”"), however it shortened the name.
+  if (!op || !title || kept.includes(title) || /“[^”]+”/.test(kept)) return "";
+  const group = didGroup(op);
+  if (group) return t(`changes.named.${group}`, { title });
+  if (op.op === "record.delete") return t("changes.named.removed", { title });
+  const fields = (op.meta.fields ?? []).filter((f) => has(`field.${f}`)).map((f) => t(`field.${f}`));
+  if (fields.length > 0 && fields.length <= NAMED_MOST) return t("changes.named.changed_what", { title, what: fields.join(", ") });
+  if (op.op === "record.edit" || op.op === "record.set") return t("changes.named.changed", { title });
+  return kept ? t("changes.named.other", { title, what: kept }) : "";
+}
+
 /** The steps the row's line speaks of: a question that is over changed nothing, so it is never told as done (someone who was not
  * added isn't "Added 1 person"), and a step taken back isn't either while others of the change stand. */
 function toldSteps(ops: S["OpView"][]): S["OpView"][] {
@@ -1233,15 +1226,10 @@ function resultLine(item: S["ChangeItem"], t: T, tn: TN): string {
   if (refused && applied) return t("changes.sub.mixed", { done: tn("changes.group.applied", applied), not_done: tn("changes.group.refused", refused), when });
   const named = !item.own && applied + held === ops.length ? namedText(ops, t, tn) : null;
   if (named) return [named.did, named.held].filter(Boolean).join(t("changes.did_what.join")) + ` · ${when}`;
+  // The person's own change of one thing is named by its title, so the line under it says only whose it was.
+  if (item.own && ops.length === 1 && applied === 1 && ops[0].title.trim()) return t("changes.sub.own", { when });
   const did = ops.length ? didText(ops, t, tn, !!item.own) : t("changes.did_nothing");
   return held ? t("changes.sub.held", { did, held: tn("changes.held", held), when }) : t("changes.sub.did", { did, when });
-}
-
-function undoMessage(report: S["UndoReport"], t: T, tn: TN): string {
-  const restored = report.restored.length;
-  const skipped = report.skipped.length;
-  if (!restored && !skipped) return t("toast.nothing_undone");
-  return skipped ? t("toast.undo_partial", { skipped: tn("toast.skipped", skipped) }) : t("toast.undone_items");
 }
 
 const OP_PILL: Record<S["OpView"]["status"], "warn" | "danger" | "neutral" | null> = {
@@ -1286,8 +1274,9 @@ export interface StepEnd {
 }
 
 /** One thing the assistant did. In the history (`history`) the row has no button and Undo is in its menu; a held item is not
- * history, it is decided in its row with the answers its line on Today has. With `step` its way back is a button on the row. */
-export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: string | null; history?: boolean; step?: StepEnd }) {
+ * history, it is decided in its row with the answers its line on Today has. With `step` its way back is a button on the row. With
+ * `asked` its question stands above the row with the answers: the row is then what the question is about, each detail of it once. */
+export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: string | null; history?: boolean; step?: StepEnd; asked?: boolean }) {
   const { t, tn, has } = useWords();
   const act = useAct();
   const { op, cs, history } = props;
@@ -1318,6 +1307,7 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
   // A held change the line on Today asks as a question has the same two answers here, in the same words.
   const heldWords = useHeldAnswers(cs.id, op.index, op.status === "held" && !ask ? op.held : null, () => ref.current?.focus());
   const told = op.held ? heldTold(op.held, t) : "";
+  const whyNot = notAddedWords(op.not_added, t) ?? op.reason;
 
   // Each item the assistant made can be changed on its own, without sending the others back.
   const changeKind = op.record && CHANGEABLE.includes(op.record.kind as ChangeKind) ? (op.record.kind as ChangeKind) : null;
@@ -1389,7 +1379,9 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
   const factLine = useFactLine();
   const readable = useReadable();
   const { justMe } = useSides();
-  const meta = about ? "" : metaLine(op, t, labelOf);
+  const promised = op.record?.kind === "action" && PROMISE_OPS.has(op.op) && op.status !== "undone" ? op.record.id : null;
+  // Under its question a to-do's owner, day and who it is for are the rows below its words, so no line says them too.
+  const meta = about || (props.asked && promised) ? "" : metaLine(op, t, labelOf);
   return (
     <Item row ref={ref}>
       <div>
@@ -1400,7 +1392,7 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
         )}
         <div className="what">
           {about ? t(op.status === "held" ? "op.would.reminder.set" : "op.reminder.set") : opLabel(op, t, has, justMe)}
-          {pill && (
+          {pill && !props.asked && (
             <Pill tone={pill} className="pill-gap">
               {lapsed ? t(op.lapsed === "no_answer" ? "queue.held.lapsed" : `queue.held.${op.lapsed}`) : t(`op.status.${pillKey}`)}
             </Pill>
@@ -1423,7 +1415,7 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
             <a href={viewHref("records/notes")}>{t("notes.see")}</a>
           </div>
         )}
-        {op.reason && op.status !== "applied" && <div className="reason">{op.reason}</div>}
+        {op.status !== "applied" && whyNot && !props.asked && <div className="reason">{whyNot}</div>}
         {props.step?.ended && (
           <div className="meta" data-step-ended="">
             {props.step.ended}
@@ -1482,6 +1474,11 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
           <ReadBack back={op.read_back} asked={!!heldWords && op.held?.ask === "typed_rule" && !history} />
         </div>
       )}
+      {props.asked && promised && (
+        <div className="full">
+          <PromiseWhy action={promised} omitQuote omitOrigin />
+        </div>
+      )}
       {beforeNow && op.status !== "refused" && <BeforeNow before={beforeNow.before} now={beforeNow.now} />}
       {evidence && (
         <div className="because">
@@ -1494,13 +1491,13 @@ export function OpRow(props: { op: S["OpView"]; cs: S["ChangesetView"]; source: 
         </div>
       )}
       {showSource && op.evidence && props.source && <SourceReader id={props.source} quote={op.evidence.quote} />}
-      {op.record?.kind === "action" && PROMISE_OPS.has(op.op) && op.status !== "undone" && (
+      {promised && !props.asked && (
         <div className="full">
-          <PromiseWhy action={op.record.id} quiet omitQuote line />
+          <PromiseWhy action={promised} quiet omitQuote line />
         </div>
       )}
       {changeKind && change.form}
-      {ask && !history && (
+      {ask && !history && !props.asked && (
         <div className="full">
           <AskChooser ask={ask} fold={{ changeset: cs.id, index: op.index }} />
         </div>
@@ -1588,53 +1585,22 @@ function ReleaseAll(props: { cs: S["ChangesetView"] }) {
   );
 }
 
-/** What the assistant did, in words; a filed note also says where it went. */
-export function opLabel(op: S["OpView"], t: T, has: (key: string) => boolean, alone = false): string {
-  // Before it is decided an op is only what would happen ("Would close a to-do"); done is said once it is.
-  const word = op.status === "held" && has(`op.would.${op.op}`) ? "op.would" : "op";
-  if (op.op === "note") {
-    if (op.meta.project) return t(`${word}.note.under`, { project: op.meta.project });
-    // With nothing beside Personal, "not in a project" says nothing: a note is simply filed in Personal.
-    return op.meta.side_name ? t(`${word}.note.${alone ? "in_personal" : "in_side"}`, { side: op.meta.side_name }) : t(`${word}.note.none`);
-  }
-  // An entry of what was learned that the person brought back into use says so; any other edit says what it changed on its row.
-  if (op.op === "record.edit" && op.meta.edited?.includes("kept_at")) return t("changes.record_edit_used");
-  if (op.op === "question.add" && op.meta.unsent && word === "op") return t("op.question.add.unsent");
-  // A look at who the person deals with that added nobody asks about whoever may be someone on file.
-  if (op.op === "person.offer" && word === "op" && !op.record) return t("changed.person_offer.asked");
-  return t(`${word}.${op.op}`);
-}
-
-function metaLine(op: S["OpView"], t: T, labelOf: (name: string) => string): string {
-  const bits: string[] = [];
-  const m = op.meta;
-  if (m.owners?.length) bits.push(m.owners.join(", "));
-  if (m.to_send) bits.push(t("action.to_send"));
-  if (m.to) bits.push(t("op.meta.to", { name: m.to }));
-  // A question that would only be made once the person says yes has nothing to send yet.
-  if (m.unsent && op.status !== "held") bits.push(t(`op.meta.unsent.${m.unsent}`));
-  if (m.due) bits.push(t("op.meta.due", { date: day(m.due) }));
-  // A project shows only when the item has one: no chip says "not in a project".
-  if (op.op !== "note" && m.project) bits.push(m.project);
-  if (m.field) bits.push(t("op.meta.set", { field: labelOf(m.field), value: spoken(m.value) }));
-  // The fields of a person's own edit, by their labels (one brought back into use says itself in its row's heading and lists none).
-  if (op.op === "record.edit" && m.edited?.length && !m.edited.includes("kept_at")) bits.push(t("op.meta.edited", { fields: m.edited.map(labelOf).join(", ") }));
-  if (m.said_by && m.as_of) bits.push(day(m.as_of));
-  if (m.role) bits.push(t("op.meta.role", { role: t(`role.${m.role}`) }));
-  if (m.stance) bits.push(t("op.meta.stance", { stance: t(`stance.${m.stance}`) }));
-  return bits.join(" · ");
-}
-
-/** `op` and `item` make it a note about one item of the change: only that item is undone, and the box names it. */
-export function SendBackForm(props: { cs: string; onDone: (sent?: boolean) => void; op?: number; item?: string; estimate?: string | null }) {
+/** `op` and `item` make it a note about one item of the change: only that item is undone, and the box names it. For the whole
+ * change, `did` says whether it did something: undoing first is offered only then. */
+export function SendBackForm(props: { cs: string; did?: boolean; onDone: (sent?: boolean) => void; op?: number; item?: string; estimate?: string | null }) {
   const { t } = useWords();
   const act = useAct();
   // A note being written is kept outside this form (`correction-draft`), so redrawing the screen under it never loses it.
   const kept = draftKey(props.cs, props.op);
-  const [note, setNoteState] = useState(() => getDraft(kept)?.note ?? "");
-  const setNote = (text: string) => {
-    setNoteState(text);
-    setDraft(kept, { ...(getDraft(kept) ?? { cs: props.cs, op: props.op, item: props.item ?? "" }), note: text, marks: undefined });
+  const [box, setBox] = useState(() => {
+    const draft = getDraft(kept);
+    return draft?.marks?.length === draft?.note.length ? { text: draft?.note ?? "", marks: draft?.marks ?? "" } : broughtText(draft?.note ?? "");
+  });
+  const note = box.text;
+  const setNote = (text: string, kind?: string) => {
+    const next = changed(box, text, kind);
+    setBox(next);
+    setDraft(kept, { ...(getDraft(kept) ?? { cs: props.cs, op: props.op, item: props.item ?? "" }), note: text, marks: next.marks });
   };
   // Starting again from nothing is the usual choice; keeping what it did and changing it from there is the other.
   const [undoFirst, setUndoFirst] = useState(true);
@@ -1651,7 +1617,7 @@ export function SendBackForm(props: { cs: string; onDone: (sent?: boolean) => vo
       onSubmit={(e) => {
         e.preventDefault();
         void act(
-          () => api.sendBack(props.cs, note, undoFirst, props.op === undefined ? undefined : [props.op]),
+          () => api.sendBack(props.cs, note, undoFirst, props.op === undefined ? undefined : [props.op], holdsPasted(box) || undefined),
           // One receipt, naming what the assistant will revisit.
           () => ({ message: props.item ? t("toast.sent_back_item", { item: props.item.replace(/[.!?]+$/, "") }) : t("toast.sent_back") }),
         ).then((done) => {
@@ -1665,7 +1631,7 @@ export function SendBackForm(props: { cs: string; onDone: (sent?: boolean) => vo
       <label className="hint" htmlFor={`sb-${props.cs}-${props.op ?? "all"}`}>
         {props.item ? t("changes.send_back_label_item", { item: props.item.replace(/[.!?]+$/, "") }) : t("changes.send_back_label")}
       </label>
-      <textarea id={`sb-${props.cs}-${props.op ?? "all"}`} ref={area} value={note} onChange={(e) => setNote(e.target.value)} required />
+      <textarea id={`sb-${props.cs}-${props.op ?? "all"}`} ref={area} value={note} onChange={(e) => setNote(e.target.value, (e.nativeEvent as InputEvent).inputType)} required />
       {props.op !== undefined && (
         <p className="hint">
           <span>{t("changes.send_back_item_redo")}</span>
@@ -1673,7 +1639,7 @@ export function SendBackForm(props: { cs: string; onDone: (sent?: boolean) => vo
         </p>
       )}
       {props.op === undefined && <p className="hint">{t("changes.send_back_whole_redo")}</p>}
-      {props.op === undefined && (
+      {props.op === undefined && props.did && (
         <label className="check-line">
           <input type="checkbox" checked={undoFirst} onChange={(e) => setUndoFirst(e.target.checked)} />
           {t("changes.send_back_undo")}

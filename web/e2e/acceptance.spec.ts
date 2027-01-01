@@ -423,7 +423,7 @@ test.describe.serial("acceptance scenario", () => {
     await expect(status).toContainText("You're using a practice assistant");
     await expect(status).not.toContainText("cockpit");
     await checkAccessibility(page);
-    await status.getByRole("button", { name: "Open AI account setup" }).click();
+    await status.getByRole("button", { name: "Add an AI account" }).click();
     await expect(page.getByRole("heading", { level: 2, name: "Your AI account" })).toBeVisible();
     // The cursor starts on the screen's heading, never in a field (design 7.0).
     await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("H2");
@@ -1155,7 +1155,9 @@ test.describe.serial("acceptance scenario", () => {
     const dialog = page.getByRole("dialog", { name: /^Ask / }).or(page.getByRole("complementary", { name: /^Ask / }));
     await expect(dialog).toBeVisible();
     await expect(dialog.getByLabel("Your question")).toBeFocused();
-    await expect(dialog.getByRole("button", { name: "Ask", exact: true })).toBeDisabled();
+    await expect(dialog.getByText("Write a question first.")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(dialog.getByRole("alert")).toHaveText("Write a question first.");
     await checkAccessibility(page);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);

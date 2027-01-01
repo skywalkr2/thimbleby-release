@@ -41,6 +41,7 @@ UNFINISHED = "unfinished_backup"  # a backup copy that was never finished
 SYNCED = "synced_folder"  # the folder kept in step with another computer (stays)
 AWAY = "backup_place_away"  # a place backups go or went to that isn't connected or doesn't answer (stays)
 EARLIER = "backup_place_earlier"  # a place backups went to earlier that still holds copies of this workspace (stays)
+UNOWNED = "unowned_backup"  # a copy with this workspace's folder name that doesn't say who made it (stays)
 LEFT = "set_aside_folder"  # the workspace as it was set aside beside this one when it couldn't be opened (stays)
 
 
@@ -66,7 +67,7 @@ class Plan:
     items: list[Item]  # what goes
     # what stays, said so the person knows: the synced folder, the copies made at another place when this workspace was
     # restored beside the original or is yet to say whether it was moved (a backup with `elsewhere` set), and the places
-    # that couldn't be read, were used earlier or were set aside
+    # that couldn't be read, were used earlier or were set aside, and copies that don't say who made them
     stays: list[Item]
     token: str  # a hash of the list of what goes
 
@@ -132,8 +133,8 @@ def plan(ws: Workspace, cfg: Config) -> Plan:
         if real.is_relative_to(root):
             continue
         seen.add(real)
-        # Only this workspace's own copies, and ones that name no owner but carry its folder's name: never another
-        # workspace's, even when its folder has the same name.
+        # Only the copies that say they are this workspace's. One that doesn't say who made it may be another install's,
+        # whatever its folder is called, so it stays and is named.
         copies = kept_copies.copies_in(ws, base)
         if copies is None:
             # The folder beside the workspace is on this disk, so when it isn't there it holds nothing.
@@ -141,7 +142,10 @@ def plan(ws: Workspace, cfg: Config) -> Plan:
                 stays.append(Item(AWAY, str(base), base.name, 0, 0))
             continue
         mine, unchecked = copies
-        found = [(BACKUP, p) for p in [*mine, *unchecked]] + [(UNFINISHED, p) for p in unfinished_copies(base, ws)]
+        begun = unfinished_copies(base, ws, owned_only=True)
+        nobodys = [p for p in [*unchecked, *unfinished_copies(base, ws)] if p not in begun and not p.is_symlink()]
+        stays += [Item(UNOWNED, str(p), p.name, *_size(p)) for p in sorted(nobodys, key=lambda p: p.name)]
+        found = [(BACKUP, p) for p in mine] + [(UNFINISHED, p) for p in begun]
         for kind, folder in sorted(found, key=lambda x: x[1].name):
             if folder.is_symlink():
                 continue

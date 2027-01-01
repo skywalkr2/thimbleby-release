@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type S } from "../lib/api";
 import { useAct } from "../lib/act";
 import { clockDay, day, dayAndTime } from "../lib/dates";
+import { cut, cutGroups, usePages } from "../lib/pages";
 import { useWords } from "../lib/wording";
 import { revealOrKeep } from "../lib/reveal";
 import { Button, ButtonLink } from "../ui/Button";
@@ -22,7 +23,7 @@ import { Fold } from "../ui/Fold";
 import { Icon, type IconName } from "../ui/Icon";
 import { GroupLabel } from "../ui/GroupLabel";
 import { LoadFailed } from "../ui/LoadFailed";
-import { Row, RowItem } from "../ui/Row";
+import { Row } from "../ui/Row";
 import { StateMark } from "../ui/StateMark";
 import { Skeleton } from "../ui/Skeleton";
 import { filedWords, movesToPick, useMoveFiled, useWrongSide, wrongSideChoices } from "./Filed";
@@ -33,6 +34,7 @@ import { RowMenu, type MenuAction } from "./RowMenu";
 
 import { EmptyState } from "../ui/EmptyState";
 import { PageHeader } from "../ui/PageHeader";
+import { Paged } from "../ui/Pager";
 import { RowList } from "../ui/RowList";
 type Entry = S["SinceEntryView"];
 type T = (key: string, vars?: Record<string, string | number>) => string;
@@ -88,10 +90,7 @@ const ACT_ICON: Record<Entry["act"], IconName> = {
   news: "inbox",
 };
 
-/** The key the new entries' "Show more" is counted under, beside the days'. */
-const NEW = "new";
-
-type Drawn = { status: "loading" } | { status: "failed" } | { status: "ready"; asOf: string; entries: Entry[]; rowsShown: number };
+type Drawn = { status: "loading" } | { status: "failed" } | { status: "ready"; asOf: string; entries: Entry[] };
 
 export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string) => void }) {
   const { t, tn } = useWords();
@@ -100,7 +99,6 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
   const heading = useRef<HTMLHeadingElement>(null);
   const [drawn, setDrawn] = useState<Drawn>({ status: "loading" });
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
-  const [more, setMore] = useState<Record<string, number>>({});
   const beside = useMediaQuery(PANE_QUERY);
   const [opened, setOpened] = useState<{ kind: string; id: string; title: string } | null>(null);
   const openRecord = (e: Entry) => (kind: string, id: string) => (beside ? setOpened({ kind, id, title: shortTitle(e.title) }) : props.onOpenRecord(kind, id));
@@ -108,7 +106,7 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
     setDrawn({ status: "loading" });
     try {
       const body = await api.sinceYesterday();
-      setDrawn({ status: "ready", asOf: body.as_of, entries: body.entries, rowsShown: body.rows_shown ?? 25 });
+      setDrawn({ status: "ready", asOf: body.as_of, entries: body.entries });
       // Opening the list is what marks it seen, as it was drawn; a failure here only leaves Today's line where it was.
       if (body.entries.length > 0) {
         await api.sinceSeen(body.as_of).catch(() => undefined);
@@ -127,8 +125,8 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
   // Mail a rule set aside is not a change to the person's work: it is one summary row that opens Handled for you.
   const entries = everything.filter((e) => e.act !== "set_aside");
   const setAside = everything.length - entries.length;
-  // The list is grouped by the day each thing was done, newest first; a day shows its first rows and the rest on "Show more".
-  const days: Array<{ key: string; label: string; entries: Entry[] }> = [];
+  // The list is grouped by the day each thing was done, newest first.
+  const days: Array<{ key: string; label: string; rows: Entry[] }> = [];
   // What the person hasn't seen comes first, together; what they have seen is folded below it, so the list opens on what is
   // new. With nothing new, what was seen is the list.
   const fresh = entries.filter((e) => !e.seen);
@@ -136,40 +134,35 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
   for (const e of before) {
     const key = clockDay(e.when);
     const last = days[days.length - 1];
-    if (last?.key === key) last.entries.push(e);
-    else days.push({ key, label: day(e.when), entries: [e] });
+    if (last?.key === key) last.rows.push(e);
+    else days.push({ key, label: day(e.when), rows: [e] });
   }
-  const pageRows = drawn.status === "ready" ? drawn.rowsShown : 25;
+  // What is new is the list, one page at a time; what was seen has pages of its own inside its fold, and is the list when nothing is new.
+  const reading = drawn.status !== "ready";
+  const pages = usePages({ total: fresh.length || before.length, waiting: reading });
+  const foldPages = usePages({ total: before.length, name: "seen", waiting: reading });
+  const seenPages = fresh.length > 0 ? foldPages : pages;
   const unseen = entries.filter((e) => !e.seen && CLOSES.has(e.act)).length;
   // The count is the one Today's line gives: what the person hasn't seen. Rows they have seen are listed too, and said apart.
   const waiting = fresh.length;
   const looked = before.length;
   const leave = (e: Entry) => setGone((g) => new Set([...g, e.ref]));
-  const showMore = (key: string, total: number) => (
-    <RowItem>
-      <Button variant="quiet" onClick={() => setMore((now) => ({ ...now, [key]: (now[key] ?? 0) + pageRows }))}>
-        {t("since.show_more", { n: Math.min(pageRows, total - pageRows - (more[key] ?? 0)) })}
-      </Button>
-    </RowItem>
-  );
   const listed = (
     <div className="since-days" data-wide-rows="" aria-label={fresh.length > 0 ? tn("since.count_seen", before.length) : t("since.list_label")} role="group">
-      {days.map((d) => {
-        const limit = pageRows + (more[d.key] ?? 0);
-        return (
+      <Paged by={seenPages} label={fresh.length > 0 ? tn("since.count_seen", before.length) : t("since.title")} className="since-days">
+        {cutGroups(days, seenPages).map((d) => (
           <section key={d.key} data-since-day={d.key} aria-label={d.label}>
-            <GroupLabel as="h2" count={d.entries.length}>
+            <GroupLabel as="h2" count={d.whole.rows.length}>
               {d.label}
             </GroupLabel>
             <RowList>
-              {d.entries.slice(0, limit).map((e) => (
+              {d.rows.map((e) => (
                 <EntryRow key={e.ref} entry={e} onOpenRecord={openRecord(e)} onGone={() => leave(e)} />
               ))}
-              {d.entries.length > limit && showMore(d.key, d.entries.length)}
             </RowList>
           </section>
-        );
-      })}
+        ))}
+      </Paged>
     </div>
   );
   return (
@@ -219,17 +212,18 @@ export function SinceYesterday(props: { onOpenRecord: (kind: string, id: string)
         <>
           {fresh.length > 0 && (
             <div className="since-days" data-wide-rows="" aria-label={t("since.list_label")} role="group">
-              <section data-since-new="" aria-label={t("since.new")}>
-                <GroupLabel as="h2" count={fresh.length}>
-                  {t("since.new")}
-                </GroupLabel>
-                <RowList>
-                  {fresh.slice(0, pageRows + (more[NEW] ?? 0)).map((e) => (
-                    <EntryRow key={e.ref} entry={e} onOpenRecord={openRecord(e)} onGone={() => leave(e)} />
-                  ))}
-                  {fresh.length > pageRows + (more[NEW] ?? 0) && showMore(NEW, fresh.length)}
-                </RowList>
-              </section>
+              <Paged by={pages} label={t("since.new")}>
+                <section data-since-new="" aria-label={t("since.new")}>
+                  <GroupLabel as="h2" count={fresh.length}>
+                    {t("since.new")}
+                  </GroupLabel>
+                  <RowList>
+                    {cut(fresh, pages).map((e) => (
+                      <EntryRow key={e.ref} entry={e} onOpenRecord={openRecord(e)} onGone={() => leave(e)} />
+                    ))}
+                  </RowList>
+                </section>
+              </Paged>
             </div>
           )}
           {setAside > 0 && (

@@ -16,9 +16,12 @@ export type OpenItem = S["OpenItemView"];
 export function PrepItems(props: { kind: OpenItem["kind"]; items: OpenItem[]; name: string; heading?: boolean; unsent?: boolean }) {
   const { t, tn } = useWords();
   if (props.items.length === 0) return null;
+  // The heading says "promised" only when each of them was; what was only asked for is for them, or from them.
+  const asked = !props.items.every((item) => item.promised);
+  const kind = asked && props.kind === "promised_to" ? "for" : asked && props.kind === "promised_by" ? "from" : props.kind;
   return (
     <div data-items={props.kind}>
-      {props.heading !== false && <h4>{t(props.unsent ? "meeting.items.to_ask" : `meeting.items.${props.kind}`, { name: props.name })}</h4>}
+      {props.heading !== false && <h4>{t(props.unsent ? "meeting.items.to_ask" : `meeting.items.${kind}`, { name: props.name })}</h4>}
       <RowList>
         {props.items.map((item) => (
           <Row

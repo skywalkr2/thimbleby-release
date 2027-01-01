@@ -187,6 +187,12 @@ def _read(private_dir: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def kept(private_dir: Path) -> dict[str, Any] | None:
+    """The release the last look for a newer version kept, whether or not it is still newer than the one running."""
+    found = _read(private_dir).get("found")
+    return found if isinstance(found, dict) else None
+
+
 def _write(private_dir: Path, data: dict[str, Any]) -> None:
     write_whole(_path(private_dir), json.dumps(data))
 

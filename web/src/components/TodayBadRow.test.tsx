@@ -143,7 +143,7 @@ const KINDS: Line["kind"][] = [
   "model_moved", "cost_gap", "cost_read_failed", "identity", "work_access", "credential", "no_account", "pack_tier", "backup", "extractor", "source_unread", "review",
   "rule_review", "people_offers", "send", "nudge", "escalate", "stale", "needs_date", "capacity", "clash", "tie", "guests", "attention",
   "unfiled", "moved", "since_yesterday", "invitation", "meeting_prep", "meeting_capture", "quiet_promise", "date_reminder", "answer",
-  "area", "pattern", "terms", "project_ending", "restore",
+  "area", "pattern", "terms", "project_ending", "endings", "restore",
 ];
 
 // U4 P130 (U4-0b): every kind of line, with none of its optional parts (no change, no project, no person, no date, no items),

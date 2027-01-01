@@ -255,6 +255,88 @@ def test_an_offer_is_kept_on_the_weeks_record_never_as_confirmed_goals_and_the_b
     )
 
 
+def test_what_is_offered_follows_the_to_dos_it_was_made_from(env):
+    """A goal whose to-do was finished, or moved past the week, is no longer offered; one whose to-do was reworded is
+    offered in the new words, its side still known once confirmed; and a time is written on the person's clock."""
+    ws, cfg, store = env
+    cfg = ws.config(env={"THIMBLEBY__UI__TIME_FORMAT": "12h"})
+    errands, proposal = errands_and_a_proposal(env)
+    case = todo(store, cfg, "Close the case with the supplier", day(2))
+    call = meeting(store, "Call about the hall", day(3))
+    wanted = [
+        {"words": "Finish the board proposal", "source": proposal},
+        {"words": "Clear the Monday errands", "source": errands[0]},
+        {"words": "Get the supplier case closed", "source": case},
+        {"words": "Be ready for the 14:00 call", "source": call},
+    ]
+    set_responder(lambda task: answer(wanted))
+    run(env, week_goals.ask(store, cfg, NOW))
+
+    def offered():
+        goals = brief.build(ws, store, cfg, NOW, "monday").goals
+        return goals.offer, goals.proposed
+
+    def change(kind, record_id, **fields):
+        with store.transaction() as tx:
+            tx.update(kind, record_id, fields, _W, read_version=tx.get(kind, record_id).version)
+
+    assert offered()[1] == [g["words"].replace("14:00", "2:00 PM") for g in wanted]
+    change("action", errands[0], status="done")
+    change("action", case, text="Ask the supplier for a new date")
+    state, words = offered()
+    assert state == "offered" and "Clear the Monday errands" not in words
+    assert words[:2] == ["Finish the board proposal", "Ask the supplier for a new date"]
+    view = store.read()
+    placed = week_plan._from_record(view, cfg, plan_of(env))
+    assert placed[week_plan._words_key("Ask the supplier for a new date")] == case
+    change("action", proposal, due=day(30))
+    change("action", case, status="dropped")
+    change("event", call, cancelled=True)
+    goals = brief.build(ws, store, cfg, NOW, "monday").goals
+    assert (goals.offer, goals.proposed, goals.can_offer) == ("over", [], True)
+
+
+def test_a_goal_says_what_became_of_its_to_do(env):
+    """S-3155: an offered goal whose to-do moved within the week says the new day and not the old one in its words; one
+    the person confirmed stays theirs, word for word, and says that its to-do moved, was finished or was dropped."""
+    ws, cfg, store = env
+    plan, hall, case = (
+        todo(store, cfg, text, day(n))
+        for text, n in (("Receive the floor plan", 2), ("Book the hall", 2), ("Close the case", 3))
+    )
+    wanted = [
+        {"words": "Receive the floor plan by Wednesday", "source": plan},
+        {"words": "Get the hall booked", "source": hall},
+        {"words": "Get the supplier case closed", "source": case},
+    ]
+    set_responder(lambda task: answer(wanted))
+    run(env, week_goals.ask(store, cfg, NOW))
+
+    def goals():
+        return brief.build(ws, store, cfg, NOW, "monday").goals
+
+    def change(record_id, **fields):
+        with store.transaction() as tx:
+            tx.update("action", record_id, fields, _W, read_version=tx.get("action", record_id).version)
+
+    assert goals().changed == {}
+    change(plan, due=day(4))
+    offered = goals()
+    assert offered.proposed[0] == "Receive the floor plan"
+    assert {w: (c.state, c.day.isoformat()) for w, c in offered.changed.items()} == {
+        "Receive the floor plan": ("moved", day(4))
+    }
+    change(plan, due=day(2))
+    words = [g["words"] for g in wanted]
+    week_plan.set_goals(store, cfg, words, NOW)
+    change(plan, due=day(4))
+    change(hall, status="done")
+    change(case, status="dropped")
+    kept = goals()
+    assert kept.goals == words
+    assert {w: c.state for w, c in kept.changed.items()} == dict(zip(words, ("moved", "done", "dropped"), strict=True))
+
+
 def test_an_offer_of_none_is_an_offer_the_briefing_says_so(env):
     ws, cfg, store = env
     errands_and_a_proposal(env)

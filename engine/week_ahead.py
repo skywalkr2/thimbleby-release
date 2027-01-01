@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from engine import dated_facts, routines, sides, week_plan
+from engine import dated_facts, promises, routines, sides, week_plan
 from engine.action_reads import open_only
 from engine.blocked import standing_hold
 from engine.facts import superseded_by
@@ -212,7 +212,7 @@ def _action_items(store: Any, cfg: Any, now: datetime, first: date, last: date) 
         mine = pm is not None and any(o.get("person") == pm for o in d.get("owners") or [])
         if not mine and pm not in (d.get("promised_to") or []):
             continue
-        who = "" if mine else "promised to you"
+        who = "" if mine else "promised to you" if promises.promised(d) else "for you"
         found.append(Item(a.id, "task", day, None, _one_line(d["text"]), who, d.get("trust") == "untrusted"))
     return found
 

@@ -710,6 +710,43 @@ def test_the_short_summer_months_and_the_end_of_a_month_or_a_day_are_read(phrase
     assert (result.start, result.end, result.time, result.exact) == (day, day, at, exact)
 
 
+@pytest.mark.parametrize(
+    ("phrase", "day"),
+    [
+        ("before the end of the week", date(2026, 11, 6)),
+        ("before end of week", date(2026, 11, 6)),
+        ("before the end of this week", date(2026, 11, 6)),
+        ("by the end of this week", date(2026, 11, 6)),
+        ("before the end of next week", date(2026, 11, 13)),
+        ("before the weekend", date(2026, 11, 6)),
+        ("before next week", date(2026, 11, 6)),
+        ("before the end of the month", date(2026, 11, 30)),
+        ("before the end of next month", date(2026, 12, 31)),
+        ("before the end of the year", date(2026, 12, 31)),
+        ("before the end of tomorrow", date(2026, 11, 5)),
+        ("before the end fo the bloody week", date(2026, 11, 6)),
+        ("by the very end of teh month", date(2026, 11, 30)),
+        ("by damn Friday", date(2026, 11, 6)),
+    ],
+)
+def test_before_the_end_of_a_week_a_month_or_a_year_is_its_last_day_whatever_word_adds_force(phrase, day):
+    result = resolve(phrase, RECEIVED, ZONE)
+    assert (result.start, result.end, result.exact) == (day, day, True)
+
+
+@pytest.mark.parametrize("said", [date(2026, 11, 7), date(2026, 11, 8)])
+def test_before_next_week_said_on_a_weekend_is_that_weekend_and_is_checked(said):
+    result = resolve("before next week", datetime.combine(said, time(15), ZONE), ZONE)
+    assert (result.start, result.end, result.exact) == (date(2026, 11, 8), date(2026, 11, 8), False)
+
+
+@pytest.mark.parametrize(
+    "phrase", ["before the end of the meeting", "before the end of the tax year", "before the end of the third week"]
+)
+def test_the_end_of_something_else_names_no_day(phrase):
+    assert resolve(phrase, RECEIVED, ZONE).start is None
+
+
 def test_the_short_summer_months_are_found_in_running_text():
     from engine.due_phrases import date_phrases
 

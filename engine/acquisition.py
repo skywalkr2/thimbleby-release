@@ -132,6 +132,8 @@ class SourceProgress:
     #: Why work of the first window (what is read for the days now) is held, and until when; for a hold on a request
     #: or an AI account, which one (see `item`). None when none of it is held. Older mail's hold is `held_reason`.
     first_hold: str | None = None
+    #: Whether the person answered "not now" to how far back to read: the older mail that waits is no news then.
+    put_off: bool = False
     first_hold_until: str | None = None
     first_hold_item: str | None = None
     #: How many requests of the first window are held by a wait that carries on by itself (a spending limit, a paused
@@ -397,7 +399,7 @@ class _Reads:
 
 
 def _source_progress(store: Any, cfg: Any, source: Any, now: datetime, reads: _Reads) -> SourceProgress:
-    from engine import watch
+    from engine import source_intake, watch
 
     view = reads.view
     progress = SourceProgress(source.id, source.label or source.id)
@@ -504,6 +506,7 @@ def _source_progress(store: Any, cfg: Any, source: Any, now: datetime, reads: _R
     first_why = next((r for r in _PRIORITY if r in first_held), None)
     if first_why is not None:
         progress.first_hold = first_why
+        progress.put_off = first_why == CHOICE and source_intake.full_read_later(cfg, store, source)
         progress.first_hold_until = first_held[first_why].isoformat() if first_held[first_why] else None
         progress.first_hold_item = {BLOCKED: first_blocker, PAUSE: first_paused}.get(first_why)
     latest = reads.latest.get(source.id)
@@ -666,14 +669,15 @@ _PERSON_HOLDS = (CHOICE, GO, BLOCKED, PAUSE)
 def unworked(progress: SourceProgress) -> int:
     """Items read from the source for the days now and not yet processed, never older mail's."""
     c = progress.first_window
-    return c.waiting + c.running + c.held
+    return c.waiting + c.running + (0 if progress.put_off else c.held)
 
 
 def today_status(progress: SourceProgress) -> tuple[str, str | None, str | None, str | None]:
     """How the source stands for the day (one of `brief_coverage.STATUSES`), with why, until when and the item to open.
     The one judgment the Morning brief and the header both tell. Only the latest check and the work of the first window
-    count; a hold on older mail does not. One failed check soon after a good read is no gap: the next one is due."""
-    hold = progress.first_hold
+    count; a hold on older mail does not, nor what the person put off. One failed check soon after a good read is no
+    gap: the next one is due."""
+    hold = None if progress.put_off else progress.first_hold
     if hold in _PERSON_HOLDS:
         return "needs_action", hold, progress.first_hold_until, progress.first_hold_item
     if progress.read_state == "failed":

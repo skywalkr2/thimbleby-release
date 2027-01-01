@@ -45,6 +45,7 @@ BOUND_KINDS = frozenset(
         "follow-on",
         "read-arrival",
         "guess-fit",
+        "tidy-facts",
         "learn-correction",
         "side-draft",
         "offer-draft",
