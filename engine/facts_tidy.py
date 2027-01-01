@@ -16,7 +16,7 @@ Handled for you with its Undo; nothing waits for the person.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import date, datetime
 from typing import Any
@@ -29,6 +29,8 @@ from engine.untrusted import neutralize
 
 #: The most facts one request lists; a project with more likely repeats has them in further requests.
 MOST_LISTED = 60
+#: How many facts are read between two moments where a screen may go first.
+_AT_A_TIME = 50
 #: What a request says that ended with nothing brought together. It is no row on any list.
 NOTHING_TWICE = "Nothing on file is there twice."
 GONE = "The facts this was about have changed since."
@@ -40,17 +42,22 @@ _ENGINE = WriteContext(actor="engine", trust="trusted", op="facts_tidy.queue")
 # ---- which facts may say the same ------------------------------------------------------------------------------------
 
 
-def groups(store: Any, cfg: Any, among: frozenset[str] | None = None) -> list[list[Any]]:
+def groups(
+    store: Any, cfg: Any, among: frozenset[str] | None = None, give_way: Callable[[], None] = lambda: None
+) -> list[list[Any]]:
     """The facts on file that may say the same thing, in groups, each with the one that would stay first: in one
     project and on one side, none replaced or holding a secret, with most of their words alike, and with no day, number,
-    amount or address that differs. `among` looks only at these facts. Of the person's own facts a group has one."""
+    amount or address that differs. `among` looks only at these facts. Of the person's own facts a group has one.
+    A year's facts take a while, so `give_way` is called all along: a screen that asks for something goes first."""
     view = store.read()
     on_file = view.list("fact")
     gone = facts.replaced_ids(on_file) | fact_join.secret_ids(store, cfg)
     pm = cfg.workspace.user.person
     near: dict[tuple[Any, ...], list[Any]] = defaultdict(list)
     said: dict[str, same_order.Said] = {}
-    for fact in on_file:
+    for n, fact in enumerate(on_file):
+        if n % _AT_A_TIME == 0:
+            give_way()
         if fact.id not in gone and (among is None or fact.id in among):
             stated = fact_join.stated(fact.data["text"], cfg)
             said[fact.id] = same_order.says(fact.data["text"], cfg)
@@ -59,11 +66,12 @@ def groups(store: Any, cfg: Any, among: frozenset[str] | None = None) -> list[li
     found: list[list[Any]] = []
     for together in near.values():
         alike: dict[str, set[str]] = defaultdict(set)
-        for a, b in same_order.alike_pairs({f.id: said[f.id] for f in together}):
+        for a, b in same_order.alike_pairs({f.id: said[f.id] for f in together}, give_way):
             alike[a].add(b)
             alike[b].add(a)
         left = fact_join.in_order(view, [f for f in together if f.id in alike], pm)
         while left:
+            give_way()
             first, *rest = left
             own, where = fact_join.persons(view, first, pm), fact_join.home(view, cfg, first)
             group = [first]
@@ -90,7 +98,7 @@ def looked(view: Any) -> bool:
     return bool(view.find("request", {"task": TASK}))
 
 
-def queue(store: Any, cfg: Any, now: datetime) -> list[str]:
+def queue(store: Any, cfg: Any, now: datetime, give_way: Callable[[], None] = lambda: None) -> list[str]:
     """Make the look, once per workspace: one request for each project with likely repeats, or one that is done already
     when there are none. Returns the ids of the requests that wait for the assistant."""
     from engine.dispatcher import person_is_set
@@ -99,7 +107,7 @@ def queue(store: Any, cfg: Any, now: datetime) -> list[str]:
         return []
     by_home: dict[tuple[Any, ...], list[list[Any]]] = defaultdict(list)
     view = store.read()
-    for group in groups(store, cfg):
+    for group in groups(store, cfg, give_way=give_way):
         project = group[0].data.get("project")
         by_home[project or "", tuple(sorted(fact_join.home(view, cfg, group[0])))].append(group)
     made = []

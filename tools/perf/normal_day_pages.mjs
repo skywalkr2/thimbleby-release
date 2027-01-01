@@ -7,8 +7,9 @@
 // back to Today. Commands come as JSON lines on stdin, each with an `id`; each is answered by one JSON line with the
 // same `id`. It reports numbers and changes nothing in the app but what the commands do.
 //
-//   {"cmd":"save","text":T}            go to the to-dos screen, type T into its add box and press Enter; ms until T shows
-//                                      in its list; then take it back (Undo) and return to Today (not timed)
+//   {"cmd":"save","text":T}            go to the to-dos screen, type T into its add box and press Enter; ms until the page
+//                                      says T was added and its list counts one more (a long list comes in pages, so the row
+//                                      itself may stand on a later one); then take it back (Undo) and return to Today (not timed)
 //   {"cmd":"refresh","text":T,...}     add a to-do over the API (a second client) due today; ms until Today counts it,
 //                                      then take it back (Undo) and wait for the list to drop it
 //   {"cmd":"quiet","ms":N}             wait until the page has had no read out and none answered for N ms
@@ -61,7 +62,7 @@ async function open(hash) {
   });
   await page.goto(`${base}/?token=e2e-token#${hash}`);
   await page.waitForFunction((h) => document.getElementById("main")?.getAttribute("data-ready") === `#${h}`, hash, { timeout: 300000 });
-  return { page, log, changes, inflight: () => started.size };
+  return { page, log, changes, forget: () => started.clear(), out: () => [...started.keys()].map((r) => `${r.method()} ${new URL(r.url()).pathname}`) };
 }
 
 const today = await open("today");
@@ -73,7 +74,10 @@ async function pickSide(page, which) {
   await page.locator("[data-side-done]").first().click();
   await page.waitForFunction(() => !document.querySelector("[role=dialog]"), undefined, { timeout: 30000 });
 }
-const shows = (page, text) => page.waitForFunction((t) => (document.getElementById("main")?.innerText ?? "").includes(t), text, { timeout: 120000, polling: "raf" });
+// What the to-dos tab counts: every open to-do of the list, whichever page of it shows. Above 99 the whole number is in the tab's own name.
+const TAB = "[data-open-items] button[aria-pressed=true]";
+const listed = (tab) => { const found = document.querySelector(tab); return Number((found?.getAttribute("aria-label") ?? found?.innerText ?? "").replace(/\D/g, "")); };
+const shows = (page, text, before) => page.waitForFunction(([t, tab, n]) => { const found = document.querySelector(tab); return document.body.innerText.includes(t) && Number((found?.getAttribute("aria-label") ?? found?.innerText ?? "").replace(/\D/g, "")) > n; }, [text, TAB, before], { timeout: 120000, polling: "raf" });
 
 // The number of open to-dos Today says under its lines. A year's Today has no room for one more to-do due today (the brief
 // lists a few of them), so the count is what a new one changes on every such page.
@@ -97,7 +101,10 @@ const commands = {
     // is put back to every side afterwards.
     await pickSide(page, ":not([data-side-option=all])");
     const input = page.locator("[data-inline-add] input");
+    // Typing a line takes a person longer than the page takes to read what it opened with, and the count is the list's own then.
+    for (const stop = Date.now() + 10000; today.out().length && Date.now() < stop; ) await new Promise((d) => setTimeout(d, 50));
     await input.fill(text);
+    const before = await page.evaluate(listed, TAB);
     // When the save's own answer arrived, so the figure splits into the save and the page's reads after it.
     let answeredAt = null;
     const answered = page
@@ -108,7 +115,7 @@ const commands = {
     await input.press("Enter");
     let end = null;
     try {
-      await shows(page, text);
+      await shows(page, text, before);
       end = Date.now();
     } catch (e) {
       end = null;
@@ -145,6 +152,7 @@ const commands = {
   },
   async resign() {
     const t0 = Date.now();
+    today.forget(); // what the page left behind had asked for is nobody's any more
     await today.page.goto(`${base}/?token=e2e-token#today`);
     await ready(today.page, "today");
     return { start: t0, end: Date.now() };
@@ -154,8 +162,8 @@ const commands = {
     for (;;) {
       const now = Date.now();
       const last = Math.max(0, ...today.log.map((r) => r.end).slice(-40));
-      if (today.inflight() === 0 && now - last >= ms) return { waited: true };
-      if (now > stop) return { waited: false };
+      if (today.out().length === 0 && now - last >= ms) return { waited: true };
+      if (now > stop) return { waited: false, out: today.out() };
       await new Promise((d) => setTimeout(d, 100));
     }
   },

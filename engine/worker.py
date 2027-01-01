@@ -2259,7 +2259,7 @@ class Worker:
 
         if self._facts_looked:
             return []
-        made = facts_tidy.queue(self.store, self.cfg, self.now())
+        made = facts_tidy.queue(self.store, self.cfg, self.now(), lambda: self._screens_first(asked=True))
         self._facts_looked = facts_tidy.looked(self.store.read())
         if made:
             self.events.wrote()

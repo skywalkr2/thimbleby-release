@@ -66,7 +66,8 @@ test("S-1136, S-1137: a command-line account added in setup is ready on every sc
   const row = main.getByText("Your AI account", { exact: true });
   await expect(row).toBeVisible(LOADED);
   const summary = (await main.innerText()).replace(/\s+/g, " ");
-  expect(summary).toMatch(/Your AI account Done/);
+  // The page names the account between the step and its state.
+  expect(summary).toMatch(/Your AI account Another command-line agent[^.]* Done Mail and calendar/);
   expect(summary).not.toMatch(/Your AI account Skipped|no AI account yet/);
   await main.getByRole("button", { name: "Go to Today" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible(LOADED);
@@ -83,7 +84,7 @@ test("S-1136, S-1137: a command-line account added in setup is ready on every sc
   const guideMain = page.locator("main");
   await expect(guideMain.getByRole("heading", { name: "Where things stand" })).toBeVisible(LOADED);
   const guideWords = (await guideMain.innerText()).replace(/\s+/g, " ");
-  expect(guideWords).toMatch(/Your AI account Done/);
+  expect(guideWords).toMatch(/Your AI account Another command-line agent[^.]* Done Mail and calendar/);
   expect(guideWords).not.toMatch(/Your AI account Skipped|no AI account yet/);
   await guideMain.getByRole("button", { name: "Go to Today" }).click();
   await expect(page.locator('[data-queue-line="work_access"]')).toBeVisible(LOADED);

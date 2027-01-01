@@ -109,10 +109,12 @@ def _copy_prepared_workspaces() -> None:
     written back. The first one for a template (and git setting) is made for real; later ones are copies of its folder.
     The template's files are part of the key, so a test that changes the template gets a new one. So is the minute it
     is made in: loading stamps every record's ledger entry with the time, which decides when each was made, so a test
-    that moves the date (or runs later) gets a workspace stamped at its own time, never a copy from another clock. A
-    copy is used only when its making is not later than the clock that asks, so nothing in it is stamped after now
-    (a clock frozen earlier in the same minute gets one made afresh)."""
+    that moves the date (or runs later) gets a workspace stamped at its own time, never a copy from another clock; and
+    so is the app's version, which a workspace notes as the one it was made by, so a test that runs as another version
+    leaves nothing to the others. A copy is used only when its making is not later than the clock that asks, so nothing
+    in it is stamped after now (a clock frozen earlier in the same minute gets one made afresh)."""
     import engine.workspace as module
+    from engine import update_offer
 
     # Git may run its upkeep in the background after a commit, changing files under .git while a prepared folder is
     # copied; tests turn that upkeep off so a copy never races it.
@@ -168,7 +170,15 @@ def _copy_prepared_workspaces() -> None:
             return original(path, template=template, git=git, history=history, leave_out_unloaded=leave_out_unloaded)
         now = datetime.now(UTC)
         minute = now.replace(second=0, microsecond=0)
-        key = (Path(template).resolve(), git, history, leave_out_unloaded, template_files(Path(template)), minute)
+        key = (
+            Path(template).resolve(),
+            git,
+            history,
+            leave_out_unloaded,
+            template_files(Path(template)),
+            minute,
+            update_offer.current_version(),
+        )
         if key not in prepared or prepared[key][1] > now:
             prepared[key] = (
                 original(

@@ -20,7 +20,8 @@ const unfold = async (page: Page) => {
   if ((await toggle.count()) > 0) await toggle.click();
 };
 
-/** What the card measures: its width, its sentence's and its gap's lines, and where each line's day starts. */
+/** What the card measures: its width, its sentence's and its gap's lines, and where each line's words and day start. The week's
+ *  goals are a list with bullets, set in on purpose. */
 const measure = (page: Page) =>
   card(page).evaluate((el) => {
     const lines = (node: Element | null) => (node ? Math.round(node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight)) : 0);
@@ -30,7 +31,7 @@ const measure = (page: Page) =>
       sentence: lines(el.querySelector("[data-brief-sentence] > :first-child")),
       gap: lines(el.querySelector("[data-brief-gap] span")),
       days: [...new Set(Array.from(el.querySelectorAll("[data-section] li [data-line-meta]")).map((x) => left(x.parentElement as Element)))],
-      words: [...new Set(Array.from(el.querySelectorAll("[data-section] li > :first-child")).map(left))],
+      words: [...new Set(Array.from(el.querySelectorAll("[data-section] li[data-line] > :first-child")).map(left))],
       text: el.textContent ?? "",
     };
   });

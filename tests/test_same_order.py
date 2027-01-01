@@ -398,7 +398,7 @@ def test_a_repeat_never_keeps_words_with_another_sides_fact_or_a_fact_that_is_no
     assert not store.read().get("fact", fact.id).data["more_evidence"]
 
 
-def test_looking_only_where_a_rare_word_is_shared_misses_no_likely_pair():
+def test_counting_shared_beginnings_first_misses_no_likely_pair():
     """Held against every pair compared one by one, over made-up words with longer forms of them."""
     import random
 

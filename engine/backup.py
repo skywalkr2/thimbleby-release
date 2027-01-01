@@ -36,7 +36,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from engine import backup_crypto, update_offer
+from engine import backup_crypto, update_offer, whats_new
 from engine.config import Config, ConfigError, load_config
 from engine.config.schema import FILES, BackupSettings
 from engine.folders import remove as remove_folder
@@ -876,6 +876,8 @@ def _write_copy(
         owner = workspace_id(ws)
         # Said first, so a copy that stops midway is known to be this workspace's and no other's.
         kind = {"kind": BEFORE} if before else {}
+        if seen := whats_new.last_seen(ws):
+            kind["seen"] = seen  # so a restored workspace doesn't open with news the person has read
         write_whole(building / ORIGIN, json.dumps({"workspace": owner, "place": place_id(ws), **kind}) + "\n")
         if secret is None:
             _copy(ws, building)
@@ -1623,6 +1625,7 @@ def _restore(
         # for its own.
         write_whole(ws.private_dir / PLACE_FILE, f"restored from {from_copy or source}\n")
         write_whole(ws.private_dir / RESTORED_FILE, f"restored from {from_copy or source}\n")
+    whats_new.carry_over(ws, _origin(from_copy or source).get("seen"))
     write_whole(target / ".gitignore", WORKSPACE_GITIGNORE)
     # The records are never locked behind a settings file: one that doesn't load is kept aside and said.
     aside = set_aside_unusable(ws.config_dir)

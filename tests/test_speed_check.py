@@ -114,3 +114,15 @@ def test_a_measurement_that_stops_fails_the_check(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr(speed_check.subprocess, "run", stopped)
     assert speed_check.run(tmp_path, 8890, None) == 1
     assert "stopped with exit code 1" in capsys.readouterr().out
+
+
+def test_an_app_that_stood_still_between_the_samples_fails(tmp_path):
+    def asked(*rows):
+        kept = [{"method": "GET", "path": path, "seconds": seconds} for path, seconds in rows]
+        (tmp_path / "requests.jsonl").write_text("".join(json.dumps(r) + "\n" for r in kept), encoding="utf-8")
+        return speed_check.longest_answer(tmp_path)
+
+    assert speed_check.longest_answer(tmp_path).why  # nothing kept is no pass
+    assert asked(("/api/events", 1790.0), ("/api/status", 1.2)).why == ""
+    found = asked(("/api/events", 1790.0), ("/api/status", 1.2), ("/api/brief?form=monday", 158.0))
+    assert found.why == "1 of 2 requests took longer" and "158.0 s, GET /api/brief " in found.line

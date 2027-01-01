@@ -203,6 +203,20 @@ def page(ws: Any) -> str | None:
     return None
 
 
+def last_seen(ws: Any) -> str | None:
+    """The newest version whose highlights the person has seen, as a backup says it; none when nothing says so."""
+    seen = _seen(ws)
+    return None if seen is None else str(seen)
+
+
+def carry_over(ws: Any, seen: object) -> None:
+    """A workspace was restored from a copy that says what the person had seen, so only what is newer is news to them.
+    A version after the running one, or what isn't a version, says nothing."""
+    before, now = _version(seen), _version(running())
+    if before is not None and now is not None and before <= now:
+        _write(ws, str(before))
+
+
 def start_new(ws: Any) -> None:
     """A workspace was just made: whoever made it starts with this version, so nothing in it is news to them."""
     if _version(running()) is not None:

@@ -504,11 +504,12 @@ test.describe.serial("journeys", () => {
     }
 
     // 6. Drop, on an action that is no longer needed: it asks why, leaves the list at once, and Undo puts it back.
-    const agenda = "I will print the agenda.";
-    // A to-do with no date is listed under Needs a date with a date picker and no menu, so the answer gives it its day. A day
-    // already past is not taken from the assistant, so it is one ahead of the run's.
+    // A to-do with no day, or with one its words don't say, is listed under Needs a date, so the note says the day. A day already past
+    // is not taken from the assistant, so it is one ahead of the run's.
     const nextWeek = new Date(new Date(momentAt).getTime() + 7 * 86_400_000).toISOString().slice(0, 10);
-    await script("I will print the agenda", [{ op: "action.add", text: "Print the agenda.", owners: ["me"], due: nextWeek, evidence: { quote: agenda } }]);
+    const inWords = new Date(`${nextWeek}T00:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
+    const agenda = `I will print the agenda by ${inWords}.`;
+    await script("I will print the agenda", [{ op: "action.add", text: "Print the agenda.", owners: ["me"], due: nextWeek, due_words: `by ${inWords}`, evidence: { quote: agenda } }]);
     row = await handIn(agenda);
     // The to-do is in To-dos and questions, its one home.
     await openView(page, "To-dos and questions");

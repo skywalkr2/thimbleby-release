@@ -41,11 +41,17 @@ def _gives_no_day(op: Any) -> bool:
     return not (op.due or said or op.reply_owed)
 
 
-def dated(view: Any, ops: list[Any]) -> list[Any]:
-    """The to-dos from messages that have a day, which an earlier bill's is one of; none when every new to-do in these
-    ops has a day of its own. Read before the store is locked for writing, so a big workspace doesn't wait for it."""
-    if not any(op.op == "action.add" and _gives_no_day(op) for op in ops):
-        return []
+def _may_take_one(cfg: Any, op: Any) -> bool:
+    """Whether a to-do is one the rule is about: it pays something, and no day came with it."""
+    return _gives_no_day(op) and same_payment.of_a_payment(cfg, op.text)
+
+
+def dated(view: Any, cfg: Any, ops: list[Any]) -> list[Any] | None:
+    """The to-dos from messages that have a day, which an earlier bill's is one of; None, and nothing read, when no new
+    to-do in these ops pays something without a day of its own. Read before the store is locked for writing, so a big
+    workspace doesn't wait for it."""
+    if not any(op.op == "action.add" and _may_take_one(cfg, op) for op in ops):
+        return None
     held = [a for a in view.shared_list("action") if a.data.get("due") and a.data.get("source")]
     return [a for a in held if not a.data.get("reply_owed")]
 
@@ -73,7 +79,7 @@ def as_last_time(view: Any, ctx: Any, op: Any, source: str | None, sides: Any, t
     """The day for a to-do that an input gives none, as the same bill's last one had it. None when there is no such
     bill of this sender's, when that one's day is still to come (then this message is about the same month), when the
     message states a day itself, and for a to-do that pays nothing: other work doesn't come round on the same day."""
-    if source is None or not _gives_no_day(op) or not same_payment.of_a_payment(ctx.cfg, op.text):
+    if source is None or not _may_take_one(ctx.cfg, op):
         return None
     if _says_a_day(ctx, today):
         return None
@@ -83,7 +89,7 @@ def as_last_time(view: Any, ctx: Any, op: Any, source: str | None, sides: Any, t
     mine = provenance.own_items(view, ctx.cfg, sides)
     earlier = [
         each
-        for each in (ctx.earlier_dated if ctx.earlier_dated is not None else dated(view, [op]))
+        for each in (ctx.earlier_dated if ctx.earlier_dated is not None else dated(view, ctx.cfg, [op]))
         if each.data["source"] != source
         and _bill(str(each.data.get("text") or "")) == bill
         and mine(each)

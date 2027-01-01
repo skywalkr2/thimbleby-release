@@ -105,8 +105,8 @@ async function learnedToday(
     expect(posted).toHaveLength(1);
     expect(posted[0].path).toMatch(/\/api\/knowledge\/GLOSS-1\/wrong$/);
     expect(posted[0].body).toEqual({ read_version: 2 });
-    // Its place holds one box, with the cursor in it; what is typed then stands there (S-2847).
-    const box = rows.nth(0).getByRole("textbox", { name: /What's right instead\?/ });
+    // Its place holds one box, with the cursor in it, which asks what the word means (S-3129); what is typed then stands there (S-2847).
+    const box = rows.nth(0).getByRole("textbox", { name: /What does it mean\?/ });
     await expect(box).toBeFocused();
     await expect(rows.nth(0)).toContainText("No longer used: GOFO");
     await page.screenshot({ path: test.info().outputPath("box.png") });

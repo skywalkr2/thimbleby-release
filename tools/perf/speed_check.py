@@ -35,6 +35,8 @@ SLOWEST_ROOM = 2.0
 FEWEST = 12
 #: What one run takes: 25 openings (the first after the start is told apart) and 20 saves.
 TAKE = "launch=25,save=20"
+#: The longest any one request may take, in seconds: past it the app had stopped answering, however good the samples.
+LONGEST_ANSWER_S = 20
 #: The longest the samples after the first openings may take, in minutes, and the wait for the worker before them.
 MAX_MINUTES = 30
 WORKER_WAIT_S = 60
@@ -114,6 +116,21 @@ def judge(summary: dict[str, Any], paths: tuple[Waited, ...] = PATHS) -> list[Ve
     return out
 
 
+def longest_answer(out: Path) -> Verdict:
+    """The request that took longest in the whole run, whatever the app was doing besides. The samples alone don't show
+    an app that stands still between them. The live stream is open for as long as the page is, so it isn't one."""
+    name, rows = "The longest answer", []
+    if (kept := out / "requests.jsonl").is_file():
+        rows = [json.loads(line) for line in kept.read_text(encoding="utf-8").splitlines()]
+    asked = [row for row in rows if not row["path"].startswith("/api/events")]
+    if not asked:
+        return Verdict(name, "not measured", "it was not measured")
+    slow = max(asked, key=lambda row: row["seconds"])
+    said = f"{slow['seconds']:.1f} s, {slow['method']} {slow['path'].partition('?')[0]} (at most {LONGEST_ANSWER_S} s)"
+    over = sum(row["seconds"] > LONGEST_ANSWER_S for row in asked)
+    return Verdict(name, said, f"{over} of {len(asked)} requests took longer" if over else "")
+
+
 def report(verdicts: list[Verdict], annotate: bool = False) -> tuple[list[str], int]:
     """The lines to print and the exit code: every path's figures, then one line for each path that fails."""
     lines = [f"{'FAILED' if v.why else 'ok':<7} {v.name}: {v.line}" for v in verdicts]
@@ -141,7 +158,7 @@ def run(out: Path, port: int, seeded: Path | None) -> int:
         return 1
     about = json.loads((out / "run.json").read_text(encoding="utf-8"))
     print(f"A year of use, {about['cores']} cores, load {about['load_start'][0]:.1f} at the start. Files: {out}")
-    lines, code = report(judge(summarise(out)), annotate=bool(os.environ.get("GITHUB_ACTIONS")))
+    lines, code = report([*judge(summarise(out)), longest_answer(out)], annotate=bool(os.environ.get("GITHUB_ACTIONS")))
     print("\n".join(lines))
     return code
 

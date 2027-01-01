@@ -579,3 +579,13 @@ def test_a_reached_spending_limit_holds_the_look_with_no_call_and_says_why(env):
     held = store.read().get("request", request).data
     assert not asked and held["state"] not in ("done", "running") and held["waiting"] and held["cause"]
     assert facts_tidy.queue(store, cfg, NOW) == [], "waiting for the limit is no reason to look again"
+
+
+def test_the_look_over_many_facts_lets_a_screen_go_first_all_along(env):
+    """One long step of plain computing holds up every screen that asks for something, so it stops for them often."""
+    _, cfg, store = env
+    for n in range(2 * facts_tidy._AT_A_TIME):
+        on_file(store, f"The {chr(97 + n % 26)}{chr(97 + n // 26)} music stand is in the hall.", key=f"k{n}")
+    went = []
+    facts_tidy.groups(store, cfg, give_way=lambda: went.append(1))
+    assert len(went) >= 4  # twice while they are read, and twice while they are held against each other

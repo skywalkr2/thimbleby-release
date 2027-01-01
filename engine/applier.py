@@ -730,7 +730,7 @@ def _checked(cs: ChangesetIn, ctx: Context) -> list[Problem]:
     leap = _leap_day_without_year(cs, ctx) + _away_span_too_long(cs, ctx)
     cs = endings.wind_down(restatements(with_years(cs, ctx), ctx), ctx)
     given = cs
-    ctx.earlier_dated = bill_days.dated(ctx.store.read(), cs.ops)
+    ctx.earlier_dated = bill_days.dated(ctx.store.read(), ctx.cfg, cs.ops)
     problems, cs, made, changed, waiting = _validate_in_order(cs, ctx)
     ctx.made = made
     problems += _required_ops(cs, ctx)

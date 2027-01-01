@@ -281,3 +281,27 @@ def test_the_release_page_is_the_running_versions_or_none(tmp_path, at):
     assert whats_new.page(ws) == PAGE  # the last look found this version before it was installed by hand
     at("0.3.0")
     assert whats_new.page(ws) is None
+
+
+@pytest.mark.parametrize("secret", [None, "a-key-made-up-for-this-test"])
+def test_a_restored_workspace_shows_only_what_is_newer_than_what_its_person_had_seen(tmp_path, at, secret):
+    from engine import backup
+
+    def copy_of(ws, name):
+        (tmp_path / name).mkdir()
+        backup._write_copy(ws, tmp_path / name, "2026-12-01", secret, 3)
+        [made] = (tmp_path / name).iterdir()
+        return backup.restore_backup(made, tmp_path / f"{name}-restored", secret).workspace
+
+    at("0.4.0")
+    ws = init_workspace(tmp_path / "ws", git=False)
+    assert shown(copy_of(ws, "same")) == [], "read before the backup, so it isn't news after it"
+    at("0.2.0")
+    earlier = init_workspace(tmp_path / "earlier", git=False)
+    held = copy_of(earlier, "held")
+    at("0.4.0")
+    assert shown(held) == ["0.4.0"], "a version that came after the backup is news"
+    # A copy that names a version after this one, or none, says nothing.
+    whats_new.carry_over(held, "9.0.0")
+    whats_new.carry_over(held, None)
+    assert shown(held) == ["0.4.0"]

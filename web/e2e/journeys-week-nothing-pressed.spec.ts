@@ -234,7 +234,7 @@ test.describe.serial("journey: a week with nothing pressed", () => {
       await expect(group).toContainText(`${about} questions about who people are`, LOADED);
       await expect(opened.locator('[data-queue-line="whose"]')).toHaveCount(0);
       await group.getByRole("button", { name: "Show all", exact: true }).click();
-      const more = opened.getByRole("button", { name: /^Show \d+ more$/ });
+      const more = opened.getByRole("button", { name: /^Show \d+ more\b/ });
       if (await more.isVisible()) await more.click();
       for (const line of questions) await expect(opened.locator(`[data-queue-line="${line.kind}"]`), `day ${day}: a line for each question`).toHaveCount(last.filter((l) => l.kind === line.kind).length, LOADED);
       await nothingToApprove(opened);

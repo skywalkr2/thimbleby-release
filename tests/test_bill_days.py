@@ -160,3 +160,20 @@ def test_the_day_a_mail_was_sent_or_its_statement_made_is_not_the_day_to_pay(tmp
     bill = "Pay the Harbor Bank December card"
     _, data = statement(box, "dec", "Harbor Bank card", days=30, body=body, text=bill, read=read)
     assert (data["due"], data["due_check"]) == ("2026-12-12", True)
+
+
+def test_only_a_payment_with_no_day_reads_the_earlier_to_dos(workspace):
+    """Every to-do added asks this, and a year's to-dos take a good part of a second to read."""
+    from types import SimpleNamespace
+
+    from engine.bill_days import dated
+
+    cfg = workspace.config(env={})
+    read = []
+    view = SimpleNamespace(shared_list=lambda kind: read.append(kind) or [])
+
+    def add(text, due=None):
+        return SimpleNamespace(op="action.add", text=text, due=due, due_words=None, waiting_for=None, reply_owed=None)
+
+    assert dated(view, cfg, [add("Check the proof"), add("Pay the card bill", "2026-10-09")]) is None and read == []
+    assert dated(view, cfg, [add("Check the proof"), add("Pay the card bill")]) == [] and read == ["action"]

@@ -13,8 +13,8 @@ Plain functions over what is stored; nothing here calls AI."""
 from __future__ import annotations
 
 import re
-from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Iterable, Mapping
 from functools import lru_cache
 from math import ceil
 from typing import Any
@@ -191,20 +191,29 @@ def alike(a: Said, b: Said) -> float:
     return share if share >= _LIKELY else 0.0
 
 
-def alike_pairs(said: Mapping[str, Said]) -> set[tuple[str, str]]:
+#: How many facts are looked at between two moments where a screen may go first.
+_AT_A_TIME = 50
+
+
+def alike_pairs(said: Mapping[str, Said], give_way: Callable[[], None] = lambda: None) -> set[tuple[str, str]]:
     """Every two of these whose words are `alike`, each pair in the order given. Words start alike when they are one
-    (`_covers`), and alike facts share at least `_LIKELY` of the words of the shorter: so each is held only against
-    those that share one of its rarest word beginnings, enough of them that no likely pair is missed."""
-    having: dict[str, set[str]] = defaultdict(set)
+    (`_covers`), and of two alike facts one has at least `_LIKELY` of its words in the other: so the word beginnings
+    two facts share are counted first, which is quick, and only those with enough of them are held against each other.
+    `give_way` is called every few facts, for a caller that shares its time with the screens."""
+    having: dict[str, list[str]] = defaultdict(list)
     for key, (words, _) in said.items():
-        for word in words:
-            having[word[:_BEGINNING]].add(key)
+        for beginning in {word[:_BEGINNING] for word in words}:
+            having[beginning].append(key)
     place = {key: n for n, key in enumerate(said)}
     pairs: set[tuple[str, str]] = set()
     for key, (words, _) in said.items():
-        rarest = sorted((w[:_BEGINNING] for w in words), key=lambda b: (len(having[b]), b))
-        enough = len(words) - ceil(_LIKELY * len(words)) + 1
-        for other in set().union(*(having[b] for b in rarest[:enough])) - {key} if words else ():
+        if place[key] % _AT_A_TIME == 0:
+            give_way()
+        shared: Counter[str] = Counter()
+        for word in words:
+            shared.update(having[word[:_BEGINNING]])
+        enough = ceil(_LIKELY * len(words))
+        for other in [other for other, n in shared.items() if n >= enough and other != key]:
             pair = (key, other) if place[key] < place[other] else (other, key)
             if pair not in pairs and alike(said[key], said[other]):
                 pairs.add(pair)
