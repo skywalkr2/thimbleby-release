@@ -230,9 +230,9 @@ class FactOp(OpModel):
     on_asks: Literal["act", "use", "nothing"] | None = Field(
         None,
         description="With `on`: what the day asks of the user. act: they have to do something by then. use: something "
-        "of theirs runs out then that they may use and needn't (an offer, a voucher, a credit). nothing: there is "
-        "nothing for them to do by then (the other side's own day, the end of what is already cancelled). Leave it "
-        "out when you can't tell.",
+        "of theirs runs out then that they may use and needn't (an offer made to them, a voucher, a credit). "
+        "nothing: there is nothing for them to do by then (the other side's own day, an offer they made that waits for "
+        "its answer, the end of what is already cancelled). Leave it out when you can't tell.",
     )
     on_line: str | None = Field(
         None,

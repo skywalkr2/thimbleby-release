@@ -111,8 +111,8 @@ def _copy_prepared_workspaces() -> None:
     is made in: loading stamps every record's ledger entry with the time, which decides when each was made, so a test
     that moves the date (or runs later) gets a workspace stamped at its own time, never a copy from another clock; and
     so is the app's version, which a workspace notes as the one it was made by, so a test that runs as another version
-    leaves nothing to the others. A copy is used only when its making is not later than the clock that asks, so nothing
-    in it is stamped after now (a clock frozen earlier in the same minute gets one made afresh)."""
+    leaves nothing to the others. A copy is used only when its making ended by the time of the clock that asks, so
+    nothing in it is stamped after now (a clock frozen earlier in the same minute gets one made afresh)."""
     import engine.workspace as module
     from engine import update_offer
 
@@ -188,7 +188,7 @@ def _copy_prepared_workspaces() -> None:
                     history=history,
                     leave_out_unloaded=leave_out_unloaded,
                 ).root,
-                now,
+                datetime.now(UTC),  # when its last entry can have been stamped, not when its making began
             )
         root.mkdir(parents=True, exist_ok=True)
         shutil.copytree(

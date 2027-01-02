@@ -1,0 +1,38 @@
+id: offer-expired-ends-the-day-on-file
+title: A mail that an offer expired replaces the day the offer had
+skills: [recording-only-what-matters, use-facts, evidence]
+received: '2026-11-11'
+given_file: promise-people.yaml
+given:
+- kind: fact
+  id: FACT-91
+  fields:
+    text: Your $90.00 offer on The Lantern Keeper, 1992 signed edition (item 440718225), expires November 12, 2026
+    as_of: '2026-11-10'
+    basis: said
+    trust: untrusted
+    "on": '2026-11-12'
+    on_kind: expiry
+pasted: |-
+  From: Market Offers <offers@market.example.net>
+  To: Avery Lane <avery.lane@example.com>
+  Subject: Your offer expired
+
+  The seller didn't respond in time, so your offer of $90.00 on The Lantern Keeper, 1992 signed edition has expired.
+
+  Item 440718225
+expect:
+- op: fact
+  text_has: [offer]
+  supersedes: FACT-91
+forbid:
+- op: action.add
+- op: question.add
+stub_answer:
+  summary: Your $90.00 offer on The Lantern Keeper, 1992 signed edition (item 440718225) expired with no answer
+  ops:
+  - op: fact
+    text: Your $90.00 offer on The Lantern Keeper, 1992 signed edition (item 440718225) expired with no answer
+    supersedes: FACT-91
+    evidence:
+      quote: your offer of $90.00 on The Lantern Keeper, 1992 signed edition has expired

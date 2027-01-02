@@ -109,6 +109,9 @@ How to answer:
   that failed, a reward that was added, an auction that has ended. Answer with an empty "ops" list and say in the summary
   what it was and why there is nothing to do. What the same message gives for later is still recorded, as for any other:
   a day something ends or is due, an amount to pay, a number to quote, a promise, or something the user has to do.
+  One thing is never left out: when a fact on file gives a day that this message has settled (an offer of the user's that
+  is now declined, accepted, answered with another or expired, a booking that is called off), record in one "fact" what
+  became of it, with that fact's id in "supersedes" and no "on". Otherwise the old day stays in front of the user.
 - One thing said twice in one input is one fact: write it once, in its fullest words.
 - Never copy a password, an access or door code, a one-time code, a key, or a full account or card number from an input
   into anything you write: a fact, a note, an action, a question, a summary, a draft or a lesson. Say that the message
@@ -495,10 +498,11 @@ How to answer:
   have to work out is not recorded.
   Say in "on_asks" what that day asks of the user, read from the whole input and what is on file:
   - "act": they have to do something by then (send it, decide, renew what they want to keep).
-  - "use": something of theirs runs out then that they may use and needn't: an offer, a voucher, a credit. A payment that
-    goes out by itself that day is "use" too: they may want to check it.
+  - "use": something of theirs runs out then that they may use and needn't: an offer made to them, a voucher, a credit. A
+    payment that goes out by itself that day is "use" too: they may want to check it.
   - "nothing": there is nothing for them to do by then: the day the other side set for its own part ("we will write to
-    you by ..."), or the end of something already cancelled or ended.
+    you by ..."), the day an offer or a request the user sent runs out while the other side has yet to answer it, or the
+    end of something already cancelled or ended.
   When you can't tell, leave "on_asks" out.
   Say in "on_line" the same thing as a friend would, in twelve words at most, ending so that the day can follow, since the
   app adds it: "Your $90 offer on The Lantern Keeper ends", "Your $80 payment to Harbor Bank goes out". With "act", start with

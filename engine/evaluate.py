@@ -1294,6 +1294,7 @@ def _op_matches(e: dict[str, Any], o: dict[str, Any], store: Store) -> bool:
             and ("on" not in e or f.get("on") == str(e["on"]))
             and ("on_kind" not in e or f.get("on_kind") == e["on_kind"])
             and ("on_asks" not in e or f.get("on_asks") == e["on_asks"])
+            and ("supersedes" not in e or f.get("supersedes") == e["supersedes"])
         )
     if op == "text.draft":
         # The prose a draft task answered, filed as a pending draft: its field and the words in the drafted text.

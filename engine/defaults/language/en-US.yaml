@@ -669,7 +669,7 @@ receipt_next_words: [next, upcoming, following, future, second, third, another, 
 # Words that make a sentence about an earlier payment, which says nothing about the bill it comes with.
 receipt_earlier_words: [last, previous, prior, earlier, former]
 # Plain words that may stand in the line of a bill beside its amount, its number and its day.
-receipt_line_words: [a, an, the, this, your, our, is, was, are, of, for, 'on', by, in, to, at, and, with, from, be, will, has, have, been, it, date, issue, issued, day, usd, eur, gbp, cad, aud, nzd]
+receipt_line_words: [pay online, view invoice online, view invoice, download invoice, a, an, the, this, your, our, is, was, are, of, for, 'on', by, in, to, at, and, with, from, be, will, has, have, been, it, date, issue, issued, day, usd, eur, gbp, cad, aud, nzd]
 # Words that say a line is a payment, and never which one.
 payment_words: [pay, pays, paying, payment, payments, autopay, auto-pay, subscription]
 # Words that say money is coming back, so the line is never the same one as a payment of that amount.

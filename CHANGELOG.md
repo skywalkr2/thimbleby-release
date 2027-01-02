@@ -36,6 +36,8 @@ indented line under one may name a picture: `  ![What it shows](web/public/whats
   Details show beside the lanes, and a payment in two calendars shows once.
 - **Pasted words ask before they drop anything.** When words you paste into a hand-in would drop a to-do or end a project,
   it waits for your yes. What you type yourself still counts at once.
+- **An offer you made is the seller's to answer.** It no longer stands on Today as a deadline to meet. When a mail says that it was
+  declined, accepted or ran out, the app knows that it is over.
 - **A bill with an uncertain day stays in sight.** When a bill you had before comes again without its day, last month's day
   is shown to check, on Today and on the Schedule, until you keep or change it.
 - **An add-on's button can do less.** It can't change a permission, a spending limit or a message that is ready to go, and

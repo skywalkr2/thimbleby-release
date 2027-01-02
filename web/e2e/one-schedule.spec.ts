@@ -38,7 +38,7 @@ const settled = (page: Page) => expect(page.locator("main [data-skeleton]")).toH
 /** Moves the Week on by whole weeks, from this week's to the one that starts on `monday`. */
 async function weekOf(page: Page, monday: string) {
   for (let day = plus(seeded.quiet, -7); day < monday; day = plus(day, 7)) {
-    await page.getByRole("button", { name: "Next week" }).click();
+    await page.getByRole("button", { name: "Next week", exact: true }).click();
     await settled(page);
   }
 }

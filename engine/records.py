@@ -3087,9 +3087,10 @@ class Fact(Record):
     on_asks: Literal["act", "use", "nothing"] | None = Field(
         None,
         description="With `on`: what the day asks of the person, as the assistant read it. act: they have to do "
-        "something by then. use: something of theirs runs out then that they may use and needn't (an offer, a voucher, "
-        "a credit). nothing: there is nothing for them to do by then (a day the other side set for its own part, the "
-        "end of what is already cancelled), so no reminder is offered and no line on Today tells of it. Empty when "
+        "something by then. use: something of theirs runs out then that they may use and needn't (an offer made to "
+        "them, a voucher, a credit). nothing: there is nothing for them to do by then (a day the other side set for "
+        "its own part, an offer they made that waits for its answer, the end of what is already cancelled), so no "
+        "reminder is offered and no line on Today tells of it. Empty when "
         "nobody said: the day is then told without saying that something is due.",
     )
     on_line: str | None = Field(

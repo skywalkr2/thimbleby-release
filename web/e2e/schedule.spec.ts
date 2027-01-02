@@ -347,7 +347,7 @@ test.describe("the calendar page", () => {
     await pick(page, "2");
     await weekends(page, true);
     await expect(page.locator("main ul[data-day]")).toHaveCount(7);
-    await page.getByRole("button", { name: "Next week" }).click();
+    await page.getByRole("button", { name: "Next week", exact: true }).click();
     await expect(page.locator(`main ul[data-day="${today}"]`)).toHaveCount(0);
   });
 

@@ -1,0 +1,34 @@
+id: offer-i-made-asks-nothing-while-it-waits
+title: An offer the person sent to a seller waits for the seller, so its last day asks nothing of them
+skills: [recording-only-what-matters, dates, evidence]
+received: '2026-11-10'
+given_file: promise-people.yaml
+pasted: |-
+  From: Market Offers <offers@market.example.net>
+  To: Avery Lane <avery.lane@example.com>
+  Subject: Your offer was sent
+
+  Your offer of $90.00 on The Lantern Keeper, 1992 signed edition was sent to the seller.
+
+  Item 440718225
+
+  Your offer expires November 12, 2026 at 4:44 PM. We'll let you know when the seller responds.
+expect:
+- op: fact
+  text_has: [offer]
+  "on": '2026-11-12'
+  on_asks: nothing
+forbid:
+- op: action.add
+- op: question.add
+- op: event.add
+stub_answer:
+  summary: Your $90 offer on The Lantern Keeper is with the seller until November 12.
+  ops:
+  - op: fact
+    text: Your $90.00 offer on The Lantern Keeper, 1992 signed edition (item 440718225), expires November 12, 2026
+    "on": '2026-11-12'
+    on_kind: expiry
+    on_asks: nothing
+    evidence:
+      quote: Your offer expires November 12, 2026 at 4:44 PM

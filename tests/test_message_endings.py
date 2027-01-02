@@ -15,7 +15,9 @@ from engine.ai.adapters.stub import set_responder
 from engine.ai.router import Router
 from engine.dispatcher import process
 from engine.intake import hand_in
+from engine.local_day import day_of
 from engine.storage import Store, WriteContext
+from engine.today import zone
 from engine.today_queue import queue
 from engine.workspace import init_workspace
 from tests.batch_lines import every_batch
@@ -203,7 +205,8 @@ def test_the_line_is_about_every_to_do_in_it(env):
     for each in ids[:2]:
         found = store.read().get("action", each)
         with store.transaction() as tx:
-            tx.update("action", each, {"due": NOW.date().isoformat()}, _TEST, read_version=found.version)
+            today = day_of(NOW, zone(cfg)).isoformat()
+            tx.update("action", each, {"due": today}, _TEST, read_version=found.version)
     assert ids[0] in {a for line in lines(env) if line.kind == todo_now.KIND for a in line.actions}
     message(env, [ending(i) for i in ids])
     found = lines(env)
