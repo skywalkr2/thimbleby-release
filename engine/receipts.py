@@ -17,7 +17,6 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from itertools import pairwise
 from typing import Any
 
 from engine.dated_facts import locale_of
@@ -32,19 +31,6 @@ _AMOUNT = re.compile(
     r"(?<![\w.,])(?:(?:US|CA|AU|NZ)?[$€£]\s?\d[\d,]*(?:\.\d{1,2})?(?:\s(?:USD|EUR|GBP|CAD|AUD|NZD))?"
     r"|(?:USD|EUR|GBP|CAD|AUD|NZD)\s?\d[\d,]*(?:\.\d{1,2})?|\d[\d,]*(?:\.\d{1,2})?\s?(?:USD|EUR|GBP|CAD|AUD|NZD))(?![\w])"
 )
-
-
-#: The hyphens a file writes inside a number (a non-breaking one, a dash, one its text lost): all the same.
-_HYPHEN = re.compile(r"(?<=\w)[\u2010-\u2015\u2212\x00\xad](?=\w)")
-
-
-_DIGITS_ALONE = re.compile(r"[\s\d.,]*")
-#: A reference that is all a line holds.
-_NUMBER_ALONE = re.compile(r"\s*#?\s*((?=[\w/-]*\d)[A-Za-z0-9][\w/-]*)\s*")
-
-
-def _plain_hyphens(text: str) -> str:
-    return _HYPHEN.sub("-", text)
 
 
 def amounts(text: str) -> list[str]:
@@ -109,37 +95,18 @@ class _Words:
             if bill
             else None
         )
-        # A file writes the heading on one line and the number on the next.
-        self.heading = re.compile(rf"\s*(?i:{bill})s?\s+(?i:number|no\.?|nr\.?|id)\s*[:#]?\s*") if bill else None
-
-    def _named_below(self, texts: list[str]) -> dict[int, str]:
-        """The invoice numbers that stand alone on the line under their heading, by the place of that line."""
-        found: dict[int, str] = {}
-        for place, (above, text) in enumerate(pairwise(texts), start=1):
-            number = _NUMBER_ALONE.fullmatch(text)
-            if number and self.heading and self.heading.fullmatch(above):
-                found[place] = number.group(1).casefold()
-        return found
 
     def lines(self, texts: list[str]) -> list[_Line]:
         found: list[_Line] = []
         under: str | None = None
-        below = self._named_below(texts)
-        # Such a number alone names its invoice elsewhere too ("QX7PLMNO-0001 · $10.00 due January 1" at a page's foot).
-        known = [re.compile(rf"(?<![\w/-]){re.escape(n)}(?![\w/-])", re.I) for n in {*below.values()} if len(n) >= 6]
-        for place, text in enumerate(texts):
+        for text in texts:
             left = _AMOUNT.sub(" ", text)
             for _, start, end in reversed(dates_with_places(left, self.locale) if self.locale else []):
                 left = left[:start] + " " + left[end:]
             names = [n.group(1).casefold() for n in self.name.finditer(left)] if self.name else []
-            names += [below[place]] if place in below else []
-            for number in known:
-                names += [n.group(0).casefold() for n in number.finditer(left) if n.group(0).casefold() not in names]
             under = names[-1] if names else under
             if self.name:
                 left = self.name.sub(" ", left)
-            for number in known:
-                left = number.sub(" ", left)
             if self.plain:
                 left = self.plain.sub(" ", left)
             # A number left over may be a second bill's ("17 was paid, 18 is due"), so it counts as a word.
@@ -193,18 +160,10 @@ class Paid:
 
     def settles(self, quote: str) -> bool:
         """Whether words of the message are of the bill it says is paid: each sentence of them, wherever it stands."""
-        asked = sentences(_plain_hyphens(quote))
+        asked = sentences(quote)
         for text in asked:
-            # The lines that hold these words; only when none does, the lines these words were put together from. A
-            # number alone on its line (a table's quantity) is no part of them: "1" stands in every "January 1".
-            here = [line for line in self._lines if text in line.text] or [
-                line for line in self._lines if line.text in text and not _DIGITS_ALONE.fullmatch(line.text)
-            ]
-            (alone,) = self._words.lines([text])
-            if not (alone.rest or alone.due or alone.bill):
-                # A day or an amount and no word, as a table's cell gives it, is no part of each line it stands in.
-                here = [line for line in here if line.text == text] or here
-            if not all(map(self._settles_line, here or [alone])):
+            here = [line for line in self._lines if text in line.text or line.text in text]
+            if not all(map(self._settles_line, here or self._words.lines([text]))):
                 return False
         return bool(asked)
 
@@ -218,7 +177,7 @@ def read(cfg: Any, title: str, text: str) -> Paid | None:
     words = _Words(cfg)
     if words.paid is None:
         return None
-    lines = words.lines([*sentences(_plain_hyphens(title)), *sentences(_plain_hyphens(text))])
+    lines = words.lines([*sentences(title), *sentences(text)])
     # "Balance due $0.00" owes nothing.
     if words.owed and any(words.owed.search(x.text) and (not x.amounts or any(n for _, n in x.amounts)) for x in lines):
         return None

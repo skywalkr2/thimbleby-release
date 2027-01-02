@@ -14,6 +14,8 @@ import { collectProblems, fakeAddress, turnOnAndGoOn, pressStart, visit, type In
 
 const FAKE = fakeAddress("JOURNEY_RE4_FAKE_PORT", 8601);
 const LOADED = { timeout: 60_000 };
+/** Background work waits while a screen is answered, so a check of it that asks every second holds back what it waits for. */
+const SELDOM = [5_000];
 const JOB = "Example Employer";
 /** How long the service asks to wait before the next page, in seconds: long enough for the person to sign out and in meanwhile. */
 const RETRY_AFTER = 85;
@@ -135,7 +137,7 @@ test.describe.serial("journey: real-sized mailbox", () => {
 
   test("S-0643. a real-sized mailbox, a rate limit partway through a full read, and a sign-out and sign-in again walk setup to People with offers", async ({ page }) => {
     // Background reading waits while a screen is being answered, and this journey reads its screens throughout (S-1255).
-    test.setTimeout(600_000);
+    test.setTimeout(900_000);
     collectProblems(page, problems);
     // The mailbox is real-sized: several hundred messages over two months, in four folders.
     const held = await mailbox();
@@ -232,7 +234,7 @@ test.describe.serial("journey: real-sized mailbox", () => {
     // H4-06: one press answers every source of the account that is open (the inbox and the sent mail), the choice then leaves, and a read that
     // goes through never shows a failure.
     await expect
-      .poll(async () => (await watch(page)).filter((w) => w.account === address && w.full_read_open).length, { timeout: 180_000 })
+      .poll(async () => (await watch(page)).filter((w) => w.account === address && w.full_read_open).length, { timeout: 180_000, intervals: SELDOM })
       .toBe(0);
     await expect(fullRead).toHaveCount(0, { timeout: 180_000 });
     await expect(page.getByRole("region", { name: "Notifications" })).not.toContainText("That didn't work");
@@ -245,7 +247,7 @@ test.describe.serial("journey: real-sized mailbox", () => {
     expect(said).not.toMatch(NOTHING_KEPT);
     // The worker reads it a page at a time: what a page held was kept, and when the service slows a later page down the rest waits for
     // its time, which the account's row says (a wait is never a failure).
-    await expect.poll(async () => (await inbox()).older_read?.kind, { timeout: 180_000 }).toBe("throttled");
+    await expect.poll(async () => (await inbox()).older_read?.kind, { timeout: 300_000, intervals: SELDOM }).toBe("throttled");
     const stopped = await inbox();
     expect(stopped.older_read!.taken).toBeGreaterThan(0);
     expect(stopped.older_read!.gave_up).toBe(false);
@@ -342,7 +344,7 @@ test.describe.serial("journey: real-sized mailbox", () => {
 
     // The same four screens after the recovery: nothing is held or waiting on any of them, the notice says the older mail is read, and
     // the last successful check moved on.
-    await expect.poll(async () => (await learning()).state, { timeout: 240_000, message: "the messages the read took in are all read" }).toBe("done");
+    await expect.poll(async () => (await learning()).state, { timeout: 240_000, intervals: SELDOM, message: "the messages the read took in are all read" }).toBe("done");
     // S-1118: the note on the page that was never reloaded says the reading is done, with no write made since the batch finished.
     await expect(watcherNote).toContainText("Your older mail is read for the days you chose.", { timeout: 60_000 });
     await expect(watcherNote).not.toContainText("still learning");
@@ -469,7 +471,7 @@ test.describe.serial("journey: real-sized mailbox", () => {
     await page.evaluate(() => void (window.location.hash = "today"));
     // Opening the list marks it seen, which the server's queue says by no longer holding the line: that is what the screen's "Settled
     // elsewhere" waits for, so the wait is on the queue and not on how long a busy machine takes to draw it.
-    await expect.poll(async () => (await queueKinds()).includes("since_yesterday"), { timeout: 180_000 }).toBe(false);
+    await expect.poll(async () => (await queueKinds()).includes("since_yesterday"), { timeout: 180_000, intervals: SELDOM }).toBe(false);
     const stillUnseen = (await unseenChanges()).map((e) => e.ref);
     expect(known.filter((e) => stillUnseen.includes(e.ref)), "opening the list marked the known change seen").toEqual([]);
     // The line is settled: it says so and leaves when the person moves on, and the rest of Today is as it was.

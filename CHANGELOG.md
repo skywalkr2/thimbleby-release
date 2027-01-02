@@ -54,6 +54,8 @@ indented line under one may name a picture: `  ![What it shows](web/public/whats
   promise fell due. Reminders can go to your own calendar or mailbox: choose where in Settings, **Your day**.
 - **Search looks through** your people, projects, open to-dos, file names, settings, the user guide and what the assistant
   has noted. Mail, notes, the schedule, finished to-dos and email addresses are not searched.
+- **A bill that also thanks you for an earlier payment** can be taken as paid, and then its due date is missing. Check bills like that
+  yourself.
 - **Disconnecting an account keeps what was read from it.** **Delete everything** in Settings, Advanced, deletes the whole
   workspace.
 - **Windows and macOS ask you to confirm the first open,** because the installers are unsigned; the install page says what to
