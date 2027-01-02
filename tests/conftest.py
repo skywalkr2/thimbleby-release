@@ -242,6 +242,16 @@ def _no_scripted_stand_in() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _acts_finish_before_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A yes to several acts is answered after two seconds at most, with those still waiting for their turn. On a busy
+    computer that may be all but the first, so a test waits until they are done; one about the waiting sets its own."""
+    from engine.act_run import ActRun
+
+    wait = ActRun.wait
+    monkeypatch.setattr(ActRun, "wait", lambda self, seconds: wait(self, max(seconds, 60.0)))
+
+
+@pytest.fixture(autouse=True)
 def _no_temp_folder_notice(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests work in temporary folders on purpose; the command's "this folder is emptied" notice is tested directly."""
     monkeypatch.setattr("engine.cli.system_temp_roots", lambda: ())

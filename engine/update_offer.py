@@ -8,6 +8,8 @@ in the private folder with the moment of the look. Today shows one row for a rel
 the person chooses Later, which hides that version and no newer one. A look that fails, or a feed that doesn't read,
 keeps the offer already found and shows no message on screen; the first failure of a run of them goes in the log once.
 
+An early version (a test release) is offered only to a person who asked for those (`updates.include_prereleases`).
+
 A release is kept and offered only with its signed list of files (`engine.release_manifest`): the look fetches the list
 and its signature, and every read of the offer checks the signature again against the keys the app trusts (the build's
 own, and any the settings add) and takes the installer's checksum from the list. A release with no list, a signature
@@ -85,6 +87,8 @@ class Offer:
     size: int | None = None
     #: The list is signed by a key the person's settings add, and by none this build ships.
     other_key: bool = False
+    #: A test release, by its version or by the release host's mark: offered only to a person who asked for those.
+    early: bool = False
 
 
 @dataclass(frozen=True)
@@ -296,18 +300,18 @@ def choose(
     except (ValueError, UnicodeError) as err:
         raise ValueError("The release feed is not JSON") from err
     entries, pages = _entries(data, system or _system(), lists, elsewhere)
-    if not include_prereleases and isinstance(data, list):
-        entries = [e for e in entries if not _is_pre(data, e)]
+    if not include_prereleases:
+        entries = [e for e in entries if not _is_pre(data, e.get("version"))]
     release = newer_release(current, entries, include_prereleases)
     return None if release is None else (release, pages.get(release.version))
 
 
-def _is_pre(data: list[Any], entry: dict[str, Any]) -> bool:
-    """Whether the release host marks this entry's release as a test release (its version may not say so)."""
-    for item in data:
+def _is_pre(data: Any, version: Any) -> bool:
+    """Whether the release host marks this version as a test release (its number may not say so)."""
+    for item in data if isinstance(data, list) else []:
         if isinstance(item, dict) and item.get("prerelease") is True:
             tag = item.get("tag_name")
-            if isinstance(tag, str) and tag.lstrip("vV") == entry.get("version"):
+            if isinstance(tag, str) and tag.lstrip("vV") == version:
                 return True
     return False
 
@@ -353,6 +357,7 @@ def look(
     in a row is logged once. The newest release is kept only with its signed list, verified against `keys`; `fetch`
     reads the list and its signature."""
     import httpx
+    from packaging.version import Version
 
     from engine.connectors import ConnectorError
     from engine.net import WebClient
@@ -382,6 +387,8 @@ def look(
                     "page": page,
                     "download_url": release.download_url,
                     "sha256": release.sha256,
+                    "early": Version(release.version).is_prerelease
+                    or _is_pre(json.loads(response.content), release.version),
                 }
                 where = lists.get(release.version)
                 if where is not None:
@@ -431,6 +438,7 @@ def look(
             state["found"] = None  # no feed is named any more, so nothing is on offer
         # A look that failed keeps the release already found: the row stays until a good look says otherwise.
         state["checked_at"] = now.isoformat()
+        state["early"] = include_prereleases
         _write(private_dir, state)
     return offer(private_dir, running, keys)
 
@@ -450,10 +458,13 @@ def _verified(found: dict[str, Any], keys: Sequence[str]) -> release_manifest.Li
     return release_manifest.listed(raw, str(signature), keys, str(version), installer_file(str(url)), str(sha))
 
 
-def due(private_dir: Path, now: datetime, every_hours: int) -> bool:
+def due(private_dir: Path, now: datetime, every_hours: int, early: bool | None = None) -> bool:
     """Whether the last look was at least `every_hours` ago (or there was none). After a look that found no network
-    or failed, whether its retry time has come instead."""
+    or failed, whether its retry time has come instead. A look that was made with the other choice about early versions
+    than `early` is due again at once, so turning that on or off is answered now and not tomorrow."""
     state = _read(private_dir)
+    if early is not None and state.get("early", early) != early:
+        return True
     if state.get("retry_at"):
         try:
             return now >= datetime.fromisoformat(str(state["retry_at"]))
@@ -497,12 +508,15 @@ def offer(private_dir: Path, current: str | None = None, keys: Sequence[str] = (
         signed.sha256,
         signed.size,
         _verified(found, trusted_keys()) is None,
+        bool(found.get("early")) or Version(found["version"]).is_prerelease,
     )
 
 
 def offer_for(ws: Any, cfg: Any, current: str | None = None) -> Offer | None:
-    """The offer for this workspace, checked against the keys its settings trust now."""
-    return offer(ws.private_dir, current, keys_now(ws, cfg))
+    """The offer for this workspace, checked against the keys its settings trust now. An early version is none once
+    the person doesn't want those."""
+    found = offer(ws.private_dir, current, keys_now(ws, cfg))
+    return None if found is not None and found.early and not _settings_now(ws, cfg).include_prereleases else found
 
 
 def shown(ws: Any, cfg: Any, current: str | None = None) -> Offer | None:
@@ -546,16 +560,21 @@ def later(private_dir: Path, version: str, on: bool = True) -> None:
         _write(private_dir, state)
 
 
-def checking(ws: Any, cfg: Any) -> bool:
-    """Whether the look for a newer version is on, read from the settings as the files hold them now (like the look
-    itself), so turning it off or on applies at once; `cfg` stands in when the files can't be read."""
+def _settings_now(ws: Any, cfg: Any) -> Any:
+    """The settings of updates as the files hold them now (like the look itself), so a change applies at once; `cfg`
+    stands in when the files can't be read."""
     from engine.config import ConfigError
     from engine.config.current import load_config_now
 
     try:
-        return bool(load_config_now(ws.config_dir, env=dict(os.environ)).updates.check)
+        return load_config_now(ws.config_dir, env=dict(os.environ)).updates
     except ConfigError:
-        return bool(cfg.updates.check)
+        return cfg.updates
+
+
+def checking(ws: Any, cfg: Any) -> bool:
+    """Whether the look for a newer version is on now."""
+    return bool(_settings_now(ws, cfg).check)
 
 
 def check_now(ws: Any, cfg: Any, **more: Any) -> Looked:

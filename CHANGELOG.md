@@ -8,7 +8,7 @@ From 0.1.1 on, a section starts with `### What's new`, the highlights the app sh
 indented line under one may name a picture: `  ![What it shows](web/public/whats-new/<file>.png)`. Run
 `uv run python -m engine.whats_new` after changing them; the self-check refuses a file that is stale.
 
-## 0.1.1 (2027-01-01)
+## 0.1.1 (2027-01-02)
 
 ### What's new
 
@@ -36,10 +36,12 @@ indented line under one may name a picture: `  ![What it shows](web/public/whats
   Details show beside the lanes, and a payment in two calendars shows once.
 - **Pasted words ask before they drop anything.** When words you paste into a hand-in would drop a to-do or end a project,
   it waits for your yes. What you type yourself still counts at once.
-- **A bill with an uncertain day stays in sight.** When a bill doesn't say when it is due, last month's day is shown to
-  check, on Today and on the Schedule, until you keep or change it.
+- **A bill with an uncertain day stays in sight.** When a bill you had before comes again without its day, last month's day
+  is shown to check, on Today and on the Schedule, until you keep or change it.
 - **An add-on's button can do less.** It can't change a permission, a spending limit or a message that is ready to go, and
   you still see each change before you press Apply.
+- **You choose whether to get early versions.** You are offered finished versions only, unless you turn on Get early versions
+  in Settings, You.
 
 ### Good to know
 

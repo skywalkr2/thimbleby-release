@@ -6962,7 +6962,8 @@ class QueueLineView(BaseModel):
         None,
         description="For a model_watch line of a newer model: why it isn't moved to on its own (asks, costs_more, "
         "price_unknown, check_failed or check_cost). For an update line: other_key when its files are signed by a key "
-        "the person's settings add, not by the one built into the app.",
+        "the person's settings add, not by the one built into the app; early when it is a version that isn't finished "
+        "yet, offered because the person asked for those.",
     )
     candidates: dict[str, str] = Field(
         default_factory=dict,

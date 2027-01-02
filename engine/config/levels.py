@@ -32,6 +32,7 @@ BASIC: dict[str, str] = {
     "workspace.assistant_name": "you",
     "workspace.name": "you",
     "updates.check": "you",
+    "updates.include_prereleases": "you",
     "ai.budgets.confirm_above_usd": "ai",
     "ai.budgets.per_day_usd": "ai",
     "ai.budgets.per_month_usd": "ai",

@@ -149,8 +149,7 @@ rules did on their own.
 list has shown you yet). Choose a row to see each change, the exact words behind it, and what a value was before. Nothing
 that was done waits for you to approve it; a change that does wait (to something you made, a date you set, a setting or a
 rule) shows its reason and Answer on Today. In a row's menu, Correct, with a note and Send correction, asks the assistant to
-revisit the change; Undo this or Undo everything it did reverses the change or the whole hand-in. Undo is always available,
-and both stay in the history. A correction you type on a to-do stays on that to-do as a line: first that it is being worked
+revisit the change; Undo this or Undo everything it did reverses the change or the whole hand-in. Both stay in the history. A correction you type on a to-do stays on that to-do as a line: first that it is being worked
 on, then what it changed, with Undo, why nothing changed, or what you are asked. A question that something newer settled reads **Settled since**, and one another message
 already asks reads **Already asked**. A message that reaches two of your accounts is one row that says "Read from" both. A
 change you made on a screen is a row called "Your change".
@@ -397,8 +396,8 @@ an environment variable or a command-line flag is locked and says so. Saving che
 written, and has Undo. A change applies at once, or says that it needs a restart, holds new work and waits for you to choose
 **Restart now**; the app never restarts on its own. The server's address, port and mode are changed only in their file.
 
-- **You:** **Optional extras** holds what setup offered but never counted (a first note, an add-on's own steps, a starting template where you have a business), and **Run setup again** opens the setup guide without losing what you set. It is there, and **Setup guide** in Help, only while setup has a step left; afterwards each thing setup did is done in its own place: your name here, a job or a business under Your business, accounts under AI and spending and Connections, backups under Backups, and people on the People screen.
-- **Your day:** your working hours and when the app tells you things. It tells you only while its window is open; with the window closed, reminders can go to your own calendar or mailbox, chosen here. **Mail to yourself** sends a note to your own mail when something needs you, even when the app is closed. If the computer is asleep or off at that time, it goes late, when the app next runs. You pick the account and one of your own addresses; it says how many things wait, and what about only if you allow titles, never for restricted items. **Send me a test** sends one; **Stop sending notices by mail** ends it.
+- **You:** **Optional extras** holds what setup offered but never counted (a first note, an add-on's own steps, a starting template where you have a business), and **Run setup again** opens the setup guide without losing what you set. It is there, and **Setup guide** in Help, only while setup has a step left; afterwards each thing has its own place: your name here, a job or a business under Your business, accounts under AI and spending and Connections, backups under Backups, and people on the People screen.
+- **Your day:** your working hours and when the app tells you things. It tells you only while its window is open; reminders can also go to your own calendar or mailbox, chosen here. **Mail to yourself** sends a note to your own mail when something needs you, even when the app is closed. If the computer is off or asleep then, it goes when the app next runs. You pick the account and one of your own addresses; it says how many things wait, and what about only if you allow titles, never for restricted items. **Send me a test** sends one; **Stop sending notices by mail** ends it.
 - **Appearance:** **Text size** (Normal, Larger or Largest) is how big the installed app's window draws everything.
 - **Advanced:** the rest, by topic. **Show the log files** is for when someone helping you asks for them.
 
@@ -406,7 +405,7 @@ written, and has Undo. A change applies at once, or says that it needs a restart
 
 Backups copy the whole workspace (its database, settings and saved sources) to a folder off this computer: an external drive,
 a network share or a synced folder. Choose it in setup or Settings; it must exist, be outside the workspace and be writable. Backups run on a schedule while the app runs and keep a few (7 per folder and 3 on
-this computer to start; Settings, Advanced). The header shows the age of the last one. If a drive isn't connected, the app says so and tries again later.
+this computer to start; Settings, Advanced). The header shows the age of the last one. If a drive isn't connected, the app says so and tries again.
 
 Copies in that folder are locked. If you haven't set a backup key, choosing the folder makes one and shows it once, to save
 in a password manager; without the key those copies can't be opened. Nothing is copied until you say you've saved it;
@@ -417,8 +416,8 @@ If copies already went to a folder with no key, Today asks once, "Lock your back
 it goes, and can make a fresh backup and delete the older ones, which you then can't go back to.
 
 **New versions:** the app looks once a day and says on Today when one is ready. **Check for a new version** in the app's own
-menu looks at once. Settings shows the version you have. It never installs one without you. The app has
-no export of your to-dos, people or notes for another program.
+menu looks at once. Settings shows the version you have. It never installs one without you. **Get early versions** in Settings, You,
+offers unfinished ones too. The app has no export of your to-dos, people or notes for another program.
 
 **Restore from a backup:** Settings, Backups, **Restore this copy** on the copy you want (a locked copy asks for its key).
 Nothing changes until you choose Restart now; then what you had is set aside, not deleted, and the copy takes its place. A

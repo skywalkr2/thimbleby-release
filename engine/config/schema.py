@@ -6678,9 +6678,9 @@ class UpdatesFile(FileModel):
         "nothing about you or what you do, and the versions are compared on this computer.",
     )
     include_prereleases: bool = Field(
-        True,
-        description="Offer test releases (alpha and beta versions) as well as finished ones. Turn it off to be offered "
-        "finished releases only.",
+        False,
+        description="Be offered versions that aren't finished yet, to try what is new first. They may have faults, and "
+        "you can't go back to the version before. Off, you are offered finished versions only.",
     )
     check_every_hours: int = Field(
         24,

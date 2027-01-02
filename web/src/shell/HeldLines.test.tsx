@@ -1348,6 +1348,12 @@ test("a new version signed with a key added in Settings says so on its row", asy
   expect(row).toHaveTextContent("Signed with a key added in Settings, not the one built into Thimbleby. Install it only if you added that key.");
 });
 
+test("an early version says what it is on its row, and where to turn those off", async () => {
+  show([update({ subject: "0.3.0b1", reason: "early" })]);
+  const row = await screen.findByRole("region", { name: "New version" });
+  expect(row).toHaveTextContent("An early version: it may have faults. Get early versions in Settings turns these off.");
+});
+
 test("an update the app cannot make itself offers no install, only Later and the page", async () => {
   show([update({ state: "manual" })]);
   const row = await screen.findByRole("region", { name: "New version" });

@@ -681,7 +681,7 @@ def _update_lines(ws: Any, cfg: Any) -> list[Line]:
                 at=found.date or None,
                 text=found.page,
                 state=None if app_update.own_install() is not None else "manual",
-                reason="other_key" if found.other_key else None,
+                reason="other_key" if found.other_key else "early" if found.early else None,
             )
         )
     done = app_update.updated(ws)

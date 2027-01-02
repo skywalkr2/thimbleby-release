@@ -121,7 +121,8 @@ const JUST_ME_WORDS = /\b(work|project|stage|organization|owner|template)s?\b/i;
 // Appearance adds four to it: how times of day are written, the minutes between the times a time box lists, and the rows of
 // Today's side column (change log 319), and the text size (S-1852).
 // The time list's step is rarely changed, so it sits in Appearance's More settings fold, not among the rows shown (S-1353).
-const BASIC_ROWS = 21;
+// Get early versions stands under the daily look for a new one (S-2967).
+const BASIC_ROWS = 22;
 // The rarely changed settings sit in each page's closed "More settings" fold, and under the topics of Advanced that have no
 // page. The chat or phone app's address and the pick list of the app it belongs to are two parts of one card, neither a
 // `.setting`, so they are two rows more than the `.setting` rows. The synced folder and its sharing choice live in their own

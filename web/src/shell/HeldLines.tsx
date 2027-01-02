@@ -844,7 +844,7 @@ function UpdateLine(props: { line: Line }) {
       data-queue-line="update"
       pill={<Pill tone="neutral">{t("queue.update.label")}</Pill>}
       title={t("queue.update", { app, version })}
-      metaLines={[when ? t("queue.update.sub", { when }) : null, line.reason === "other_key" ? t("queue.update.other_key", { app }) : null, ...(line.names ?? []).slice(0, 5)]}
+      metaLines={[when ? t("queue.update.sub", { when }) : null, line.reason === "other_key" ? t("queue.update.other_key", { app }) : line.reason === "early" ? t("queue.update.early") : null, ...(line.names ?? []).slice(0, 5)]}
       primary={
         <>
           {canInstall ? (

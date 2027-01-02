@@ -304,4 +304,5 @@ def test_a_restored_workspace_shows_only_what_is_newer_than_what_its_person_had_
     # A copy that names a version after this one, or none, says nothing.
     whats_new.carry_over(held, "9.0.0")
     whats_new.carry_over(held, None)
+    whats_new.carry_over(held, "9" * 5000)  # too long a number to read never stops the restore
     assert shown(held) == ["0.4.0"]

@@ -2494,7 +2494,7 @@ class Worker:
             not settings.check
             or address is None
             or fresh.server.mode == "hosted"
-            or not update_offer.due(self.ws.private_dir, now, settings.check_every_hours)
+            or not update_offer.due(self.ws.private_dir, now, settings.check_every_hours, settings.include_prereleases)
         ):
             return None
 

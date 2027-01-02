@@ -19,7 +19,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from packaging.version import InvalidVersion, Version
+from packaging.version import Version
 
 from engine.state_file import changing, write_whole
 
@@ -146,7 +146,7 @@ def _version(text: object) -> Version | None:
     """A version to compare, or none for what isn't one, as when a copy can't tell its own."""
     try:
         found = Version(str(text))
-    except InvalidVersion:
+    except ValueError:  # not a version, or a number too long to read
         return None
     return None if found.local == "unknown" else found
 

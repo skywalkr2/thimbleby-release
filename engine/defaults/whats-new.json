@@ -1,7 +1,7 @@
 [
   {
     "version": "0.1.1",
-    "date": "2027-01-01",
+    "date": "2027-01-02",
     "highlights": [
       {
         "title": "Today answers in place",
@@ -65,12 +65,17 @@
       },
       {
         "title": "A bill with an uncertain day stays in sight",
-        "words": "When a bill doesn't say when it is due, last month's day is shown to check, on Today and on the Schedule, until you keep or change it.",
+        "words": "When a bill you had before comes again without its day, last month's day is shown to check, on Today and on the Schedule, until you keep or change it.",
         "picture": null
       },
       {
         "title": "An add-on's button can do less",
         "words": "It can't change a permission, a spending limit or a message that is ready to go, and you still see each change before you press Apply.",
+        "picture": null
+      },
+      {
+        "title": "You choose whether to get early versions",
+        "words": "You are offered finished versions only, unless you turn on Get early versions in Settings, You.",
         "picture": null
       }
     ]

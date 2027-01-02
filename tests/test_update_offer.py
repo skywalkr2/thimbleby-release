@@ -569,3 +569,67 @@ def test_settings_from_a_copy_or_a_folder_never_say_where_updates_come_from_and_
     assert "feed_address" not in kept and "trusted_keys" not in kept
     assert "# mine" in kept and "check: false" in kept
     assert update_offer.leave_out_deciding_keys(tmp_path) is False
+
+
+# ---- early versions, for those who asked (S-2967) -----------------------------------------------------------------
+
+
+def _wants_early(ws, on: bool) -> None:
+    from engine.config.yaml_edit import set_key
+
+    path = ws.config_dir / "updates.yaml"
+    text = path.read_text(encoding="utf-8") if path.exists() else "version: 1\n"
+    path.write_text(set_key(text, ["include_prereleases"], on), encoding="utf-8")
+
+
+def test_a_new_workspace_is_offered_finished_versions_only(tmp_path):
+    from engine.workspace import init_workspace
+
+    ws = init_workspace(tmp_path / "new", git=False)
+    assert ws.config(env={}).updates.include_prereleases is False
+    marked = release("v0.3.0", pre=True)  # a test release by the host's mark alone, its number doesn't say so
+    for early in (release("v0.3.0b1", pre=True), release("v0.3.0b1"), marked):
+        found = look(tmp_path, Feed([early, release("v0.2.0")]), include_prereleases=False)
+        assert found.version == "0.2.0" and not found.early
+
+
+def test_a_workspace_the_first_version_made_is_offered_finished_versions_only_after_its_update(tmp_path):
+    """0.1.0 offered early versions to everybody, and its settings file says so in a comment, never as a choice."""
+    from engine.workspace import init_workspace
+
+    ws = init_workspace(tmp_path / "first", git=False)
+    path = ws.config_dir / "updates.yaml"
+    now, then = "#include_prereleases: false", "#include_prereleases: true"
+    text = path.read_text(encoding="utf-8")
+    assert now in text
+    path.write_text(text.replace(now, then), encoding="utf-8")
+    assert load_config(ws.config_dir, env={}).updates.include_prereleases is False
+
+
+@pytest.mark.parametrize("early", [release("v0.3.0b1", pre=True), release("v0.3.0", pre=True)], ids=["number", "mark"])
+def test_an_early_version_goes_to_those_who_asked_says_so_and_leaves_when_they_turn_it_off(running, early):
+    ws, client = running
+    version = early["tag_name"][1:]
+    _wants_early(ws, True)
+    look(ws.private_dir, Feed([early, release("v0.2.0")]))
+    assert [r.subject for r in rows(ws)] == [version]
+    assert update_offer.offer_for(ws, ws.config(env={})).early
+    _wants_early(ws, False)
+    assert rows(ws) == [], "at once, before the next look"
+    assert client.post(f"/api/update/{version}/install").status_code == 404
+
+
+def test_the_finished_version_reaches_a_person_on_an_early_one_whatever_they_chose_since(tmp_path):
+    feed = [release("v0.3.0"), release("v0.3.0b2", pre=True)]
+    for wanted in (True, False):
+        found = look(tmp_path, Feed(feed), current="0.3.0b1", include_prereleases=wanted)
+        assert found.version == "0.3.0" and not found.early
+
+
+def test_a_changed_choice_about_early_versions_is_looked_at_again_at_once_and_only_once(tmp_path):
+    feed = Feed([release("v0.2.0")])
+    look(tmp_path, feed, include_prereleases=False)
+    assert not update_offer.due(tmp_path, NOW, 24, False)
+    assert update_offer.due(tmp_path, NOW, 24, True)
+    look(tmp_path, Feed(error=ConnectorError("offline", "no network")), include_prereleases=True)
+    assert not update_offer.due(tmp_path, NOW, 24, True), "a look that failed waits its retry time, never in a loop"

@@ -251,6 +251,7 @@ def test_you_lists_its_settings_in_the_reviewers_order_after_your_name():
         "workspace.assistant_name",
         "workspace.name",
         "updates.check",
+        "updates.include_prereleases",
     ]
     assert levels.RECORD_ROWS["you"] == ("person.full_name",)
 
